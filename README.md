@@ -112,6 +112,7 @@ Details and how to report a problem: [SECURITY.md](SECURITY.md).
 - [Connectors](docs/CONNECTORS.md)
 - [OpenSpec](docs/OPENSPEC.md)
 - [Sessions and links](docs/SESSIONS.md)
+- [Return on attention](docs/ROA.md): which work gets your hours this week
 - [Architecture](docs/ARCHITECTURE.md)
 - [Changelog](CHANGELOG.md)
 

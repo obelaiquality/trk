@@ -28,6 +28,8 @@ trk spec [<id>] [--json] [--validate]               OpenSpec progress for workst
 trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
 trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
+trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
+trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction

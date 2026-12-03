@@ -2,7 +2,7 @@
 import fs from 'node:fs'; import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.dirname(fileURLToPath(import.meta.url));
-const files = ['index.html','app.css','app.js','icons.js','js/state.js','js/ui.js','js/list.js','js/panel.js','js/md.js','js/drag.js','js/sidebar.js','js/rows.js','contrast-check.mjs'];
+const files = ['index.html','app.css','app.js','icons.js','js/state.js','js/ui.js','js/list.js','js/panel.js','js/md.js','js/drag.js','js/sidebar.js','js/rows.js','js/roa.js','contrast-check.mjs'];
 let bad = 0;
 // Mouse-first: only Escape, Enter, Tab and the arrows inside an open popover may be read from a key event; no modifier shortcuts, no keymap, no key chips.
 const ALLOWED_KEYS = new Set(['Escape', 'Enter', 'ArrowDown', 'ArrowUp', 'Tab', 'ArrowLeft', 'ArrowRight' /* only the focused sidebar resize handle, js/sidebar.js */]);
