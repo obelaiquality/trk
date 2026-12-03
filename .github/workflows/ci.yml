@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest (26.04) has no Python 3.9
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +24,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20'
+          node-version: '22'  # md-test and sinks-test need the navigator global (Node 21+)
       - name: Install dev dependencies (fuzz tests only)
         run: |
           python -m venv .venv

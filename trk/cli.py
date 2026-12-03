@@ -2078,6 +2078,8 @@ def ingest_check(table, fields):
     bad = sorted(INGEST_PROTECTED.get(table, set()) & set(fields))
     if bad:
         raise TrkError('ingest: %s field(s) %s can only be set by the user (trk set/park/unpark or the UI)' % (table, ', '.join(bad)))
+    if table == 'messages' and fields.get('status') is not None and not isinstance(fields.get('status'), str):
+        raise TrkError('ingest: message status must be text')
     if table == 'messages' and fields.get('status') in INGEST_MSG_STATUS:
         raise TrkError('ingest: message status %r can only be set by the user' % fields['status'])
 
@@ -2090,6 +2092,8 @@ def _ingest_rows(db, data, actor, session):
             ev = {k: e.pop(k, None) for k in ('ws_id', 'item_id', 'actor', 'session_id', 'kind', 'text')}
             if e:
                 raise TrkError('ingest: unknown event field(s): %s' % ', '.join(e))
+            if ev['kind'] is not None and not isinstance(ev['kind'], str):
+                raise TrkError('ingest: event kind must be text')
             if ev['kind'] and ev['kind'] not in ENUMS[('events', 'kind')]:
                 raise TrkError('ingest: event kind %r invalid' % ev['kind'])
             if ev['kind'] in INGEST_EVENT_KINDS:
