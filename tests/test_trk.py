@@ -1185,6 +1185,9 @@ class TestRowCheckRefs(TestRowCheck):
         self.assertEqual(n('tracker_a', "Won't do"), 'cancelled')
         self.assertEqual(n('tracker_a', 'Triage'), 'unknown')       # not in the map
         self.assertEqual(n('chat', 'Closed'), 'unknown')            # a plain source has no map
+        self.assertEqual(n('chat', 'Done'), 'done')                 # ... but the obvious words still read right
+        self.assertEqual(n('chat', 'In  review'), 'in_review')
+        self.assertEqual(n('code_host', 'Merged'), 'done')          # the map comes first
         self.assertIsNone(n('tracker_a', '  '))
 
     def test_doctor_lists_roles(self):
@@ -1224,6 +1227,9 @@ class TestRowCheckRefs(TestRowCheck):
         self.assertEqual((r['#12']['kind'], r['#12']['state'], r['#12']['raw_state'], r['#12']['source']),
                          ('change', 'done', 'Merged', 'code_host'))
         self.assertEqual((r['ABC-3']['kind'], r['ABC-3']['state'], r['ABC-3']['raw_state']), ('work_item', 'unknown', 'Triage'))
+        shown = self.ok('show', str(w))[0]
+        self.assertIn('ABC-3 [unknown: Triage]', shown)   # the tool's own word, so the user can add it to the map
+        self.assertIn('#12 [done: Merged]', shown)
         self.assertEqual(self.q('SELECT status FROM workstreams WHERE id=?', w)[0]['status'], 'in_progress')
         notes = [e['text'] for e in self.q("SELECT text FROM events WHERE ws_id=? AND kind='note' ORDER BY id", w)]
         self.assertEqual(notes[0], 'evidence (changes, code_host) #12: The change is merged [done]')

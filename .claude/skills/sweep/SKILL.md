@@ -28,12 +28,15 @@ A source entry may also give `ref_patterns` (a regex, or a host name that matche
 
 1. **Snapshot the board.** `trk ls --json` (so findings map to workstream ids), `trk q needs_me --json` and `trk q review_rows --json`. Also run `trk spec --json` (read only) when any workstream has a local repo with `openspec/`, and report changes that are ready to archive.
 2. **Choose the sources.** Read `trk.config.json` (next to the database, or `$TRK_CONFIG`). If it has `sources_enabled`, read ONLY those; list every other connected source as "not enabled". An empty list means read nothing: say so and stop. To choose sources, use the `connect` skill.
-3. **Map roles to connected tools.** For each role, take the sources that fill it (`trk doctor --json`, check `roles`) and find each one among the tools in this session (match the source name against the server and tool names `/mcp` shows). A role with no connected source goes in the **Gaps** line, for example "Gaps: no work_items source connected". Do not error for a missing one.
+3. **Map roles to connected tools.** For each role, take the sources that fill it (`trk doctor --json`, key `roles`) and find each one among the tools in this session (match the source name against the server and tool names `/mcp` shows). The **Gaps** line separates two cases:
+   - not configured: no `sources` entry has the role ("work_items: not configured; add roles to a sources entry");
+   - not connected: a source has the role, but its tools are not in this session ("work_items: tracker_a not connected").
+   An enabled, connected source with no source object (a plain name, no roles) is still read: ask its reader for `outbound` evidence and for the states of refs it finds in row text. Do not error for a missing one.
 4. **Read (parallel, one message).** One `sweep-reader` subagent per connected source. Give each: the source and its roles, the time window (default: since the board's most recent `last_activity`, at most 7 days), the board JSON, the source's `ref_patterns` and `state_map`, and only that source's read and search tools. Ask for:
    - new facts and to-dos, as ingest JSON;
    - row-check evidence for its roles: for `outbound`, what the user sent or published since each row's `last_activity` (search with the row's keywords and its stakeholders); for the other roles, the current state of each ref the row names (find refs in the title, `next_step`, `status_text` and `details` with the source's `ref_patterns`).
    Evidence comes back in the ingest key `evidence`: `{"ws": <id>, "role": "<role>", "source": "<source name>", "ref": "<ref, if any>", "url": "...", "summary": "<one line>", "proposed_state": "<the tool's state for a ref; done or closed for a row>"}`.
-   If a source's read tool is not allowed to the subagent, read that source yourself. The orchestrator coordinates and delegates: see "Coordinate, do not do" in `CLAUDE.md`.
+   Give each reader the exact `source` value to use in its entries: a name already in the config `sources` list. Ingest rejects any other name, and one bad entry rejects the whole file. If a source's read tool is not allowed to the subagent, read that source yourself. The orchestrator coordinates and delegates: see "Coordinate, do not do" in `CLAUDE.md`.
 5. **Merge** the results into one file in the scratchpad or `./.sweep/ingest.json` (keys allowed: events, items, workstreams, messages, sessions, runs, deploys, evidence). Drop duplicates of items already on the board. Drop anything about a parked workstream except an event.
 6. **Apply.** Show the user a summary of what will change (counts and the top items). Then run `trk ingest <file.json>`. On a validation error, fix the field and rerun; do not hand-edit the database. Ingest maps each ref's state through the source's `state_map` and records when it was checked. Evidence never changes a workstream's status.
 7. **Row check.** Run `trk q review_rows --json` again: it now reflects the new ref states. Check those rows and every row a reader reported on; in a full sweep, check every live row. Ask the six questions in "Row check" below. Apply the clear cases; list the rest under "Proposed close".
@@ -41,6 +44,7 @@ A source entry may also give `ref_patterns` (a regex, or a host name that matche
 9. List unlinked sessions with their suggestions (`trk sessions --unlinked`). Never link on a guess; a person links with `trk link`.
 10. Once a week, run `trk learn --json`. If it lists a proposal, mention it once in the status (the sentence and the question). Never accept or dismiss it for the user; the Portfolio page has the buttons.
 11. Output the status table (use the `status` skill), then the **Gaps** line, then the "Proposed close" list.
+12. For each plain source that returned evidence, propose a source object once: its name, the roles it filled and a `state_map` built from the states the reader saw (`trk show` prints a ref's own word next to `unknown`). The user adds it to `trk.config.json`; never write the config yourself.
 
 ## Row check
 

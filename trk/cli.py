@@ -353,16 +353,19 @@ def role_sources():
 
 def normalise_state(source, raw):
     """A tool's state -> a normalised ref state. A normalised state passes through; else the source's state_map
-    (case ignored); else 'unknown'."""
+    (case ignored); else the word read as a normalised state (case ignored, a space as '_': "In review"); else
+    'unknown'. So a plain source with no state_map still gets the obvious words right."""
     if raw is None or not isinstance(raw, str) or not raw.strip():
         return None
     v = raw.strip()
-    if v in ENUMS[('refs', 'state')]:
+    states = ENUMS[('refs', 'state')]
+    if v in states:
         return v
     for d in config().get('source_defs', []):
-        if d['name'] == source:
-            return d['state_map'].get(v.lower(), 'unknown')
-    return 'unknown'
+        if d['name'] == source and v.lower() in d['state_map']:
+            return d['state_map'][v.lower()]
+    loose = '_'.join(v.lower().split())
+    return loose if loose in states else 'unknown'
 
 
 def notes_me(db=None):
@@ -2803,7 +2806,9 @@ def cmd_show(args):
     if refs:
         print('Refs (%d)' % len(refs))
         for r in refs:
-            print('  ref:%d %s %s [%s]%s%s' % (r['id'], plain(r['kind'] or '-'), trunc(r['ref'], 60), r['state'],
+            raw = r['raw_state'] if r['raw_state'] and '_'.join(r['raw_state'].lower().split()) != r['state'] else None
+            print('  ref:%d %s %s [%s]%s%s' % (r['id'], plain(r['kind'] or '-'), trunc(r['ref'], 60),
+                                             r['state'] + (': ' + trunc(raw, 40) if raw else ''),
                                              (' checked ' + plain(r['checked_at'])[:10]) if r['checked_at'] else ' not checked',
                                              (' ' + trunc(r['title'], 60)) if r['title'] else ''))
     print('Events (last %d)' % len(d['events']))
