@@ -633,12 +633,32 @@ def coerce(table, col, typ, val):
     return val
 
 
+# Common wrong names, so a caller (often an agent) gets the right one in the error.
+FIELD_ALIASES = {
+    'workstreams': {'due': 'target_date', 'due_date': 'target_date', 'deadline': 'target_date',
+                    'target': 'target_date', 'session': 'session_label', 'state': 'status',
+                    'pri': 'priority', 'next': 'next_step', 'cat': 'category'},
+    'items': {'due_date': 'due', 'deadline': 'due', 'target_date': 'due', 'pri': 'priority'},
+}
+
+
+def unknown_field_msg(k, table, cs):
+    """Name the right field when the caller used a common wrong one, then list the settable fields."""
+    import difflib
+    names = sorted(c for c in cs if c not in READONLY and c != 'id')
+    hint = FIELD_ALIASES.get(table, {}).get(k) or next(iter(difflib.get_close_matches(k, names, 1, 0.75)), None)
+    msg = 'unknown field %r for %s' % (k, table)
+    if hint:
+        msg += '; did you mean %r?' % hint
+    return msg + ' (fields: %s)' % ', '.join(names)
+
+
 def clean_fields(db, table, fields, allow=()):
     cs = cols(db, table)
     out = {}
     for k, v in fields.items():
         if k not in cs:
-            raise TrkError('unknown field %r for %s' % (k, table))
+            raise TrkError(unknown_field_msg(k, table, cs))
         if k in READONLY or (k in ('id',) and k not in allow):
             raise TrkError('field %r cannot be set' % k)
         out[k] = coerce(table, k, cs[k], v)

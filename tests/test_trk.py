@@ -293,6 +293,17 @@ class TestCli(Base):
         self.assertTrue(it['closed_at'])
         self.assertEqual(self.q('SELECT kind FROM events WHERE item_id=? ORDER BY id DESC LIMIT 1', iid)[0]['kind'], 'closed')
 
+    def test_unknown_field_hint(self):
+        before = self.q('SELECT target_date, priority FROM workstreams WHERE id=4')[0]
+        code, _, err = self.run_cli('set', '4', 'priority=P1', 'due=2026-12-31')
+        self.assertEqual(code, 1)
+        self.assertIn("did you mean 'target_date'", err)
+        self.assertIn('fields: ', err)
+        self.assertEqual(self.q('SELECT target_date, priority FROM workstreams WHERE id=4')[0], before)
+        self.assertIn("did you mean 'status'", self.run_cli('set', '4', 'statuss=done')[2])
+        self.assertNotIn('did you mean', self.run_cli('set', '4', 'zzzz=1')[2])
+        self.assertEqual(self.run_cli('set', '4', 'target_date=2026-12-31')[0], 0)
+
     def test_validation(self):
         code, _, err = self.run_cli('set', '4', 'nope=1')
         self.assertEqual(code, 1)
