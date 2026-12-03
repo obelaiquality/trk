@@ -33,6 +33,7 @@ ui-check:
 	node trk/ui/token-audit.mjs
 	node trk/ui/md-test.mjs
 	node trk/ui/sinks-test.mjs
+	node trk/ui/dates-test.mjs
 
 ci: test fuzz ui-check
 

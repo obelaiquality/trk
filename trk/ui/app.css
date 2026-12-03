@@ -215,6 +215,18 @@ textarea.grow { display: block; width: 100%; resize: none; overflow-y: auto; lin
 textarea.grow:hover { background: var(--surface-2); }
 /* next step: show the whole text with its line breaks, no inner scroll */
 .nextline textarea.grow { max-height: none; overflow-y: hidden; white-space: pre-wrap; }
+/* next step, view mode: the text with date chips, or a dated list (dates in the left column, newest first); a click edits */
+.nextline .nl-label { font-size: 12px; color: var(--text-3); }
+.nextview { font-size: 14px; line-height: 1.5; padding: 5px 8px; margin: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); cursor: text; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; }
+.nextview:hover { background: var(--surface-2); border-color: var(--border-strong); }
+.nv-text { white-space: pre-wrap; }
+.dchip { display: inline-block; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-2); color: var(--text); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; vertical-align: baseline; }
+.nextview:hover .dchip { background: var(--surface); }
+.dlist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 10px; row-gap: 6px; }
+.dlist li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+.dl-t { min-width: 0; }
+.dref { white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--border-strong); text-underline-offset: 3px; }
+@media (max-width: 480px) { .dlist { grid-template-columns: minmax(0, 1fr); } .dlist li { display: block; } .dl-d { display: block; margin-bottom: 2px; } }
 textarea.ptitle { font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; min-height: calc(1.3em + 6px); max-height: calc(8 * 1.3em + 12px); padding: 2px 4px; margin: -2px -4px; width: calc(100% + 8px); background: var(--surface-2); }
 .pop textarea { border: 0; background: transparent; outline: none; padding: 10px 12px; min-height: 36px; max-height: calc(8 * 1.4em + 20px); border-bottom: 1px solid var(--border); border-radius: 0; font-size: 13px; width: 100%; }
 .pop textarea:focus-visible { outline: 0; }

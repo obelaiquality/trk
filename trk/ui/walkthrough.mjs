@@ -4,7 +4,8 @@
 // Run it against a SYNTHETIC db (see `trk demo`): the walkthrough writes (status, priority, category, a new item).
 // Checks: drag a board card Waiting -> Blocked then Undo in the toast; right-click a row -> Priority -> P1;
 // drag a list row onto a sidebar category; add an item through + New; pan the board by dragging empty space (wide and stacked);
-// the title field in edit mode is not clipped at 375px; the next step keeps a Shift+Enter line break. Exits 1 if a check failed.
+// the title field in edit mode is not clipped at 375px; the next step keeps a Shift+Enter line break and shows dates as chips
+// and a dated list in view mode. Exits 1 if a check failed.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 
@@ -128,15 +129,25 @@ try {
   await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await sleep(200);
   await view(1440, 900);
 
-  // 7. the next step keeps its line breaks (Shift+Enter) and shows in full after a re-render
+  // 7. the next step: a click on the view opens the raw text; Shift+Enter keeps a line break, Enter saves;
+  //    the view then shows date chips and, with several dated clauses, a dated list newest first
   await nav(`&mode=list#/view/all?peek=${tws}`);
-  await ev(`(() => { const t = document.getElementById('next-input'); t.focus(); t.select(); })()`);
+  const openNext = async () => { if (await ev(`!!document.querySelector('#panel .nextview')`)) { await click(...Object.values(await need('#panel .nextview')).slice(0, 2)); await sleep(250); } return ev(`document.activeElement && document.activeElement.id === 'next-input'`); };
+  check(await openNext(), 'next step: a click on the view opens the editor with the focus in it');
+  await ev(`document.getElementById('next-input').select()`);
   const key = async (mod) => { await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: mod, text: '\r', unmodifiedText: '\r' }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: mod }); await sleep(150); };
   await textIn('First line'); await key(8); await textIn('Second line'); await key(0); await sleep(500);
   check((await wsOf(tws)).next_step === 'First line\nSecond line', 'next step: Shift+Enter keeps a line break, Enter saves');
   await nav(`&mode=list#/view/all?peek=${tws}`);
-  const nx = await ev(`(() => { const t = document.getElementById('next-input'); return { v: t.value, ch: t.clientHeight, sh: t.scrollHeight }; })()`);
-  check(nx.v === 'First line\nSecond line' && nx.ch >= nx.sh, 'next step: the line break shows after a re-render and the field shows all of the text');
+  const nv = await ev(`(() => { const v = document.querySelector('#panel .nextview'); return v && { text: v.innerText, ch: v.clientHeight, sh: v.scrollHeight }; })()`);
+  check(!!nv && nv.text.trim() === 'First line\nSecond line' && nv.ch >= nv.sh, 'next step: the view keeps the line break and shows all of the text');
+  check(await openNext(), 'next step: the editor opens again');
+  await ev(`document.getElementById('next-input').select()`);
+  await textIn('30 Nov: sample kickoff.'); await key(8); await textIn('2 Dec 14:00 SAST: sample review booked'); await key(0); await sleep(500);
+  const dl = await ev(`(() => { const v = document.querySelector('#panel .nextview'); if (!v) return null; return { rows: [...v.querySelectorAll('.dlist li')].map((li) => li.querySelector('.dchip').getAttribute('datetime')), title: v.querySelector('.dchip').title }; })()`);
+  check(!!dl && dl.rows.join() === '2026-12-02T14:00,2026-11-30', `next step: two dated clauses show as a dated list, newest first (${JSON.stringify(dl)})`);
+  check((await wsOf(tws)).next_step === '30 Nov: sample kickoff.\n2 Dec 14:00 SAST: sample review booked', 'next step: the formatting never changes the stored text');
+  check(!!dl && /^Wednesday 2 December 2026, 14:00 SAST/.test(dl.title) && /ago|today/.test(dl.title), 'next step: the chip title has the full date, time and relative age');
 
   check(errors.length === 0, 'no console errors during the walkthrough' + (errors.length ? ': ' + errors[0] : ''));
 

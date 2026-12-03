@@ -1,7 +1,8 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
 import { md, mdInline } from './md.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
-import { CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
+import { nextStepHtml, findDates, datesHtml } from './dates.js';
+import { CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
 export function keepFocus(root, fn) {
   const ae = document.activeElement; let keep = null;
@@ -33,7 +34,7 @@ export function propsHtml(w, d) {
     ${prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)}
     ${prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)}
     ${prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)}
-    ${prop('Last event', 'last', last ? `<span class="t" title="${esc(last.ts)}">${esc(relTs(last.ts))}: ${esc(last.text)}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)}
+    ${prop('Last event', 'last', last ? `<span class="t" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(last.text)}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)}
   </dl>`;
 }
 
@@ -122,19 +123,41 @@ function tabBody(w, d, tab, mode) {
     case 7: return (d.deploys || []).length ? `<div class="sect">${d.deploys.map((x) => li('', `${esc(x.app || '')} to ${esc(x.env || '')}`, `${esc(x.method || '')} · ${esc((x.sha || '').slice(0, 7))} · ${esc(relTs(x.at))} ago · ${x.verified ? 'verified' : 'not verified'}${x.check_text ? ' · ' + esc(x.check_text) : ''}`)).join('')}</div>` : quiet('No deploys recorded.');
     case 8: {
       let day = ''; const evs = d.events || [];
-      return `<div class="addline"><input data-enter="add-note" aria-label="Add a note" placeholder="Add a note, then press Enter" autocomplete="off"></div><div>${evs.length ? evs.map((e) => { const dd = String(e.ts).slice(0, 10); let h = ''; if (dd !== day) { day = dd; h = `<div class="daysep" style="padding:8px 0 4px;height:auto">${esc(dayLabel(e.ts))}</div>`; } return h + `<div class="li"><span class="dim3 num" style="width:44px;flex:none;font-size:12px" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><div class="grow"><div>${mdInline(e.text)}</div><div class="sub">${esc(e.actor || '')} · ${esc(e.kind || '')}</div></div></div>`; }).join('') : quiet('No events yet.')}</div>`;
+      return `<div class="addline"><input data-enter="add-note" aria-label="Add a note" placeholder="Add a note, then press Enter" autocomplete="off"></div><div>${evs.length ? evs.map((e) => { const dd = String(e.ts).slice(0, 10); let h = ''; if (dd !== day) { day = dd; h = `<div class="daysep" style="padding:8px 0 4px;height:auto">${esc(dayLabel(e.ts))}</div>`; } return h + `<div class="li"><time class="dim3 num" style="width:44px;flex:none;font-size:12px" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="grow"><div class="evtext">${mdInline(e.text)}</div><div class="sub">${esc(e.actor || '')} · ${esc(e.kind || '')}</div></div></div>`; }).join('') : quiet('No events yet.')}</div>`;
     }
   }
   return '';
+}
+
+// Next step: view mode shows the text with date chips (a dated list, newest first, when it has several dated clauses);
+// a click, or Enter on the focused block, opens the raw text in the growing textarea. An empty next step opens as the textarea.
+function nextLine(w) {
+  const t = w.next_step || '';
+  if (t && S.nextEdit !== w.id) {
+    const off = -new Date().getTimezoneOffset();
+    return `<div class="nextline"><span class="nl-label" id="next-label">Next step</span><div class="nextview" role="button" tabindex="0" data-act="next-edit" aria-labelledby="next-label" title="Click to edit">${nextStepHtml(t, S.today, off)}</div></div>`;
+  }
+  return `<div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-multiline title="Enter saves. Shift+Enter starts a new line. Esc cancels." data-orig="${esc(t)}" placeholder="What happens next" autocomplete="off">${esc(t)}</textarea></div>`;
 }
 
 function mainCol(w, d, mode) {
   const warn = [w.status === 'parked' || w.parked ? 'Parked' + (w.parked_reason ? ': ' + w.parked_reason : '') : '', w.comms_rules ? 'Comms rule: ' + w.comms_rules : ''].filter(Boolean);
   const counts = { 2: (d?.items || []).filter((i) => i.status === 'open' || i.status === 'waiting').length, 3: (d?.messages || []).length };
   return `<button class="ptitle" data-act="title" aria-label="Edit title">${esc(w.title)}</button>${warn.map((x) => `<div class="warnline">${esc(x)}</div>`).join('')}
-    <div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-multiline title="Enter saves. Shift+Enter starts a new line." data-orig="${esc(w.next_step || '')}" placeholder="What happens next" autocomplete="off">${esc(w.next_step || '')}</textarea></div>
+    ${nextLine(w)}
     <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${S.tab === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
     <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, S.tab, mode)}</div>`;
+}
+
+// event notes: after the markdown render, show each date in the text as a date chip (text nodes only; code and links stay as they are)
+export function chipDates(root) {
+  const off = -new Date().getTimezoneOffset();
+  for (const el of root.querySelectorAll('.evtext')) {
+    if (el._chipped) continue; el._chipped = true;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const nodes = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement.closest('code,a') && findDates(n.data, S.today).length) nodes.push(n);
+    for (const n of nodes) { const tpl = document.createElement('template'); tpl.innerHTML = datesHtml(n.data, S.today, off); n.replaceWith(tpl.content); }
+  }
 }
 
 export function renderPanel() {
@@ -160,7 +183,7 @@ export function renderPanel() {
   if (el._sig !== sig) {
     el._sig = sig;
     const pb = $('#pbody', el); const st = pb && el._id === id ? pb.scrollTop : 0;
-    keepFocus(el, () => { el.innerHTML = html; });
+    keepFocus(el, () => { el.innerHTML = html; }); chipDates(el);
     const nb = $('#pbody', el); if (nb) nb.scrollTop = st; el._id = id;
   }
   S.panelDirty = false;
