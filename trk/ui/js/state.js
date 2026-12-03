@@ -1,6 +1,7 @@
 // Shared state, API client and small helpers.
 import { icon, CATEGORY_MARKS, markLabel } from '../icons.js';
 export { icon, CATEGORY_MARKS, markLabel };
+import { fmtDay, fmtLong, relDay } from './dates.js';
 
 export const STATUSES = ['in_progress', 'blocked', 'waiting', 'stale', 'parked', 'done', 'closed'];
 export const STATUS_LABEL = { in_progress: 'In progress', blocked: 'Blocked', waiting: 'Waiting', stale: 'Stale', parked: 'Parked', done: 'Done', closed: 'Closed' };
@@ -55,7 +56,7 @@ export const S = {
   rowsOrder: [], tab: 1, undo: [], redo: [], layer: null, lastSync: 0, loaded: false, first: true,
   today: q.get('today') || localToday(),
   theme: q.get('theme') || tryGet('theme') || '', density: tryGet('density') || '36', collapsedSb: sbStored(),
-  draftEdit: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
+  draftEdit: null, nextEdit: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
   lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, files: new Map(),
 };
 function sbStored() { try { const v = localStorage.getItem('trk.sidebarCollapsed'); return v == null ? localStorage.getItem('orch.sb') === '1' : v === '1'; } catch { return false; } }
@@ -101,9 +102,17 @@ export function relAge(iso) {
   const d = Math.max(0, diffDays(iso) * -1);
   return d === 0 ? 'today' : `${d}d`;
 }
+// the one date format of the UI (js/dates.js): "Mon 30 Nov", plus the year when it is not this year; a timestamp shows its local day
 export function absDate(iso) {
   if (!iso) return '';
-  try { return new Date(iso.length > 10 ? iso : iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); } catch { return iso; }
+  const day = String(iso).length > 10 ? (() => { const d = new Date(iso); return isNaN(d) ? '' : fmtDate(d); })() : String(iso);
+  return fmtDay(day, S.today) || String(iso);
+}
+// hover text for a timestamp: "Thursday 3 December 2026, 11:14 · today"
+export function fullTs(ts) {
+  const d = new Date(ts); if (isNaN(d)) return String(ts || '');
+  const day = fmtDate(d);
+  return `${fmtLong(day)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} · ${relDay(day, S.today)}`;
 }
 export function shortDay(iso) {
   if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '';
@@ -160,7 +169,7 @@ export function dayLabel(ts) {
   const iso = String(ts).slice(0, 10); const d = diffDays(iso);
   const base = d === 0 ? 'Today' : d === -1 ? 'Yesterday' : '';
   const abs = absDate(iso);
-  return base ? `${base}, ${abs}` : abs;
+  return base ? `${base} \u00b7 ${abs}` : abs;
 }
 export const fmtNum = (n) => (n == null ? '' : Number(n).toLocaleString());
 export const fmtTok = (n) => { n = Number(n) || 0; return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n); };

@@ -4,7 +4,7 @@ import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_
 import { mdInline } from './md.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner, myAction, ageClass } from './rows.js';
-import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade } from './panel.js';
+import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, chipDates } from './panel.js';
 
 // ------------------------------------------------------------ list models
 // Each view answers its own question, so rows differ per view (see rows.js). Generic rows: category lists, All, Waiting on others.
@@ -232,7 +232,7 @@ export function renderBody(model) {
   if (mode === 'log') return renderLog(body);
   if (mode === 'ws' && body._sig && blockingEdit(body)) { S.panelDirty = true; return; }
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
-  if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') tabFade(body); }
+  if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); chipDates(body); } }
 }
 
 const boardDone = (w) => S.mode === 'board' && w.status === 'done' && !w.parked;  // the board's Done column shows finished work

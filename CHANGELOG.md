@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- UI, dates: one date format everywhere: "Mon 30 Nov", plus the year when it is not this year, and "· 11:14 SAST" for a time. Due dates, snooze dates and the Log day labels use it; hover shows the full date and the relative age.
+- UI, Next step view mode: date and time tokens in the text ("30 Nov", "3 Dec 2026", "2026-12-03", "Mon 30 Nov 11:14", "18:51 UTC", "11:14 SAST") show as date chips. A day with no year takes the year nearest to today. Text with two or more dated clauses shows as a dated list, newest first, with the dates in a left column. A click opens the raw text for editing; the stored text never changes. Event notes in the Log show dates as chips too. Tests: `trk/ui/dates-test.mjs` (in `make ui-check`).
+- UI, board: drag empty board space with the mouse (a column, its header, the gap between columns) to scroll. Sideways movement scrolls across the columns; up and down movement scrolls the column under the pointer, or the board when the columns are stacked. A drag on a card still moves the card. A pan does not select text, open a card or fold a section. Touch keeps native scrolling; wheel and trackpad are unchanged.
+- UI, detail panel: the title field in edit mode is no longer clipped to a thin strip when the panel content is long (the panel parts no longer shrink in the scrolling flex column).
+- UI, detail panel: the Next step field shows all of its text and keeps line breaks. Shift+Enter starts a new line; Enter saves. The "Edit next step" picker keeps line breaks too. Rows, cards and the CLI still show the next step on one line.
 - Docs: new "Coordinate, do not do" rule in `CLAUDE.md`. The orchestrator hands tasks of more than a few tool calls to subagents or separate sessions, so its own context stays small. The `sweep` and `autopilot` skills point to it.
 
 ## 0.2.0 (2026-12-03)

@@ -3,7 +3,9 @@
 // The token is the ?t= value that `trk ui` prints (or the .trk-ui-token file next to the database); it signs the browser in.
 // Run it against a SYNTHETIC db (see `trk demo`): the walkthrough writes (status, priority, category, a new item).
 // Checks: drag a board card Waiting -> Blocked then Undo in the toast; right-click a row -> Priority -> P1;
-// drag a list row onto a sidebar category; add an item through + New. Exits 1 on the first failed check.
+// drag a list row onto a sidebar category; add an item through + New; pan the board by dragging empty space (wide and stacked);
+// the title field in edit mode is not clipped at 375px; the next step keeps a Shift+Enter line break and shows dates as chips
+// and a dated list in view mode. Exits 1 if a check failed.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 
@@ -95,6 +97,57 @@ try {
   await textIn('Walkthrough item'); await enter();
   const items = await api('/api/list/items');
   check(items.some((i) => i.title === 'Walkthrough item'), 'New -> Add item created the item');
+
+  // 5. board pan: a mouse drag on empty board space scrolls the board and the column, and opens nothing
+  const B = `document.querySelector('#list .board')`;
+  const panState = (col) => ev(`({ x: ${B}.scrollLeft, y: ${B}.scrollTop, cy: document.querySelector('.bcards[data-col="${col}"]').scrollTop, fold: document.querySelector('.bcol[data-drop-status="${col}"]').dataset.fold, peek: window.__orch.S.peek || null, sel: String(getSelection()).length })`);
+  const tallest = `[...document.querySelectorAll('.bcards')].sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight))[0].dataset.col`;
+  await view(1024, 480); await nav('&mode=board#/view/all?mode=board');
+  let col = await ev(tallest); let hd = await need(`.bcol[data-drop-status="${col}"] .bch`);
+  const fit = await ev(`({ wide: ${B}.scrollWidth > ${B}.clientWidth, tall: (() => { const c = document.querySelector('.bcards[data-col="${col}"]'); return c.scrollHeight > c.clientHeight; })() })`);
+  await drag({ x: hd.x - hd.w / 2 + 30, y: hd.y }, { x: hd.x - hd.w / 2 - 170, y: hd.y - 200 });
+  let ps = await panState(col);
+  check(!fit.wide || ps.x > 0, `board pan: a drag on a column header scrolls the board across${fit.wide ? '' : ' (no overflow, skipped)'}`);
+  check(!fit.tall || ps.cy > 0, `board pan: the same drag scrolls the tall "${col}" column${fit.tall ? '' : ' (no overflow, skipped)'}`);
+  check(!ps.peek && ps.sel === 0, 'board pan: no card opened and no text selected');
+  await nav('&mode=board#/view/all?mode=board');
+  const cardAt = await need('.bcard .bc-title'); await click(cardAt.x, cardAt.y); await sleep(300);
+  check(!!(await ev('window.__orch.S.peek')), 'board: a plain click on a card still opens it');
+  await view(375, 700, true); await nav('&mode=board#/view/all?mode=board');
+  col = await ev(`document.querySelector('.bcol').dataset.dropStatus`); hd = await need(`.bcol[data-drop-status="${col}"] .bch`);
+  const fold0 = (await panState(col)).fold;
+  await drag({ x: hd.x, y: hd.y }, { x: hd.x, y: hd.y - 300 });
+  ps = await panState(col);
+  check(ps.y > 0 && ps.fold === fold0 && !ps.peek, 'stacked board: a drag on a section header scrolls the board and does not fold the section');
+
+  // 6. the title field in edit mode is tall enough for its text (a narrow, long panel used to shrink it to a few pixels)
+  const tws = Number(await ev(`[...window.__orch.S.ws.values()].sort((a, b) => b.title.length - a.title.length)[0].id`));
+  await nav(`&mode=list#/view/all?peek=${tws}`);
+  await click(...Object.values(await need('#panel .ptitle')).slice(0, 2)); await sleep(200);
+  const tt = await ev(`(() => { const t = document.querySelector('#panel textarea.ptitle'); return t && { h: t.offsetHeight, ch: t.clientHeight, sh: t.scrollHeight }; })()`);
+  check(!!tt && tt.ch >= tt.sh && tt.h > 24, `title edit at 375px is not clipped (${JSON.stringify(tt)})`);
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await sleep(200);
+  await view(1440, 900);
+
+  // 7. the next step: a click on the view opens the raw text; Shift+Enter keeps a line break, Enter saves;
+  //    the view then shows date chips and, with several dated clauses, a dated list newest first
+  await nav(`&mode=list#/view/all?peek=${tws}`);
+  const openNext = async () => { if (await ev(`!!document.querySelector('#panel .nextview')`)) { await click(...Object.values(await need('#panel .nextview')).slice(0, 2)); await sleep(250); } return ev(`document.activeElement && document.activeElement.id === 'next-input'`); };
+  check(await openNext(), 'next step: a click on the view opens the editor with the focus in it');
+  await ev(`document.getElementById('next-input').select()`);
+  const key = async (mod) => { await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: mod, text: '\r', unmodifiedText: '\r' }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: mod }); await sleep(150); };
+  await textIn('First line'); await key(8); await textIn('Second line'); await key(0); await sleep(500);
+  check((await wsOf(tws)).next_step === 'First line\nSecond line', 'next step: Shift+Enter keeps a line break, Enter saves');
+  await nav(`&mode=list#/view/all?peek=${tws}`);
+  const nv = await ev(`(() => { const v = document.querySelector('#panel .nextview'); return v && { text: v.innerText, ch: v.clientHeight, sh: v.scrollHeight }; })()`);
+  check(!!nv && nv.text.trim() === 'First line\nSecond line' && nv.ch >= nv.sh, 'next step: the view keeps the line break and shows all of the text');
+  check(await openNext(), 'next step: the editor opens again');
+  await ev(`document.getElementById('next-input').select()`);
+  await textIn('30 Nov: sample kickoff.'); await key(8); await textIn('2 Dec 14:00 SAST: sample review booked'); await key(0); await sleep(500);
+  const dl = await ev(`(() => { const v = document.querySelector('#panel .nextview'); if (!v) return null; return { rows: [...v.querySelectorAll('.dlist li')].map((li) => li.querySelector('.dchip').getAttribute('datetime')), title: v.querySelector('.dchip').title }; })()`);
+  check(!!dl && dl.rows.join() === '2026-12-02T14:00,2026-11-30', `next step: two dated clauses show as a dated list, newest first (${JSON.stringify(dl)})`);
+  check((await wsOf(tws)).next_step === '30 Nov: sample kickoff.\n2 Dec 14:00 SAST: sample review booked', 'next step: the formatting never changes the stored text');
+  check(!!dl && /^Wednesday 2 December 2026, 14:00 SAST/.test(dl.title) && /ago|today/.test(dl.title), 'next step: the chip title has the full date, time and relative age');
 
   check(errors.length === 0, 'no console errors during the walkthrough' + (errors.length ? ': ' + errors[0] : ''));
 

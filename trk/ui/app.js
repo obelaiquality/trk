@@ -151,7 +151,7 @@ const FIELDS = {
   status_text: { title: 'Edit status text', label: 'status text', text: true, confirmLabel: 'Save status text', placeholder: 'Status in words', patch: (v) => ({ status_text: v }), show: (v) => v },
   problem: { title: 'Edit problem', label: 'problem', text: true, multiline: true, confirmLabel: 'Save problem', placeholder: 'What problem does this solve', patch: (v) => ({ problem: v }), show: (v) => v },
   outcome: { title: 'Edit outcome', label: 'outcome', text: true, multiline: true, confirmLabel: 'Save outcome', placeholder: 'What done looks like', patch: (v) => ({ outcome: v }), show: (v) => v },
-  next_step: { title: 'Edit next step', label: 'next step', text: true, confirmLabel: 'Save next step', placeholder: 'What happens next', patch: (v) => ({ next_step: v }), show: (v) => v },
+  next_step: { title: 'Edit next step', label: 'next step', text: true, multiline: true, confirmLabel: 'Save next step', placeholder: 'What happens next', patch: (v) => ({ next_step: v }), show: (v) => v },
   title: { title: 'Edit title', label: 'title', text: true, confirmLabel: 'Save title', patch: (v) => ({ title: v }), show: (v) => v },
 };
 function editField(field, anchor, idsIn) {
@@ -382,16 +382,17 @@ function onKey(e) {
     if (t.matches('.grp')) toggleGroup(t.dataset.grp);
     else if (t.matches('.sug2')) { const f = apRow(Number(t.dataset.sid)); if (f && f.row.ws_id != null) openPeekFor(f.row.ws_id); }
     else if (t.matches('.bcard')) openPeekFor(Number(t.dataset.id));
+    else if (t.matches('.nextview')) { e.preventDefault(); startNextEdit(); }
     else if (t.matches('.sel')) toggleSel(t.closest('[data-key]').dataset.key);
   }
 }
 function onEnterField(e, t) {
   const kind = t.dataset.enter;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (kind === 'next') t.value = t.dataset.orig || ''; if (kind === 'draft-save') { S.draftEdit = null; renderAll(); } t.blur(); if (S.panelDirty) renderAll(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (kind === 'next') { t.value = t.dataset.orig || ''; S.nextEdit = null; t.blur(); renderAll(); return; } if (kind === 'draft-save') { S.draftEdit = null; renderAll(); } t.blur(); if (S.panelDirty) renderAll(); return; }
   if (e.key !== 'Enter' || e.isComposing) return;
   if (e.shiftKey) { if (t.hasAttribute('data-multiline')) return; e.preventDefault(); return; }  // a line break only where the field holds multi-line text
   e.preventDefault(); const v = t.value.trim(); const id = ctxWs();
-  if (kind === 'next') { if (v !== (t.dataset.orig || '')) applyPatches([[id, { next_step: v || null }]], `Set next step of "${wsById(id).title}"`); t.blur(); }
+  if (kind === 'next') { S.nextEdit = null; if (v !== (t.dataset.orig || '')) applyPatches([[id, { next_step: v || null }]], `Set next step of "${wsById(id).title}"`); t.blur(); renderAll(); }
   else if (kind === 'add-item') { t.value = ''; addItem(id, v); }
   else if (kind === 'add-note') { t.value = ''; addNote(id, v); }
   else if (kind === 'roa-hours') { if (v) roaSet(Number(t.dataset.id), 'roa_hours', v); }
@@ -456,6 +457,7 @@ function onClick(e) {
     case 'tab': S.tab = Number(a.dataset.i); S.zone = 'panel'; renderAll(); break;
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
+    case 'next-edit': startNextEdit(); break;
     case 'close': closePeek(); break;
     case 'full': { const c = ctxWs(); if (c) go('#/ws/' + c); break; }
     case 'done': doneNow(); break;
@@ -552,6 +554,13 @@ async function runTick() {
   } catch (e) { toast(`The check did not run. ${e.message}.`, { error: true }); }
   finally { S.apTicking = false; renderAll(); }
 }
+// next step: the view block opens the raw text for editing; selecting text in the block to copy it does not
+function startNextEdit() {
+  if (String(window.getSelection() || '').length) return;
+  const id = ctxWs(); if (!id) return;
+  S.nextEdit = id; renderAll();
+  requestAnimationFrame(() => { const t = $('#next-input'); if (t) { autoGrow(t); t.focus(); t.setSelectionRange(t.value.length, t.value.length); } });
+}
 function startTitleEdit(btn) {
   const id = ctxWs(); const w = wsById(id); if (!w) return;
   const input = document.createElement('textarea'); input.className = 'ptitle grow'; input.rows = 1; input.value = w.title; input.setAttribute('aria-label', 'Title');
@@ -581,6 +590,8 @@ function boot() {
   document.addEventListener('pointerdown', (e) => { S.zone = e.target.closest('#panel') ? 'panel' : 'list'; });
   document.addEventListener('focusin', (e) => { if (e.target.closest('#panel')) S.zone = 'panel'; else if (e.target.closest('#list')) S.zone = 'list'; });
   document.addEventListener('focusout', () => setTimeout(() => { if (S.panelDirty && !isTyping(document.activeElement)) renderAll(); }, 0));
+  // leaving the next-step editor with no change goes back to the view; a changed, unsaved text stays open so nothing is lost
+  document.addEventListener('focusout', (e) => { const t = e.target; if (t && t.id === 'next-input' && S.nextEdit && t.value.trim() === (t.dataset.orig || '')) setTimeout(() => { if (document.activeElement !== t) { S.nextEdit = null; renderAll(); } }, 0); });
   $('#scrim').addEventListener('click', closePeek);
   const fi = $('#filter-input');
   fi.addEventListener('input', () => { S.q = fi.value; history.replaceState(null, '', hashFor(S.route, { peek: S.peek, q: S.q, group: S.group, mode: S.mode })); renderAll(); });
