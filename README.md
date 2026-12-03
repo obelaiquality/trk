@@ -1,4 +1,8 @@
+<div align="center">
+
 # trk
+
+**One SQLite board that you and your Claude Code sessions share.**
 
 <!-- badges:start -->
 [![ci](https://github.com/obelaiquality/trk/actions/workflows/ci.yml/badge.svg)](https://github.com/obelaiquality/trk/actions/workflows/ci.yml)
@@ -12,74 +16,106 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/obelaiquality/trk/badge)](https://securityscorecards.dev/viewer/?uri=github.com/obelaiquality/trk)
 <!-- badges:end -->
 
-A personal work orchestrator for Claude Code: one SQLite board that you and your Claude sessions share, with a command line tool and a local web app.
+<img src="docs/screenshots/board.png" alt="The trk board" width="900">
 
-![The trk board in dark mode](docs/screenshots/board-dark.png)
+</div>
+
+## What it is
+
+trk is a work tracker for people who run many Claude Code sessions. It keeps workstreams, items, drafts, approvals and cost in one SQLite file on your disk. You use it from a command line tool and a local web app. Claude reads and writes the same board, so a new session starts with the full picture instead of from nothing.
+
+## Features
 
 | | |
 |---|---|
-| ![The Needs me view lists only what waits on you](docs/screenshots/needs-me-dark.png) | ![The Autopilot page groups suggestions such as nudges and stale rows](docs/screenshots/autopilot-dark.png) |
-| ![Drafts waiting for your approval, rendered as markdown](docs/screenshots/drafts-light.png) | ![The app in a narrow side pane next to Claude Code](docs/screenshots/side-pane.png) |
-| ![The phone layout with a bottom tab bar](docs/screenshots/phone.png) | ![The cost page with tokens and cost per workstream](docs/screenshots/cost-dark.png) |
+| **Needs me view** lists only what waits on you. | **Autopilot** raises stale rows, due dates and stuck approvals with fixed rules. |
+| **Drafts** are written as markdown. You approve and send them yourself. | **Model routing** picks haiku, sonnet, opus or fable for each job. |
+| **Cost per workstream** from your Claude Code transcripts. | **Local web app** with list, board, side pane and phone layouts. |
+| **Claude Code skills** for setup, status, sweep, draft and autopilot. | **No dependencies.** Python 3.9 standard library only. |
 
-## Why
+## Screenshots
 
-- One place for what is going on. Claude Code sessions forget between runs. A board in a local file does not.
-- You stay in charge. Claude drafts, reads and files things. It never sends, posts or deletes without your approval of the exact text.
-- Nothing to sign up for. One Python package, no dependencies, no account, no server. The data is a single SQLite file on your disk.
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/needs-me.png" alt="The Needs me view"><br><sub>Needs me: only what waits on you</sub></td>
+<td width="50%"><img src="docs/screenshots/panel.png" alt="A workstream panel"><br><sub>Workstream panel with tokens and cost</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/autopilot.png" alt="The Autopilot page"><br><sub>Autopilot: nudges, stale rows, stuck approvals</sub></td>
+<td width="50%"><img src="docs/screenshots/drafts.png" alt="The Drafts page"><br><sub>Drafts rendered as markdown, never sent</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/cost.png" alt="The Cost page"><br><sub>Tokens and cost per workstream</sub></td>
+<td width="50%"><img src="docs/screenshots/phone.png" alt="The phone layout"><br><sub>Phone layout with a bottom tab bar</sub></td>
+</tr>
+</table>
 
 ## Quick start
 
-```
-git clone <this repo> trk && cd trk
-./bin/trk init
-./bin/trk demo
-./bin/trk ui --open
-```
+1. Clone the repo.
 
-`init` creates `tracker.db` in the current folder. `demo` fills it with invented sample work. `ui --open` serves the app at http://127.0.0.1:7317/ and opens your browser with a sign-in link (`?t=<token>`); the browser remembers it. `trk ui --url` prints the link again. To start with your own board, skip `demo` and run `./bin/trk add ws "My first workstream"`.
+   ```
+   git clone https://github.com/obelaiquality/trk.git && cd trk
+   ```
 
-With Claude Code: open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the UI. Then ask for `status`, a `sweep`, a `draft` or `autopilot`.
+2. Create the database in the current folder.
 
-## Connect your sources (optional)
+   ```
+   ./bin/trk init
+   ```
 
-trk works with no accounts and no connectors. If you want the `sweep` and `autopilot` skills to read your mail, chat, calendar and trackers, connect them through Claude Code. There are three ways: a claude.ai connector, `claude mcp add --transport http <name> <url>`, or a project `.mcp.json` (start from `.mcp.json.example`). Run `/mcp` in Claude Code to sign in.
+3. Fill it with invented sample work (skip this to start empty).
 
-Covered: Gmail, Google Calendar, Google Drive, Microsoft 365, Slack, Notion, Linear, Jira and Confluence, GitHub, GitLab, Azure DevOps, Asana, ClickUp, Monday.com and Zoom. Each has its URL, what the sweep reads and the read-only tools to allow, in [docs/CONNECTORS.md](docs/CONNECTORS.md).
+   ```
+   ./bin/trk demo
+   ```
 
-Ask Claude Code to run the `connect` skill. It lists the servers in your session, does one harmless read per source and saves your choice, so the sweep reads only those sources.
+4. Open the app. It prints a sign-in link (`?t=<token>`) and your browser remembers it.
 
-- Read-only by default. The sweep never sends, posts, replies or deletes.
-- Drafts are never sent. You approve the text and send it yourself.
-- Data lands only in your local `tracker.db`. trk has no network code.
+   ```
+   ./bin/trk ui --open
+   ```
+
+`./bin/trk ui --url` prints the link again. For your own board, run `./bin/trk add ws "My first workstream"`.
+
+## Use with Claude Code
+
+Open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the app. After that, ask for `status`, a `sweep`, a `draft` or `autopilot`.
+
+<img src="docs/screenshots/side-pane.png" alt="The app in a narrow side pane next to Claude Code" width="280">
+
+## Connect your sources
+
+trk works with no accounts. To let the `sweep` and `autopilot` skills read mail, chat, calendar and trackers, connect them through Claude Code and run the `connect` skill. Access is read-only. The URLs and the tools to allow for each source are in [docs/CONNECTORS.md](docs/CONNECTORS.md).
 
 ## Autopilot
 
-- `trk tick` checks the board with fixed rules, with no model and no network. It raises suggestions: stale rows, dates coming up, blockers, waits that have run too long, messages with no reply and approvals that are stuck.
-- The Autopilot page shows them. Accept, snooze or dismiss each one with the mouse.
-- The `autopilot` skill adds the model part: it reads your sources and writes drafts for the nudges that are due. It never sends anything.
-- Run it by hand, with `/loop`, or on a schedule (cron, launchd, Task Scheduler) with a locked-down settings file.
-- Details, schedules and the safety settings: [docs/AUTOPILOT.md](docs/AUTOPILOT.md).
+`trk tick` checks the board with fixed rules. It needs no model and no network, and it raises suggestions you accept, snooze or dismiss on the Autopilot page. The `autopilot` skill adds drafts for the nudges that are due. It never sends anything. Schedules and safety settings are in [docs/AUTOPILOT.md](docs/AUTOPILOT.md).
 
 ## Model routing
 
-- `trk route <work class or text>` says which Claude model should do a job: `haiku` for reading and lists, `sonnet` for drafts and code, `opus` for triage and design, `fable` for gates and root causes across systems.
-- It goes up a tier after a failed attempt, caps `fable` at two at once and steps down after three passes.
-- `trk usage-sync` reads your Claude Code transcripts and records tokens and cost per workstream. Change the class table with `work_classes` in the config. See the [user guide](docs/USER-GUIDE.md#model-routing-and-cost).
+`trk route <work class or text>` says which model should do a job. It goes up one tier after a failed attempt and caps `fable` at two at once. `trk usage-sync` reads your Claude Code transcripts and records tokens and cost per workstream. See the [user guide](docs/USER-GUIDE.md#model-routing-and-cost).
 
-## What it needs
+## Security
 
-- Python 3.9 or newer. Nothing else to install.
-- A browser, for the web app.
-- Node, only to run the UI checks (`make ui-check`).
+- The app listens on 127.0.0.1 only, and every request needs the token.
+- Data stays in your local `tracker.db`. trk has no network code.
+- It never sends, posts or deletes for you. Drafts wait for your approval.
 
-## Docs
+Details and how to report a problem: [SECURITY.md](SECURITY.md).
 
-- [Quick start, five minutes](docs/QUICKSTART.md)
-- [User guide](docs/USER-GUIDE.md): concepts, the app, every command, config, FAQ
-- [Autopilot](docs/AUTOPILOT.md) and [Connectors](docs/CONNECTORS.md)
-- [Architecture](docs/ARCHITECTURE.md): schema, views, API, security
-- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+## Documentation
+
+- [Quick start](docs/QUICKSTART.md)
+- [User guide](docs/USER-GUIDE.md)
+- [Autopilot](docs/AUTOPILOT.md)
+- [Connectors](docs/CONNECTORS.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+Run `make ci` before you open a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
