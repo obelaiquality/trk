@@ -318,7 +318,7 @@ class TestCoerce(Base):
         db = cli.connect()
         try:
             self.assertEqual(cli.clean_fields(db, 'items', {'title': 'x', 'priority': 'P1'}), {'title': 'x', 'priority': 'P1'})
-            with self.assertRaisesRegex(TrkError, "^unknown field 'nope' for items$"):
+            with self.assertRaisesRegex(TrkError, r"^unknown field 'nope' for items \(fields: closed_at, .*, ws_id\)$"):
                 cli.clean_fields(db, 'items', {'nope': 1})
             with self.assertRaisesRegex(TrkError, "^field 'id' cannot be set$"):
                 cli.clean_fields(db, 'items', {'id': 3})
@@ -1339,7 +1339,10 @@ class TestProvenance(Base):
         self.assertEqual(self.bad('add', 'session', 'title=x'), 'trk: session_id is required\n')
         self.assertEqual(self.bad('add', 'run', 'name=x'), 'trk: run_id is required\n')
         self.assertEqual(self.bad('set', '99999', 'title=x'), 'trk: workstreams 99999 not found\n')
-        self.assertEqual(self.bad('set', str(w), 'zz=1'), "trk: unknown field 'zz' for workstreams\n")
+        err = self.bad('set', str(w), 'zz=1')
+        self.assertTrue(err.startswith("trk: unknown field 'zz' for workstreams (fields: actual_days, "), err)
+        self.assertTrue(err.endswith(", waiting_reason)\n"), err)
+        self.assertEqual(self.bad('set', str(w), 'due=2026-12-31')[:73], "trk: unknown field 'due' for workstreams; did you mean 'target_date'? (fi")
         self.assertEqual(self.bad('set', str(w), 'id=5'), "trk: field 'id' cannot be set\n")
         self.assertEqual(self.bad('set', str(w), 'status=zzz'), 'trk: status: \'zzz\' is not one of in_progress, blocked, waiting, stale, parked, done, closed\n')
         self.assertEqual(self.bad('set', str(w), 'target_date=zzz'), "trk: target_date: 'zzz' is not a date (YYYY-MM-DD)\n")
