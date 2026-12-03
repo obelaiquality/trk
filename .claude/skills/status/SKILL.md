@@ -14,6 +14,7 @@ Produce a short, exact status from the database. Read only; no sweep unless the 
    - `./bin/trk q waiting_on_others --json`
    - `./bin/trk q drafts_pending --json`
    - Also `./bin/trk q approvals_pending --json` and `./bin/trk q stale --json` when non-empty.
+   - Also `./bin/trk spec --json` (read only) when any workstream has a local repo with `openspec/`. Add each change's progress and any `ready` change to the table.
 2. If the database is empty or missing, say so and point to the `setup` skill (or `trk demo`).
 3. Merge rows by workstream. Sort P1, then P2, then P3, then earliest due date. Drop parked rows (they are listed in one line at the end).
 4. Print one table:

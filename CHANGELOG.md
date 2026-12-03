@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- OpenSpec support: `trk spec`, the `spec_ready` tick rule, a `spec` field in `GET /api/ws/<id>` and a Spec section in the panel. Read only. Schema version 4: run `trk init` once on an existing database. See `docs/OPENSPEC.md`.
+
 ## 0.1.0
 
 Initial release.

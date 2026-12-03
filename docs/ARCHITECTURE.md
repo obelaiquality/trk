@@ -16,7 +16,7 @@ Speed matters, because Claude may call the CLI many times in a turn. The hot pat
 
 Paths: the database is `$TRK_DB`, else `./tracker.db`. Config is `$TRK_CONFIG`, else `trk.config.json` next to the database if present (never the current folder). Drafts, notes and rendered files resolve next to the database.
 
-Connection pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=3000`, `temp_store=MEMORY`. WAL lets the app read while the CLI writes. The schema version is `PRAGMA user_version`; `trk init` runs the migrations up to the current version (3) and is safe to repeat. Version 2 adds the `suggestions` table and the routing columns on `runs`. Version 3 adds `workstreams.waiting_reason` and splits old `Name (reason)` values in `waiting_on`. An older database is refused with "schema is old; run: trk init".
+Connection pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=3000`, `temp_store=MEMORY`. WAL lets the app read while the CLI writes. The schema version is `PRAGMA user_version`; `trk init` runs the migrations up to the current version (4) and is safe to repeat. Version 2 adds the `suggestions` table and the routing columns on `runs`. Version 3 adds `workstreams.waiting_reason` and splits old `Name (reason)` values in `waiting_on`. Version 4 rebuilds `suggestions` so its kind list includes `spec_ready` (SQLite cannot change a CHECK in place; rows are copied). An older database is refused with "schema is old; run: trk init".
 
 Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC). Booleans are 0 or 1.
 
@@ -36,7 +36,7 @@ Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC)
 | `deploys` | `app`, `env`, `sha`, `method`, `at`, `verified`, `check_text` |
 | `risks` | `risk`, `likelihood`, `impact`, `mitigation`, `owner`, `status` |
 | `commitments` | `who`, `what`, `to_whom`, `by_date`, `status`, `source_link` |
-| `suggestions` | What `trk tick` raises. `ws_id`, `item_id`, `msg_id`, `approval_id` (all optional links), `kind`, `title`, `detail`, `action`, `route_model` (`haiku`, `sonnet`, `opus`, `fable`), `comms` (0 or 1: the action is a message), `dedupe_key` (unique), `status` (`open`, `accepted`, `dismissed`, `done`, `expired`), `snooze_until`, `source`, `created_at`, `updated_at`. Kinds: `stale`, `due_soon`, `overdue`, `waiting_too_long`, `nudge_due`, `approved_not_sent`, `no_reply`, `blocker`, `approval_stuck`. |
+| `suggestions` | What `trk tick` raises. `ws_id`, `item_id`, `msg_id`, `approval_id` (all optional links), `kind`, `title`, `detail`, `action`, `route_model` (`haiku`, `sonnet`, `opus`, `fable`), `comms` (0 or 1: the action is a message), `dedupe_key` (unique), `status` (`open`, `accepted`, `dismissed`, `done`, `expired`), `snooze_until`, `source`, `created_at`, `updated_at`. Kinds: `stale`, `due_soon`, `overdue`, `waiting_too_long`, `nudge_due`, `approved_not_sent`, `no_reply`, `blocker`, `approval_stuck`, `spec_ready`. |
 | `events` | Append-only log. `ts`, `ws_id`, `item_id`, `actor`, `session_id`, `kind`, `text`. Every write adds one. |
 | `notes` | Static markdown blocks that `trk render` appends, and a few settings (below). `key`, `body`, `ord` |
 | `search` | FTS5 virtual table (`porter unicode61`) kept up to date by triggers on workstreams, items, messages, decisions and events. |
@@ -73,6 +73,10 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 - **`route`** (`classify`, `route`). Maps a work class or free text to a model with `DEFAULT_WORK_CLASSES` and `CLASS_WORDS`, plus the config key `work_classes`. It raises the tier on a later attempt, caps `fable` at `FABLE_CAP` (2) running runs, and steps down after 3 passes in `runs`.
 - **`usage-sync`** (`usage_sync`). For each session with a `uuid` it reads `~/.claude/projects/*/<uuid>.jsonl` and the subagent transcripts, keeps the fullest line per `message.id`, prices tokens from `DEFAULT_PRICES` (dated; the `prices` note overrides it) and writes `tokens` and `cost_usd` on the session. Dated model ids use the base price; unknown models count tokens only. The `cost_by_ws` view sums sessions per workstream.
 
+## OpenSpec
+
+`trk/openspec.py` (stdlib only, read only) reads a workstream's `openspec/` folder: `spec_root` resolves the `repo` path, `summary` lists changes, tasks, specs and archived changes, and `validate` runs `openspec validate` on request. `trk spec` prints it, `collect_suggestions` uses it for `spec_ready`, and `GET /api/ws/<id>` returns it as `spec`. The module is imported lazily, only when some repo is a local path. See [OPENSPEC.md](OPENSPEC.md).
+
 ## HTTP API (`trk ui`)
 
 `ThreadingHTTPServer` from the standard library, bound to 127.0.0.1. Default port 7317.
@@ -82,7 +86,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /` | `trk/ui/index.html` |
 | `GET /ui/<file>` | Static files from `trk/ui/` |
 | `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd` and omits `details`. |
-| `GET /api/ws/<id>` | The workstream (with `details`), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
+| `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
 | `GET /api/views/<name>` | Rows of a view (`autopilot` returns the open suggestions) |
 | `GET /api/suggestions?status=&ws=` | Open suggestions by default (snoozed ones carry `snoozed: 1`); `status=all` or a status name; `ws` filters by workstream |
 | `GET /api/list/<table>?status=&ws=` | Rows of `items`, `messages`, `approvals`, `decisions`, `risks`, `deploys`, `commitments`, `dependencies` or `stakeholders`, with the workstream title |

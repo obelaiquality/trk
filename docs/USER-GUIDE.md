@@ -217,6 +217,7 @@ Values are checked when you write, so a typo in `category=` fails with the list 
 | `nudge_due` | A sent message has had no reply for 2 working days or more, fewer than 3 nudges went out, and the last one was 3 working days ago or more |
 | `no_reply` | A sent message has had no reply for 2 working days or more, and no nudge is due (all 3 are used, or one went out recently) |
 | `approval_stuck` | An approval has been pending for 3 working days |
+| `spec_ready` | A workstream's local repo has an OpenSpec change with every task done that is not archived (see [OPENSPEC.md](OPENSPEC.md)) |
 | `approved_not_sent` | A draft is approved and not sent. The action is "Send it (needs you)" |
 
 How it behaves:
