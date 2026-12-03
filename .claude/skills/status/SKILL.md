@@ -6,15 +6,17 @@ allowed-tools: Bash(./bin/trk:*), Bash(trk:*), Read
 
 # Status
 
+In a clone without trk on the PATH, use ./bin/trk.
+
 Produce a short, exact status from the database. Read only; no sweep unless the user asks (the `sweep` skill does that).
 
 1. Pull the views as JSON:
-   - `./bin/trk q needs_me --json`
-   - `./bin/trk q due_soon --json`
-   - `./bin/trk q waiting_on_others --json`
-   - `./bin/trk q drafts_pending --json`
-   - Also `./bin/trk q approvals_pending --json` and `./bin/trk q stale --json` when non-empty.
-   - Also `./bin/trk spec --json` (read only) when any workstream has a local repo with `openspec/`. Add each change's progress and any `ready` change to the table.
+   - `trk q needs_me --json`
+   - `trk q due_soon --json`
+   - `trk q waiting_on_others --json`
+   - `trk q drafts_pending --json`
+   - Also `trk q approvals_pending --json` and `trk q stale --json` when non-empty.
+   - Also `trk spec --json` (read only) when any workstream has a local repo with `openspec/`. Add each change's progress and any `ready` change to the table.
 2. If the database is empty or missing, say so and point to the `setup` skill (or `trk demo`).
 3. Merge rows by workstream. Sort P1, then P2, then P3, then earliest due date. Drop parked rows (they are listed in one line at the end).
 4. Print one table:

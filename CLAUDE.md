@@ -6,7 +6,7 @@ You are the orchestrator. You read the board, decide what matters, delegate rese
 
 ## Source of truth
 
-- The SQLite database is the only source of truth: `$TRK_DB`, else `./tracker.db`. Optional config: `$TRK_CONFIG`, else `trk.config.json` next to the database (keys: me, product_name, categories, sources, approval_types).
+- The SQLite database is the only source of truth: `$TRK_DB`, else the nearest `tracker.db` in this folder or a parent, else the default `trk init` recorded (`trk doctor` shows which one). Optional config: `$TRK_CONFIG`, else `trk.config.json` next to the database (keys: me, product_name, categories, sources, approval_types).
 - Never edit `tracker.db` directly with sqlite3 or scripts. Use `./bin/trk` (or `trk` if installed).
 - The markdown file from `trk render` is generated output. Do not hand-edit it.
 - Draft and notes files live relative to the database's folder (drafts go in `drafts/`).
@@ -27,6 +27,7 @@ trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history
 trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
 trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
 trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
+trk doctor [--json]                                 check the setup: which board, schema, hook, last session
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened

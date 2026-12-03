@@ -4,6 +4,9 @@ import contextlib, http.client, io, json, os, re, shutil, subprocess, sys, tempf
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REAL)
 TRK = os.path.join(REAL, 'bin', 'trk')
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli as trk_cli  # noqa: E402
 
 
@@ -123,7 +126,8 @@ class TestDemo(Base):
         d = tempfile.mkdtemp(prefix='trk-demo-')
         try:
             cfg = os.path.join(d, 'c.json')
-            jdump({'me': 'Sam', 'categories': ['Alpha', 'Beta'], 'approval_types': ['boss'], 'sources': ['mail']}, cfg)
+            jdump({'me': 'Sam', 'categories': ['Alpha', 'Beta'], 'approval_types': ['boss'], 'sources': ['mail'],
+                   'channels': ['teams'], 'deploy_methods': ['helm']}, cfg)
             env = dict(self.env, TRK_DB=os.path.join(d, 'x.db'), TRK_CONFIG=cfg)
             r = subprocess.run([sys.executable, TRK, 'demo'], env=env, capture_output=True, text=True, cwd=d)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -224,6 +228,72 @@ class TestConfig(Base):
         self.assertNotIn("source IN", sql)
         self.assertNotIn("type IN ('legal'", sql)
 
+    def test_channels_and_deploy_methods_come_from_the_config(self):
+        self.config(me='Sam')
+        c = self.m.config()
+        self.assertEqual((c['channels'], c['deploy_methods']), (self.m.DEFAULT_CHANNELS, self.m.DEFAULT_DEPLOY_METHODS))
+        self.assertEqual(self.m.DEFAULT_CHANNELS, ['chat', 'email', 'docs', 'tracker', 'other'])
+        self.config(me='Alex', channels=['teams', 'sms'], deploy_methods=['helm', 'manual'])
+        wid = self.mkws('Chan')
+        self.assertEqual(self.run_cli('add', 'msg', str(wid), 'to=Sam', 'subject=Hi', 'channel=teams')[0], 0)
+        code, _, err = self.run_cli('add', 'msg', str(wid), 'to=Sam', 'subject=Hi', 'channel=email')
+        self.assertEqual(code, 1)
+        self.assertIn('teams, sms', err)
+        self.assertEqual(self.run_cli('add', 'deploy', str(wid), 'app=a', 'method=helm')[0], 0)
+        code, _, err = self.run_cli('add', 'deploy', str(wid), 'app=a', 'method=merge')
+        self.assertEqual(code, 1)
+        self.assertIn('helm, manual', err)
+        self.assertEqual(self.q("SELECT channel FROM messages")[0]['channel'], 'teams')
+        sql = ' '.join(r['sql'] or '' for r in self.q("SELECT sql FROM sqlite_master WHERE type='table'"))
+        self.assertNotIn('channel IN', sql)
+        self.assertNotIn('method IN', sql)
+
+    def test_bad_channels_and_deploy_methods_config(self):
+        for bad in ({'channels': 'x'}, {'channels': []}, {'deploy_methods': [1]}):
+            self.config(me='Sam', **bad)
+            code, _, err = self.run_cli('q', 'needs_me')
+            self.assertEqual(code, 1, bad)
+            self.assertIn('config', err)
+
+    def test_v6_database_loses_the_channel_and_method_checks(self):
+        import sqlite3
+        d = tempfile.mkdtemp(prefix='trk-v6-')
+        try:
+            path = os.path.join(d, 'old.db')
+            db = sqlite3.connect(path)
+            ddl = self.m.ddl_v1()  # v1 as shipped before: with the two CHECKs
+            self.assertIn('channel TEXT ,', ddl)
+            self.assertIn('method TEXT ,', ddl)
+            ddl = ddl.replace('channel TEXT ,', "channel TEXT CHECK(channel IS NULL OR channel IN ('chat','email','docs','tracker','other')),")
+            ddl = ddl.replace('method TEXT ,', "method TEXT CHECK(method IS NULL OR method IN ('merge','pipeline','manual','other')),")
+            db.executescript(ddl)
+            db.commit()
+            db.close()
+            db = sqlite3.connect(path)
+            db.execute('PRAGMA foreign_keys=ON')
+            for v in range(2, 7):  # up to v6, the last schema that had the CHECKs
+                self.m.MIGRATIONS[v](db)
+            db.execute('PRAGMA user_version=6')
+            db.execute("INSERT INTO workstreams(id, title) VALUES(1,'w')")
+            db.execute("INSERT INTO messages(ws_id, channel, subject) VALUES(1,'email','keep')")
+            db.execute("INSERT INTO deploys(ws_id, method, app) VALUES(1,'merge','keep')")
+            self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE sql LIKE '%channel IN%'").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO messages(channel) VALUES('teams')")
+            db.commit()
+            self.m.migrate(db)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], self.m.SCHEMA_VERSION)
+            db.execute("INSERT INTO messages(ws_id, channel, subject) VALUES(1,'teams','new')")
+            db.execute("INSERT INTO deploys(ws_id, method, app) VALUES(1,'helm','new')")
+            self.assertEqual(db.execute("SELECT subject FROM messages ORDER BY id").fetchall(), [('keep',), ('new',)])
+            names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE tbl_name IN ('messages','deploys')")}
+            self.assertTrue({'ix_msg_ws', 'ix_msg_status', 'ix_dy_ws', 'tg_msg_ai', 'tg_msg_au'} <= names, names)
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+            self.m.migrate(db)  # idempotent
+            db.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_owner_defaults_to_configured_me(self):
         self.config(me='Riley')
         wid = self.mkws('Owner default')
@@ -318,7 +388,7 @@ class TestCli(Base):
         self.assertEqual(self.run_cli('import')[0], 64)  # no importer command
 
     def test_deploy_methods_are_generic(self):
-        self.assertEqual(self.m.ENUMS[('deploys', 'method')], ['merge', 'pipeline', 'manual', 'other'])
+        self.assertEqual(self.m.DEFAULT_DEPLOY_METHODS, ['merge', 'pipeline', 'manual', 'other'])
         self.assertEqual(self.run_cli('add', 'deploy', '1', 'app=a', 'method=manual')[0], 0)
         self.assertEqual(self.run_cli('add', 'deploy', '1', 'app=a', 'method=vercel')[0], 1)
 
@@ -461,6 +531,8 @@ class TestPaths(Base):
         self.m.DB = None
         os.chdir(d)
         try:
+            if os.path.exists(self.m.default_file()):
+                os.remove(self.m.default_file())  # no default recorded: the old ./tracker.db fallback
             self.assertEqual(os.path.realpath(self.m.db_path()), os.path.realpath(os.path.join(d, 'tracker.db')))
             self.assertEqual(self.run_cli('init')[0], 0)
             self.assertTrue(os.path.exists(os.path.join(d, 'tracker.db')))

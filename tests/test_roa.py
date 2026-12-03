@@ -5,6 +5,9 @@ from unittest import mock
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REAL)
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli, roa  # noqa: E402
 
 OLD_KINDS = [k for k in cli.ENUMS[('suggestions', 'kind')] if k != 'over_limit']
@@ -366,9 +369,9 @@ class Migration(Base):
     def check_upgraded(self, d):
         d.close()
         out = self.ok('init')
-        self.assertIn('schema v6', out)
+        self.assertIn('schema v7', out)
         d = self.db()
-        self.assertEqual(d.execute('PRAGMA user_version').fetchone()[0], 6)
+        self.assertEqual(d.execute('PRAGMA user_version').fetchone()[0], 7)
         r = d.execute('SELECT roa_worth, roa_chance, roa_hours, roa_undo, roa_know, roa_opens, actual_hours FROM items WHERE id=7').fetchone()
         self.assertEqual(tuple(r), (None, None, None, 'easy', 'week', 0, None))
         self.assertEqual(d.execute("SELECT title FROM suggestions WHERE dedupe_key='k1'").fetchone()[0], 'Old row')
@@ -379,7 +382,7 @@ class Migration(Base):
         d.close()
         self.ok('set', 'item:7', 'roa_worth=10', 'roa_chance=likely', 'roa_hours=1')
         self.assertEqual(self.roa_json()['rows'][0]['score'], 6.4)
-        self.assertEqual(self.ok('init').count('schema v6'), 1)  # idempotent
+        self.assertEqual(self.ok('init').count('schema v7'), 1)  # idempotent
 
     def test_v5_upgrades_to_v6(self):
         d = self.old_db(5)
@@ -393,9 +396,9 @@ class Migration(Base):
         d = self.old_db(3)
         self.check_upgraded(d)
 
-    def test_a_fresh_database_is_v6(self):
+    def test_a_fresh_database_is_current(self):
         self.ok('init')
-        self.assertEqual(self.db().execute('PRAGMA user_version').fetchone()[0], 6)
+        self.assertEqual(self.db().execute('PRAGMA user_version').fetchone()[0], 7)
         self.assertIn('actual_hours', [r[1] for r in self.db().execute('PRAGMA table_info(items)')])
 
     def test_old_databases_are_refused_until_init(self):

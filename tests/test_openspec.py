@@ -5,6 +5,9 @@ import contextlib, io, json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli, openspec  # noqa: E402
 
 TODAY = '2026-12-02'

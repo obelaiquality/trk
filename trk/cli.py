@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -17,6 +17,10 @@ class UsageError(Exception):
     pass
 
 
+class CheckFailed(Exception):
+    """A check failed and its report is already printed: exit 1 without a message."""
+
+
 # ---------------------------------------------------------------- enums, tables
 
 ENUMS = {
@@ -28,13 +32,11 @@ ENUMS = {
     ('items', 'kind'): ['ask', 'todo', 'followup', 'approval', 'decision', 'review'],
     ('items', 'priority'): ['P1', 'P2', 'P3'],
     ('items', 'status'): ['open', 'waiting', 'done', 'dropped'],
-    ('messages', 'channel'): ['chat', 'email', 'docs', 'tracker', 'other'],
     ('messages', 'status'): ['draft', 'approved', 'sent', 'replied', 'superseded', 'parked'],
     ('stakeholders', 'role'): ['owner', 'sponsor', 'approver', 'contributor', 'informed'],
     ('approvals', 'status'): ['pending', 'approved', 'declined', 'withdrawn'],
     ('decisions', 'status'): ['open', 'decided', 'reversed'],
     ('dependencies', 'type'): ['person', 'system', 'approval', 'other'],
-    ('deploys', 'method'): ['merge', 'pipeline', 'manual', 'other'],
     ('risks', 'likelihood'): ['low', 'medium', 'high'],
     ('risks', 'impact'): ['low', 'medium', 'high'],
     ('risks', 'status'): ['open', 'closed'],
@@ -80,10 +82,13 @@ REAL_MIN = {('items', 'roa_hours'): (0, False), ('items', 'actual_hours'): (0, T
 MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 DEFAULT_CATEGORIES = ['Product', 'Engineering', 'Operations', 'People', 'Admin']
 DEFAULT_SOURCES = ['chat', 'email', 'docs', 'tracker', 'code', 'meeting', 'session', 'me', 'other']
+DEFAULT_CHANNELS = ['chat', 'email', 'docs', 'tracker', 'other']
+DEFAULT_DEPLOY_METHODS = ['merge', 'pipeline', 'manual', 'other']
 DEFAULT_APPROVAL_TYPES = ['legal', 'privacy', 'security', 'manager', 'owner', 'finance', 'other']
 # (table, column) -> config key: these enums come from the config, checked in Python at write time
 CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources',
-                ('approvals', 'type'): 'approval_types'}
+                ('approvals', 'type'): 'approval_types', ('messages', 'channel'): 'channels',
+                ('deploys', 'method'): 'deploy_methods'}
 # abstract category marks (drawn in ui/icons.js): the app picks one by the category's position; a stored choice
 # (notes key 'category_icons', set with PATCH /api/category-icons) overrides it. No mark carries a meaning.
 CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'diamond', 'hexagon', 'pentagon', 'octagon', 'ring',
@@ -96,8 +101,98 @@ HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 
 # ---------------------------------------------------------------- paths and config
 
+DISCOVERY_MAX_LEVELS = 25
+
+
+def default_file():
+    """Where `trk init` records the default tracker: $XDG_CONFIG_HOME/trk/default, else ~/.config/trk/default."""
+    base = os.environ.get('XDG_CONFIG_HOME')
+    if not base or not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, 'trk', 'default')
+
+
+def read_default():
+    """The absolute database path recorded in the default file, or None (missing, empty or not absolute)."""
+    try:
+        with open(default_file(), encoding='utf-8') as f:
+            p = f.readline().strip()
+    except (OSError, ValueError):
+        return None
+    return os.path.normpath(p) if p and '\0' not in p and os.path.isabs(p) else None
+
+
+def _safe_owner(path):
+    """A tracker.db found by the nearest search must be ours and not writable by group or others: a database that
+    someone else can plant or change must not become the board."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if hasattr(os, 'getuid') and st.st_uid != os.getuid():
+        return False
+    return not (st.st_mode & 0o022)
+
+
+def find_nearest(start=None):
+    """The nearest tracker.db in start (default: the current folder) or a parent. Stops after the home folder, at
+    the filesystem root, or after 25 levels."""
+    try:
+        d = os.path.abspath(start or os.getcwd())
+    except OSError:
+        return None
+    home = os.path.expanduser('~')
+    for _ in range(DISCOVERY_MAX_LEVELS):
+        p = os.path.join(d, 'tracker.db')
+        if os.path.isfile(p) and _safe_owner(p):
+            return p
+        up = os.path.dirname(d)
+        if d == home or up == d:
+            return None
+        d = up
+    return None
+
+
+def db_resolve():
+    """(path, why): why is 'override', 'env', 'nearest', 'default' or 'cwd' (nothing found: ./tracker.db)."""
+    if DB:
+        return os.path.abspath(DB), 'override'
+    if os.environ.get('TRK_DB'):
+        return os.path.abspath(os.environ['TRK_DB']), 'env'
+    p = find_nearest()
+    if p:
+        return p, 'nearest'
+    p = read_default()
+    if p:
+        return p, 'default'
+    return os.path.abspath('tracker.db'), 'cwd'
+
+
 def db_path():
-    return os.path.abspath(DB or os.environ.get('TRK_DB') or 'tracker.db')
+    return db_resolve()[0]
+
+
+def hook_db_path():
+    """The database the hook uses: $TRK_DB, then the recorded default. Never the nearest-folder search, so a cloned
+    repo that ships a tracker.db cannot feed its own item titles to Claude. None when neither exists."""
+    if DB:
+        return os.path.abspath(DB)
+    if os.environ.get('TRK_DB'):
+        return os.path.abspath(os.environ['TRK_DB'])
+    return read_default()
+
+
+def set_default(path, force=False):
+    """Record path as the default tracker unless one is already set (or force). Returns True when written."""
+    if not force and read_default():
+        return False
+    f = default_file()
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as h:
+        h.write(os.path.abspath(path) + '\n')
+    os.chmod(f, 0o600)
+    return True
 
 
 def root_dir():
@@ -147,14 +242,15 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
+             'channels', 'deploy_methods',             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
     cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
-           'approval_types': list(DEFAULT_APPROVAL_TYPES),
+           'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
+           'deploy_methods': list(DEFAULT_DEPLOY_METHODS),
            'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0}
     for k, v in data.items():
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
@@ -409,9 +505,9 @@ END;
         ws_conf=c('workstreams', 'confidence'), ws_pri=c('workstreams', 'priority'),
         ws_dc=c('workstreams', 'data_class'),
         it_kind=c('items', 'kind'), it_pri=c('items', 'priority'), it_status=c('items', 'status'),
-        m_chan=c('messages', 'channel'), m_status=c('messages', 'status'),
+        m_chan='', m_status=c('messages', 'status'),
         sh_role=c('stakeholders', 'role'), ap_status=c('approvals', 'status'),
-        de_status=c('decisions', 'status'), dp_type=c('dependencies', 'type'), dy_method=c('deploys', 'method'),
+        de_status=c('decisions', 'status'), dp_type=c('dependencies', 'type'), dy_method='',
         rk_l=c('risks', 'likelihood'), rk_i=c('risks', 'impact'), rk_status=c('risks', 'status'),
         cm_status=c('commitments', 'status'), ev_kind=c('events', 'kind'))
 
@@ -561,7 +657,39 @@ def ddl_v6(db):
     rebuild_suggestions(db, 'over_limit')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6}
+def drop_check(db, table, col):
+    """Rebuild table without the CHECK on col (SQLite cannot drop one), keeping columns, rows, indexes and triggers.
+    No-op when the table has no such CHECK. Runs inside the migration's transaction; foreign keys are checked at commit."""
+    import re
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    if row is None or not row[0]:
+        return
+    pat = r'\s*CHECK\(%s IS NULL OR %s IN \([^)]*\)\)' % (col, col)
+    new_sql = re.sub(pat, '', row[0], count=1)
+    if new_sql == row[0]:
+        return
+    new_sql = re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?%s"?' % table, 'CREATE TABLE %s_new' % table, new_sql, count=1)
+    attached = [r[0] for r in db.execute("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') "
+                                         'AND sql IS NOT NULL', (table,)).fetchall()]
+    names = ','.join(r[1] for r in db.execute('PRAGMA table_info(%s)' % table))
+    db.execute('PRAGMA defer_foreign_keys=ON')
+    db.execute('DROP TABLE IF EXISTS %s_new' % table)
+    db.execute(new_sql)
+    db.execute('INSERT INTO %s_new(%s) SELECT %s FROM %s' % (table, names, names, table))
+    db.execute('DROP TABLE %s' % table)
+    db.execute('ALTER TABLE %s_new RENAME TO %s' % (table, table))
+    for sql in attached:
+        db.execute(sql)
+
+
+def ddl_v7(db):
+    """v7: messages.channel and deploys.method come from the config (keys channels and deploy_methods), like categories
+    and sources, so their CHECKs go. The write path checks them. Idempotent."""
+    drop_check(db, 'messages', 'channel')
+    drop_check(db, 'deploys', 'method')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7}
 
 
 def migrate(db):
@@ -1718,8 +1846,8 @@ def link_text(source, res):
 def hook_connect():
     """A short-lived connection for the hook: no create, no WAL pragma, a 1 s busy timeout. None when there is no
     usable database."""
-    p = db_path()
-    if not os.path.isfile(p):
+    p = hook_db_path()
+    if not p or not os.path.isfile(p):
         return None
     db = sqlite3.connect(p, isolation_level=None, timeout=HOOK_BUSY_MS / 1000.0)
     db.row_factory = sqlite3.Row
@@ -1801,12 +1929,27 @@ def hook_context(db, ev, sid, source, item_id, ws_id):
     return {'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': msg}}
 
 
+def bare_hook_ok():
+    """True when `trk hook` with no paths will find the tracker: a default is recorded, it exists, and trk is on the PATH."""
+    import shutil
+    d = read_default()
+    if not d or not os.path.isfile(d) or not shutil.which('trk'):
+        return False
+    chosen = DB or os.environ.get('TRK_DB')  # an explicit choice that is not the default must stay in the snippet
+    return not chosen or os.path.normpath(os.path.abspath(chosen)) == d
+
+
 def hook_snippet():
-    """The .claude/settings.json hooks block, with absolute paths so it works from any folder."""
+    """The .claude/settings.json hooks block. `trk hook` when the default tracker resolves and trk is on the PATH,
+    else absolute paths so it works from any folder."""
     import shlex
-    exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
-    run = shlex.quote(exe) if os.path.isfile(exe) else ('%s -m trk' % shlex.quote(sys.executable))
-    entry = [{'hooks': [{'type': 'command', 'command': 'TRK_DB=%s %s hook' % (shlex.quote(db_path()), run), 'timeout': 5}]}]
+    if bare_hook_ok():
+        command = 'trk hook'
+    else:
+        exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
+        run = shlex.quote(exe) if os.path.isfile(exe) else ('%s -m trk' % shlex.quote(sys.executable))
+        command = 'TRK_DB=%s %s hook' % (shlex.quote(db_path()), run)
+    entry = [{'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]}]
     return {'hooks': {'SessionStart': entry, 'UserPromptSubmit': entry}}
 
 
@@ -1816,6 +1959,9 @@ def cmd_hook(args):
         print(json.dumps(hook_snippet(), indent=2))
         if not os.path.exists(db_path()):
             sys.stderr.write('warning: %s does not exist; set TRK_DB or run trk init first\n' % db_path())
+        if not bare_hook_ok():
+            sys.stderr.write('note: with trk on the PATH and a default tracker (trk init), the snippet is just "trk hook"; '
+                             'or install the plugin instead (see docs/SESSIONS.md)\n')
         sys.stderr.write('Paste this into .claude/settings.json (this project) or ~/.claude/settings.json (every project); '
                          'merge it with any existing "hooks" key. trk does not edit that file.\n')
         return
@@ -1828,6 +1974,11 @@ def cmd_hook(args):
         data = json.loads(raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else raw)
         if not isinstance(data, dict) or data.get('hook_event_name') not in HOOK_EVENTS:
             return
+        hp = hook_db_path()
+        if not hp:
+            return
+        global DB
+        DB = hp  # everything below (config, the run command in the message) uses this database, never a nearer one
         db = hook_connect()
         if db is None:
             return
@@ -1847,6 +1998,100 @@ def cmd_hook(args):
                 db.close()
             except Exception:
                 pass
+
+
+def _hook_in_settings(path):
+    """(has_trk_hook, enabled_trk_plugin) for one Claude Code settings file; (False, False) when unreadable."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False, False
+    if not isinstance(data, dict):
+        return False, False
+    found = False
+    hooks = data.get('hooks')
+    for groups in (hooks.values() if isinstance(hooks, dict) else ()):
+        for g in (groups if isinstance(groups, list) else ()):
+            for h in (g.get('hooks') if isinstance(g, dict) and isinstance(g.get('hooks'), list) else ()):
+                c = h.get('command') if isinstance(h, dict) else None
+                if isinstance(c, str) and c.rstrip().endswith(' hook') and 'trk' in c:
+                    found = True
+    ep = data.get('enabledPlugins')
+    plug = isinstance(ep, dict) and any(k.startswith('trk@') and v for k, v in ep.items())
+    return found, plug
+
+
+def doctor_report():
+    """Read-only health checks. Returns a dict with ok, version, path, tracker and checks[{name, ok, detail}]."""
+    import shutil
+    from trk import __version__
+    checks = []
+
+    def add(name, ok, detail):
+        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+
+    me = os.path.abspath(__file__)
+    on_path = shutil.which('trk')
+    add('trk', True, 'version %s, code at %s, %s' % (__version__, os.path.dirname(me), 'on the PATH at %s' % on_path if on_path else 'not on the PATH'))
+    path, why = db_resolve()
+    reason = {'override': 'set in code', 'env': 'rule 1: TRK_DB is set',
+              'nearest': 'rule 2: nearest tracker.db in this folder or a parent, owned by you and not group or other writable',
+              'default': 'rule 3: the default recorded by trk init (%s)' % default_file(),
+              'cwd': 'nothing found; the fallback is ./tracker.db'}[why]
+    exists = os.path.isfile(path)
+    hp = hook_db_path()
+    note = ''
+    if why == 'nearest':
+        note = '; the hook never uses the nearest search, it uses %s' % (hp or 'nothing (no TRK_DB, no default), so it stays silent')
+    add('tracker', exists, '%s (%s)%s%s' % (path, reason, note, '' if exists else ': file does not exist, run trk init'))
+    last = None
+    if exists:
+        try:
+            db = sqlite3.connect('file:%s?mode=ro' % path.replace('?', '%3f').replace('#', '%23'), uri=True, timeout=1)
+            try:
+                ver = db.execute('PRAGMA user_version').fetchone()[0]
+                add('schema', ver == SCHEMA_VERSION, 'v%d%s' % (ver, ' (current)' if ver == SCHEMA_VERSION else ', trk expects v%d: run trk init' % SCHEMA_VERSION))
+                if ver >= 5:
+                    last = db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions '
+                                      'ORDER BY last_active DESC, rowid DESC LIMIT 1').fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error as e:
+            add('schema', False, 'cannot read the database (%s)' % e.__class__.__name__)
+    else:
+        add('schema', False, 'no database to check')
+    home = os.path.expanduser('~')
+    files = [('user settings', os.path.join(home, '.claude', 'settings.json')),
+             ('project settings', os.path.join('.claude', 'settings.json')),
+             ('project local settings', os.path.join('.claude', 'settings.local.json'))]
+    where = []
+    for label, f in files:
+        h, p = _hook_in_settings(f)
+        if h:
+            where.append('hook in %s' % label)
+        if p:
+            where.append('plugin enabled in %s' % label)
+    add('hook', bool(where), ', '.join(where) if where else 'not found: install the plugin or run trk hook --install (docs/SESSIONS.md)')
+    add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
+        str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
+    return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
+            'hook_tracker': hook_db_path(),
+            'checks': checks}
+
+
+def cmd_doctor(args):
+    pos, opts = parse(args, bools=('json',))
+    if pos:
+        raise UsageError('usage: trk doctor [--json]')
+    rep = doctor_report()
+    if opts.get('json'):
+        print(json.dumps(rep, indent=2))
+    else:
+        for c in rep['checks']:
+            print('%-4s %s: %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
+    if not rep['ok']:
+        raise CheckFailed()
 
 
 def work_prompt(item_id, title, sid):
@@ -2129,11 +2374,16 @@ def table_print(rows, colnames, widths=None):
 # ---------------------------------------------------------------- commands
 
 def cmd_init(args):
-    pos, opts = parse(args)
+    pos, opts = parse(args, bools=('default',))
     db = connect(create=True)
     old = migrate(db)
     db.close()
     print('ok: schema v%d at %s%s' % (SCHEMA_VERSION, db_path(), '' if old == 0 else ' (was v%d)' % old))
+    try:
+        if set_default(db_path(), force=bool(opts.get('default'))):
+            sys.stderr.write('default tracker: %s (recorded in %s)\n' % (db_path(), default_file()))
+    except OSError as e:
+        sys.stderr.write('trk: could not record the default tracker (%s)\n' % e.__class__.__name__)
 
 
 def get_actor(opts):
@@ -2772,7 +3022,7 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <li><code>GET /api/search?q=</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
 <li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
 <li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
-<li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
+<li><code>GET /api/roa</code>, <code>POST /api/roa/learn</code></li><li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
 <p>Writes need <code>Content-Type: application/json</code> and header <code>X-Trk: 1</code>.</p></body></html>"""
 
 
@@ -3461,6 +3711,7 @@ def fill_demo(db):
     who = me(db)
     cats = cfg['categories']
     src, apt = cfg['sources'], cfg['approval_types']
+    chn, dym = cfg['channels'], cfg['deploy_methods']
     C = lambda i: cats[i % len(cats)]
     A = 'demo'
     mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1')
@@ -3558,7 +3809,7 @@ def fill_demo(db):
         (6, 'Riley', 'chat', 'Which dashboards do you still use?', None, 'parked', None),
     ]
     for wi, to, chan, subj, body, status, sent in msgs:
-        f = dict(ws_id=w(wi), to_person=to, channel=chan, subject=subj, status=status)
+        f = dict(ws_id=w(wi), to_person=to, channel=_pick(chn, chan), subject=subj, status=status)
         if subj == 'CI cache budget question':
             f['nudge_count'] = 3  # nudged three times already: autopilot says chase another way
         if body:
@@ -3597,9 +3848,9 @@ def fill_demo(db):
     late = mk('commitments', ws_id=w(5), who='Taylor', what='Share the CI profiling notes', to_whom='Alex', by_date=D(-3))
     update_row(db, 'commitments', late, {'status': 'late'}, A)
 
-    mk('deploys', ws_id=w(5), app='ci-config', env='ci', sha='a1b2c3d', method='merge', at=_ts_ago(2), verified=1, check_text='Build time fell from 14 to 9 minutes')
-    mk('deploys', ws_id=w(13), app='docs-site', env='prod', sha='9f8e7d6', method='pipeline', at=_ts_ago(4), verified=1, check_text='All pages return 200')
-    mk('deploys', ws_id=w(1), app='mobile-app', env='staging', sha='c0ffee1', method='manual', at=_ts_ago(1), verified=0)
+    mk('deploys', ws_id=w(5), app='ci-config', env='ci', sha='a1b2c3d', method=_pick(dym, 'merge'), at=_ts_ago(2), verified=1, check_text='Build time fell from 14 to 9 minutes')
+    mk('deploys', ws_id=w(13), app='docs-site', env='prod', sha='9f8e7d6', method=_pick(dym, 'pipeline'), at=_ts_ago(4), verified=1, check_text='All pages return 200')
+    mk('deploys', ws_id=w(1), app='mobile-app', env='staging', sha='c0ffee1', method=_pick(dym, 'manual'), at=_ts_ago(1), verified=0)
 
     # synthetic sessions with their token and cost numbers. They have no uuid, so `trk usage-sync` never reads a real
     # transcript for them and never overwrites these numbers.
@@ -3673,7 +3924,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
@@ -3688,7 +3939,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor}
 
 
 def main(argv=None):
@@ -3704,6 +3955,8 @@ def main(argv=None):
     os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
     try:
         fn(argv[1:])
+    except CheckFailed:
+        return 1
     except UsageError as e:
         sys.stderr.write('trk: %s\n' % e)
         return 64

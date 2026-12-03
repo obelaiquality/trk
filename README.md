@@ -6,9 +6,9 @@
 
 <!-- badges:start -->
 [![ci](https://github.com/obelaiquality/trk/actions/workflows/ci.yml/badge.svg)](https://github.com/obelaiquality/trk/actions/workflows/ci.yml)
-![coverage](https://img.shields.io/badge/coverage-92%25-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-94%25-brightgreen)
 ![mutation score](https://img.shields.io/badge/mutation%20score-77%25-yellowgreen)
-![tests](https://img.shields.io/badge/tests-199-brightgreen)
+![tests](https://img.shields.io/badge/tests-473-brightgreen)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![zero runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 [![MIT licence](https://img.shields.io/badge/license-MIT-blue)](https://github.com/obelaiquality/trk/blob/main/LICENSE)
@@ -31,7 +31,9 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 | **Needs me view** lists only what waits on you. | **Autopilot** raises stale rows, due dates and stuck approvals with fixed rules. |
 | **Drafts** are written as markdown. You approve and send them yourself. | **Model routing** picks haiku, sonnet, opus or fable for each job. |
 | **Cost per workstream** from your Claude Code transcripts. | **Local web app** with list, board, side pane and phone layouts. |
-| **Claude Code skills** for setup, status, sweep, draft and autopilot. | **No dependencies.** Python 3.9 standard library only. |
+| **Session links** tie a Claude Code session to the item it works on, by evidence. | **Return on attention** ranks items Fund, Later or Cut against your weekly hours. |
+| **OpenSpec** progress shows on each workstream that has a spec folder. | |
+| **Claude Code skills** for setup, status, sweep, connect, draft, spec and autopilot. | **No dependencies.** Python 3.9 standard library only. |
 
 ## Screenshots
 
@@ -52,35 +54,32 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 
 ## Quick start
 
-1. Clone the repo.
+1. Install the command.
 
    ```
-   git clone https://github.com/obelaiquality/trk.git && cd trk
+   pipx install git+https://github.com/obelaiquality/trk
    ```
 
-2. Create the database in the current folder.
+2. Create your board. This also records it as your default tracker, so every folder finds it.
 
    ```
-   ./bin/trk init
+   trk init
    ```
 
-3. Fill it with invented sample work (skip this to start empty).
+3. In Claude Code, add the plugin. It brings the skills and the hook that links sessions to your items.
 
    ```
-   ./bin/trk demo
+   /plugin marketplace add obelaiquality/trk
+   /plugin install trk@trk
    ```
 
-4. Open the app. It prints a sign-in link (`?t=<token>`) and your browser remembers it.
+Then run `trk doctor` to check the setup, `trk demo` to fill the board with invented sample work, and `trk ui --open` to open the app (it prints a sign-in link, `?t=<token>`, and your browser remembers it). `trk ui --url` prints the link again. For your own board, run `trk add ws "My first workstream"`.
 
-   ```
-   ./bin/trk ui --open
-   ```
-
-`./bin/trk ui --url` prints the link again. For your own board, run `./bin/trk add ws "My first workstream"`.
+trk finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded in `~/.config/trk/default`. To work from a clone without installing, use `./bin/trk` in place of `trk`.
 
 ## Use with Claude Code
 
-Open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the app. After that, ask for `status`, a `sweep`, a `draft` or `autopilot`.
+Open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the app. After that, ask for `status`, a `sweep`, a `draft`, `connect`, `spec` or `autopilot`. Session links are in [docs/SESSIONS.md](docs/SESSIONS.md), return on attention in [docs/ROA.md](docs/ROA.md) and OpenSpec in [docs/OPENSPEC.md](docs/OPENSPEC.md).
 
 <img src="docs/screenshots/side-pane.png" alt="The app in a narrow side pane next to Claude Code" width="280">
 

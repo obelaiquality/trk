@@ -101,13 +101,13 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 ## Command reference
 
-Every command reads `$TRK_DB` (default `./tracker.db`). Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
+Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
 
 Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `approval:2`, `decision:1`, `risk:4`, `commitment:2`, `deploy:1`, `dep:1`, `stakeholder:1`, `session:<id>`, `run:<id>`.
 
 | Command | What it does |
 |---|---|
-| `trk init` | Create or upgrade the database in place. Safe to repeat. |
+| `trk init [--default]` | Create or upgrade the database in place. Safe to repeat. Records the board as the default tracker when none is set; `--default` replaces it. |
 | `trk demo [--force]` | Create the database if needed and fill it with invented sample work (13 workstreams, items, drafts, approvals, events, costs). Also writes three sample files to `drafts/`. Refused if the board already has workstreams, unless `--force`, which adds the sample rows again. |
 | `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. |
 | `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals and last 10 events. |
@@ -130,6 +130,14 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
 | `trk stats [--json]` | Row count per table and the database size. |
+| `trk spec [<ws-id>] [--json] [--validate]` | OpenSpec progress for workstreams with a local repo. Read only (see [OPENSPEC.md](OPENSPEC.md)). |
+| `trk work <item:N\|N> [--print]` | Start a Claude Code session on an item, linked by evidence. `--print` shows the command instead of running it (see [SESSIONS.md](SESSIONS.md)). |
+| `trk sessions [--unlinked] [--json]` | Sessions, newest first, at most 100. Unlinked ones show suggestions. |
+| `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
+| `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
+| `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the last session. Read only. Exit 1 when a check fails. |
+| `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
+| `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
 Options `--actor` and `--session` on write commands set who is recorded in the log. Defaults: `$TRK_ACTOR` (else `orchestrator`) and `$TRK_SESSION`.
 
@@ -186,7 +194,12 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "categories": ["Product", "Engineering", "Operations", "People", "Admin"],
   "sources": ["chat", "email", "docs", "tracker", "code", "meeting", "session", "me", "other"],
   "approval_types": ["legal", "privacy", "security", "manager", "owner", "finance", "other"],
-  "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]}
+  "channels": ["chat", "email", "docs", "tracker", "other"],
+  "deploy_methods": ["merge", "pipeline", "manual", "other"],
+  "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]},
+  "roa_hour_value": 100,
+  "roa_budget_hours": 20,
+  "roa_hurdle": 1.0
 }
 ```
 
@@ -197,7 +210,12 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `categories` | Allowed values for a workstream's `category`. They become the sidebar groups. | Product, Engineering, Operations, People, Admin |
 | `sources` | Allowed values for an item's `source`. | chat, email, docs, tracker, code, meeting, session, me, other |
 | `approval_types` | Allowed values for an approval's `type`. | legal, privacy, security, manager, owner, finance, other |
+| `channels` | Allowed values for a message's `channel`. | chat, email, docs, tracker, other |
+| `deploy_methods` | Allowed values for a deploy's `method`. | merge, pipeline, manual, other |
 | `work_classes` | Which work classes go to which model for `trk route`. Keys are `haiku`, `sonnet`, `opus` and `fable`; each is a list of class names. A tier's list replaces the default list for that tier. | See the class table below |
+| `roa_hour_value` | What one of your hours is worth, in the same units as an item's worth. A number above zero. | 100 |
+| `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
+| `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
@@ -304,15 +322,15 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **Does it need Linear, Jira or any other service?** No. It is a stand-alone tool. Connectors only help a sweep gather news so you do not type it in.
 
-**`trk: no database at ...; run: trk init (or: trk demo)`.** There is no `tracker.db` in the current folder. Run `trk init`, or set `TRK_DB` to the right file, or `cd` to the folder that holds it.
+**`trk: no database at ...; run: trk init (or: trk demo)`.** trk found no board: no `$TRK_DB`, no `tracker.db` in this folder or a parent, and no default recorded. Run `trk init`, or set `TRK_DB` to the right file, or `cd` to the folder that holds it. `trk doctor` shows what it looked at.
 
-**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to schema version 3. The upgrade adds the suggestions table, the new `runs` columns and `waiting_reason`, and splits an old `Name (reason)` waiting-on value into the name and the reason.
+**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to the current schema, version 7. Each upgrade adds its own pieces: v2 the suggestions table and the `runs` routing columns, v3 `waiting_reason` (and splits an old `Name (reason)` waiting-on value), v4 the `spec_ready` kind, v5 the session link columns, v6 the return-on-attention columns and the `over_limit` kind, v7 drops the fixed lists for message channels and deploy methods (they come from the config). Until you run it, commands and the hook refuse to run.
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `work_classes` and `sources_enabled` (a list of source names the autopilot reads).
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours` and `roa_hurdle`.
 
-**My config is ignored.** It is read from the current folder or `$TRK_CONFIG`, not from the database folder.
+**My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 
 **`needs_me` is empty.** It matches your name. Check `me` in the config (or `TRK_ME`) against the owner and waiting-on text. The demo uses your configured name.
 
