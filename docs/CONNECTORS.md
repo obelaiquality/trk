@@ -94,6 +94,52 @@ tools: Read, Grep, Glob, mcp__github__list_pull_requests, mcp__github__pull_requ
 
 Every source above has an official server. A tool without one is not listed: use its CLI (as `gh` for GitHub) or a folder of exported notes that the sweep reads as files.
 
+## Roles and state maps (row check)
+
+The row check in the `sweep` and `autopilot` skills names no tool. It asks for roles, and the config says which source fills each one (see [Row check](USER-GUIDE.md#row-check)):
+
+| Role | Answers | Ref kind |
+|---|---|---|
+| `outbound` | What you sent or published | `message` |
+| `work_items` | Tickets, issues, tasks | `work_item` |
+| `changes` | Code changes and their review state | `change` |
+| `docs` | Documents and pages | `doc` |
+| `calendar` | Meetings and series | `meeting` |
+
+Describe a source as an object in the `sources` list of `trk.config.json`. The `name` must be the same as in `sources_enabled`. The examples below are examples only, not defaults. Check the state names your own instance shows, and change the hosts (`example.org` here) to yours. A state the map does not know becomes `unknown`, and `trk show` keeps the tool's own word in `raw_state`, so you can add it to the map.
+
+```json
+{
+  "sources": ["chat", "email", "docs", "tracker", "code", "meeting", "session", "me", "other",
+    {"name": "atlassian", "roles": ["work_items", "docs"],
+     "ref_patterns": ["[A-Z][A-Z0-9]+-[0-9]+", "your-org.atlassian.example.org"],
+     "state_map": {"to do": "open", "in progress": "open", "in review": "in_review", "blocked": "blocked",
+                   "done": "done", "won't do": "cancelled"}},
+    {"name": "github", "roles": ["changes", "work_items"],
+     "ref_patterns": ["#[0-9]+", "github.example.org"],
+     "state_map": {"draft": "open", "review required": "in_review", "changes requested": "in_review",
+                   "merged": "done", "completed": "done", "not planned": "cancelled", "closed": "cancelled"}},
+    {"name": "gitlab", "roles": ["changes", "work_items"],
+     "ref_patterns": ["![0-9]+", "gitlab.example.org"],
+     "state_map": {"opened": "open", "merged": "done", "closed": "cancelled", "locked": "blocked"}},
+    {"name": "linear", "roles": ["work_items"],
+     "ref_patterns": ["[A-Z]{2,5}-[0-9]+", "linear.example.org"],
+     "state_map": {"backlog": "open", "todo": "open", "in progress": "open", "in review": "in_review",
+                   "done": "done", "canceled": "cancelled", "duplicate": "cancelled"}},
+    {"name": "slack", "roles": ["outbound"], "ref_patterns": ["your-org.slack.example.org"]},
+    {"name": "gmail", "roles": ["outbound", "calendar"]},
+    {"name": "google_drive", "roles": ["docs", "outbound"], "ref_patterns": ["docs.example.org", "drive.example.org"]}
+  ]
+}
+```
+
+Notes:
+
+- A code host's "closed" means different things for a change (dropped: `cancelled`) and an issue (closed as completed: `done`). Ask the reader for the more exact word ("merged", "completed", "not planned") and map that.
+- Two sources can share a pattern such as `[A-Z]+-[0-9]+`. Give each one its host as well, so a URL settles which source a ref belongs to.
+- A tool with no connector still works: add refs by hand with `trk add ref` and `trk set ref:<id> state=<s>`, or write an ingest file with `evidence`.
+- `trk doctor` lists each role and the sources that fill it. A role with no connected source appears in the sweep's "Gaps" line.
+
 ## Privacy
 
 - Data goes from the vendor to your Claude Code session, then into your local `tracker.db`. trk itself sends nothing anywhere and has no network code.

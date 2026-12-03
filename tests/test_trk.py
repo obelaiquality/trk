@@ -1193,6 +1193,7 @@ class TestRowCheckRefs(TestRowCheck):
         self.assertTrue(roles['ok'])
         self.assertIn('work_items: tracker_a, code_host', roles['detail'])
         self.assertIn('docs: no source', roles['detail'])
+        self.assertEqual(rep['roles']['changes'], ['code_host'])
 
     # ---- refs by hand (no connector needed)
     def test_add_and_set_ref_by_hand(self):

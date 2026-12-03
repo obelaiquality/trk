@@ -16,15 +16,16 @@ Rules:
 - Read only. Never send, post, reply, label, move or delete anything, and never write a file. If the orchestrator granted connector read tools to you, use only read and search tools.
 - If a source is not available, return `{"error":"<source> unavailable"}` and stop. Do not guess.
 - Report only what the source shows. Quote short key phrases, include the source name and a link or id where one exists.
-- If the orchestrator asks for row-check evidence (the user's own sent messages and docs since a row's `last_activity`, the state of issues and pull requests named in a row), report each finding as an `events` entry of kind `note` on that row. Start its text with `row check:` and name the source, for example `row check: the linked pull request is still open (github)`.
+- If the orchestrator asks for row-check evidence, report each finding in the `evidence` key, one entry per finding: `{"ws": <id>, "role": "<role you read for>", "source": "<source name>", "ref": "<the ref, if any>", "url": "...", "summary": "<one line>", "proposed_state": "<the tool's own state for a ref, or done / closed for a row>"}`. Roles: `outbound` (what the user sent or published), `work_items`, `changes`, `docs`, `calendar`. Copy a ref's state as the tool shows it; trk maps it. Leave out `proposed_state` when you are not sure.
 - Match each finding to an existing workstream id when you can. If nothing matches, put it under a `workstreams` entry with a `set.title` so the orchestrator can create it.
 
-Output: one JSON object and nothing else, in the trk ingest shape. Only these top-level keys are allowed: `events`, `items`, `workstreams`, `messages`, `sessions`, `runs`, `deploys`.
+Output: one JSON object and nothing else, in the trk ingest shape. Only these top-level keys are allowed: `events`, `items`, `workstreams`, `messages`, `sessions`, `runs`, `deploys`, `evidence`.
 
 ```json
 {"events":[{"ws_id":3,"actor":"sweep","kind":"note","text":"Priya replied in chat: API spec approved (chat)"}],
  "items":[{"ws_id":3,"title":"Review pricing page copy","priority":"P2","due":"2026-12-04","source":"email"}],
- "workstreams":[{"id":3,"set":{"health":"amber","waiting_on":"Priya"}}]}
+ "workstreams":[{"id":3,"set":{"health":"amber","waiting_on":"Priya"}}],
+ "evidence":[{"ws":3,"role":"changes","source":"code","ref":"#41","summary":"The change is still in review","proposed_state":"in review"}]}
 ```
 
-Use only valid values: priority P1, P2 or P3; dates YYYY-MM-DD; `source` from the configured sources list. Leave a key out rather than invent a value. Keep it short: only things that change what the user must do or know.
+Use only valid values: priority P1, P2 or P3; dates YYYY-MM-DD in fields ("Thu 4 Dec" in text, and an event's text starts with the date of the fact); `source` from the configured sources list. Leave a key out rather than invent a value. Keep it short: only things that change what the user must do or know.

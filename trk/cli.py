@@ -2213,6 +2213,7 @@ def doctor_report():
         if p:
             where.append('plugin enabled in %s' % label)
     add('hook', bool(where), ', '.join(where) if where else 'not found: install the plugin or run trk hook --install (docs/SESSIONS.md)')
+    rs = {}
     try:
         rs = role_sources()
         add('roles', True, '; '.join('%s: %s' % (r, ', '.join(n) if n else 'no source') for r, n in rs.items()))
@@ -2221,7 +2222,7 @@ def doctor_report():
     add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
         str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
     return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
-            'hook_tracker': hook_db_path(),
+            'hook_tracker': hook_db_path(), 'roles': rs,
             'checks': checks}
 
 
