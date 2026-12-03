@@ -371,6 +371,7 @@ export const AP_GROUPS = [
   { id: 'ready', label: 'Ready to send', kinds: ['approved_not_sent'], note: 'Approved messages that have not gone out.', btn: 'Mark sent' },
   { id: 'nudge', label: 'Nudges due', kinds: ['nudge_due', 'waiting_too_long'], note: 'Someone has had it long enough. Autopilot can draft the nudge for you to send.', btn: 'Draft nudge' },
   { id: 'approval', label: 'Stuck approvals', kinds: ['approval_stuck'], note: 'An approval has been pending past the limit.', btn: 'Draft nudge' },
+  { id: 'spec', label: 'Ready to archive', kinds: ['spec_ready'], note: 'Every task of an OpenSpec change is done. Check the evidence, then archive it.', btn: 'Accept' },
   { id: 'due', label: 'Due soon', kinds: ['due_soon', 'overdue'], note: 'Dates inside the next two working days, or already past.', btn: 'Move date…' },
   { id: 'quiet', label: 'Gone quiet', kinds: ['stale'], note: 'No activity for longer than the stale limit.', btn: 'Park…' },
   { id: 'noreply', label: 'No reply yet', kinds: ['no_reply'], note: 'Sent messages with no answer and nudges used up.', btn: 'Draft nudge' },

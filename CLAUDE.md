@@ -24,6 +24,7 @@ trk set <id> field=value ...                        also item:<id>, msg:<id>, ap
 trk done item:<id> "<reason>"
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history
+trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction
@@ -50,7 +51,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 - Split work into independent pieces, one subagent each, launched in parallel in one message.
 - Every subagent returns a short structured result (ingest JSON, or a list of `{id, finding, source}`), or a file path. No long prose.
 - Agents in `.claude/agents/`: `sweep-reader` (haiku, read-only, returns ingest JSON), `tracker-clerk` (sonnet, applies changes with `./bin/trk` only), `drafter` (sonnet, writes drafts, never sends), `triager` (opus, read-only judgement and review).
-- Skills in `.claude/skills/`: `status`, `sweep`, `draft`, `setup`, `autopilot` (unattended passes: tick, brief, wrap, weekly; see `docs/AUTOPILOT.md`).
+- Skills in `.claude/skills/`: `status`, `sweep`, `draft`, `setup`, `autopilot` (unattended passes: tick, brief, wrap, weekly; see `docs/AUTOPILOT.md`), `spec` (OpenSpec status; see `docs/OPENSPEC.md`).
 
 ## Model routing
 

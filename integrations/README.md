@@ -14,6 +14,10 @@ Rules for every connector:
 - `sources_enabled` in `trk.config.json` limits which sources the sweep and autopilot read.
 - Do not put tokens or passwords in `trk.config.json` or in the database.
 
+## OpenSpec
+
+A workstream whose `repo` is a local path with an `openspec/` folder shows its spec progress in `trk spec`, the Spec section of the panel and the `spec_ready` suggestion. Setup, a config template and safety notes: [openspec/README.md](openspec/README.md). Details: [docs/OPENSPEC.md](../docs/OPENSPEC.md).
+
 ## Ingest JSON
 
 Any tool, script or agent can feed the board with `trk ingest <file.json>`. It runs in one transaction. An unknown key or field fails the whole file, so nothing is half applied.
