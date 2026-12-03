@@ -1,7 +1,9 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
 import { md, mdInline } from './md.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
-import { nextStepHtml, findDates, datesHtml } from './dates.js';
+import { nextStepHtml } from './dates.js';
+import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
+import { findDates } from './dates.js';
 import { CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
 export function keepFocus(root, fn) {
@@ -12,8 +14,8 @@ export function keepFocus(root, fn) {
 }
 export const blockingEdit = (root) => { const ae = document.activeElement; return root.contains(ae) && ae.matches('input,textarea') && !(ae.dataset && ae.dataset.enter); };
 
-export const TABS = ['Overview', 'Items', 'Drafts', 'People', 'Decisions', 'Risks', 'Deploys', 'Log'];
-const TAB_TITLES = ['Overview', 'Items', 'Drafts', 'People', 'Approvals and decisions', 'Dependencies and risks', 'Deploys', 'Log'];
+export const TABS = ['Overview', 'Items', 'Drafts', 'People', 'Decisions', 'Risks', 'Deploys', 'Timeline'];
+const TAB_TITLES = ['Overview', 'Items', 'Drafts', 'People', 'Approvals and decisions', 'Dependencies and risks', 'Deploys', 'Timeline: events newest first, each with a reference such as e12'];
 
 function prop(label, field, valueHtml, editable = true) {
   return `<dt>${esc(label)}</dt><dd>${editable ? `<button class="pv" data-act="pick" data-field="${field}" aria-label="Change ${esc(label.toLowerCase())}">${valueHtml}</button>` : `<span class="pv">${valueHtml}</span>`}</dd>`;
@@ -96,6 +98,22 @@ function unlinkedFor(w) {
   return (S.unlinked || []).map((s) => ({ s, c: (s.candidates || []).find((x) => x.ws_id === w.id && (x.item_id != null || s.ws_id !== w.id)) })).filter((x) => x.c);
 }
 const quiet = (t) => `<p class="dim" style="font-size:13px;margin:0">${t}</p>`;
+// Timeline tab: the row's events, newest first, grouped by day. Facts by default; field changes behind a toggle; filter by
+// actor and kind. Each event shows its reference (e12): a click copies it, and "e12" in any text links back here.
+function timelineHtml(w) {
+  const add = `<div class="addline"><input data-enter="add-note" aria-label="Add a note" placeholder="Add a note, then press Enter" autocomplete="off"></div>`;
+  const all = S.tl.get(w.id);
+  if (!all) return add + '<div class="skeleton"></div><div class="skeleton"></div>';
+  const f = timelineFacets(all);
+  const rows = filterTimeline(all, { all: S.tlAll, actor: S.tlActor, kind: S.tlKind });
+  const sel = (name, label, vals, cur) => `<label class="tl-f"><span>${label}</span><select data-tl="${name}" aria-label="Filter the timeline by ${label.toLowerCase()}"><option value="">All</option>${vals.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
+  const bar = `<div class="tl-bar">${sel('actor', 'Actor', f.actors, S.tlActor)}${sel('kind', 'Kind', f.kinds, S.tlKind)}${f.hidden && !S.tlKind ? `<button class="btn sm" data-act="tl-fields" aria-pressed="${S.tlAll ? 'true' : 'false'}">${S.tlAll ? 'Hide' : 'Show'} field changes <span class="num dim3">${f.hidden}</span></button>` : ''}</div>`;
+  const hl = (id) => (S.tlHl && S.tlHl.id === id && Date.now() < S.tlHl.until ? ' ev-hl' : '');
+  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b"><div class="evtext">${mdInline(e.text)}</div><div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
+  const list = dayGroups(rows, S.today).map((g) => `<section class="tl-day" aria-label="${esc(g.label)}"><h4 class="tl-dh">${esc(g.label)}</h4><ol class="tl-list">${g.rows.map(entry).join('')}</ol></section>`).join('');
+  return add + bar + (list || quiet(all.length ? 'No events match the filter.' : 'No events yet. Add a note above.'));
+}
+
 function tabBody(w, d, tab, mode) {
   if (!d) return `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
   switch (tab) {
@@ -121,23 +139,26 @@ function tabBody(w, d, tab, mode) {
     case 5: return `<div class="sect"><h3>Approvals</h3>${(d.approvals || []).length ? d.approvals.map((a) => li('', esc(a.item), `${esc(a.approver || '')}${apTypeLabel(a) ? ' (' + esc(apTypeLabel(a)) + ')' : ''} · ${apDates(a)} · ${esc(a.status)}`)).join('') : quiet('No approvals needed.')}</div><div class="sect"><h3>Decisions</h3>${(d.decisions || []).length ? d.decisions.map((x) => li('', esc(x.question), `${x.recommendation ? 'Recommend: ' + esc(x.recommendation) + ' · ' : ''}${esc(x.status)}${x.quote ? ' · "' + esc(x.quote) + '"' : ''}`)).join('') : quiet('No decisions recorded.')}</div>`;
     case 6: return `<div class="sect"><h3>Dependencies</h3>${(d.dependencies || []).length ? d.dependencies.map((x) => li('', esc(x.blocked_by_text || x.blocked_by_person || 'Blocked'), `${x.blocked_by_person ? esc(x.blocked_by_person) + ' · ' : ''}${x.since ? 'since ' + esc(relAge(x.since)) + ' ago' : ''}${x.resolved_on ? ' · resolved' : ''}`)).join('') : quiet('No dependencies.')}</div><div class="sect"><h3>Risks</h3>${(d.risks || []).length ? d.risks.map((x) => li('', esc(x.risk), `likelihood ${esc(x.likelihood || '?')} · impact ${esc(x.impact || '?')}${x.mitigation ? ' · ' + esc(x.mitigation) : ''}`)).join('') : quiet('No risks recorded.')}</div>`;
     case 7: return (d.deploys || []).length ? `<div class="sect">${d.deploys.map((x) => li('', `${esc(x.app || '')} to ${esc(x.env || '')}`, `${esc(x.method || '')} · ${esc((x.sha || '').slice(0, 7))} · ${esc(relTs(x.at))} ago · ${x.verified ? 'verified' : 'not verified'}${x.check_text ? ' · ' + esc(x.check_text) : ''}`)).join('')}</div>` : quiet('No deploys recorded.');
-    case 8: {
-      let day = ''; const evs = d.events || [];
-      return `<div class="addline"><input data-enter="add-note" aria-label="Add a note" placeholder="Add a note, then press Enter" autocomplete="off"></div><div>${evs.length ? evs.map((e) => { const dd = String(e.ts).slice(0, 10); let h = ''; if (dd !== day) { day = dd; h = `<div class="daysep" style="padding:8px 0 4px;height:auto">${esc(dayLabel(e.ts))}</div>`; } return h + `<div class="li"><time class="dim3 num" style="width:44px;flex:none;font-size:12px" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="grow"><div class="evtext">${mdInline(e.text)}</div><div class="sub">${esc(e.actor || '')} · ${esc(e.kind || '')}</div></div></div>`; }).join('') : quiet('No events yet.')}</div>`;
-    }
+    case 8: return timelineHtml(w);
   }
   return '';
 }
 
 // Next step: view mode shows the text with date chips (a dated list, newest first, when it has several dated clauses);
 // a click, or Enter on the focused block, opens the raw text in the growing textarea. An empty next step opens as the textarea.
+// a soft hint while the next step holds history (more than one dated clause): one action stays, the rest can move to the timeline
+export function nextHintHtml(text) {
+  const sp = historySplit(text, S.today);
+  if (!sp || !sp.move.length) return '';
+  return `<span class="nh-t">One action here works best. Move ${sp.move.length} older dated ${sp.move.length === 1 ? 'entry' : 'entries'} to the timeline?</span><span class="nh-keep">Keeps: ${esc(sp.keep)}</span><button type="button" class="btn sm" data-act="next-move" data-keepfocus>Move history to the timeline</button>`;
+}
 function nextLine(w) {
   const t = w.next_step || '';
   if (t && S.nextEdit !== w.id) {
     const off = -new Date().getTimezoneOffset();
     return `<div class="nextline"><span class="nl-label" id="next-label">Next step</span><div class="nextview" role="button" tabindex="0" data-act="next-edit" aria-labelledby="next-label" title="Click to edit">${nextStepHtml(t, S.today, off)}</div></div>`;
   }
-  return `<div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-multiline title="Enter saves. Shift+Enter starts a new line. Esc cancels." data-orig="${esc(t)}" placeholder="What happens next" autocomplete="off">${esc(t)}</textarea></div>`;
+  return `<div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-multiline title="Enter saves. Shift+Enter starts a new line. Esc cancels." data-orig="${esc(t)}" placeholder="What happens next" autocomplete="off" aria-describedby="next-hint">${esc(t)}</textarea><div class="nexthint" id="next-hint" aria-live="polite">${nextHintHtml(t)}</div></div>`;
 }
 
 function mainCol(w, d, mode) {
@@ -149,15 +170,19 @@ function mainCol(w, d, mode) {
     <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, S.tab, mode)}</div>`;
 }
 
-// event notes: after the markdown render, show each date in the text as a date chip (text nodes only; code and links stay as they are)
-export function chipDates(root) {
+// after a render: event references (e12, also with a leading hash) in panel text become links, and dates in event notes become date chips.
+// Text nodes only; code, links, buttons and chips stay as they are. The stored text never changes.
+const REF_AREAS = '.nextview .nv-text, .nextview .dl-t, .prose, .tabbody .li .tt, .card .h strong';
+export function decorate(root) {
   const off = -new Date().getTimezoneOffset();
-  for (const el of root.querySelectorAll('.evtext')) {
-    if (el._chipped) continue; el._chipped = true;
+  const pass = (el, dates) => {
+    if (el._dec) return; el._dec = true;
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const nodes = [];
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement.closest('code,a') && findDates(n.data, S.today).length) nodes.push(n);
-    for (const n of nodes) { const tpl = document.createElement('template'); tpl.innerHTML = datesHtml(n.data, S.today, off); n.replaceWith(tpl.content); }
-  }
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!n.parentElement.closest('code,a,button,time,.dref') && (findRefs(n.data).length || (dates && findDates(n.data, S.today).length))) nodes.push(n);
+    for (const n of nodes) { const tpl = document.createElement('template'); tpl.innerHTML = decorateHtml(n.data, { dates, refs: true }, S.today, off); n.replaceWith(tpl.content); }
+  };
+  for (const el of root.querySelectorAll('.evtext')) pass(el, true);
+  for (const el of root.querySelectorAll(REF_AREAS)) pass(el, false);
 }
 
 export function renderPanel() {
@@ -183,7 +208,7 @@ export function renderPanel() {
   if (el._sig !== sig) {
     el._sig = sig;
     const pb = $('#pbody', el); const st = pb && el._id === id ? pb.scrollTop : 0;
-    keepFocus(el, () => { el.innerHTML = html; }); chipDates(el);
+    keepFocus(el, () => { el.innerHTML = html; }); decorate(el);
     const nb = $('#pbody', el); if (nb) nb.scrollTop = st; el._id = id;
   }
   S.panelDirty = false;

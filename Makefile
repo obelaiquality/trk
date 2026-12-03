@@ -13,6 +13,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_links.py'
 	$(PY) -m unittest discover -s tests -p 'test_roa.py'
 	$(PY) -m unittest discover -s tests -p 'test_setup.py'
+	$(PY) -m unittest discover -s tests -p 'test_timeline.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -34,6 +35,7 @@ ui-check:
 	node trk/ui/md-test.mjs
 	node trk/ui/sinks-test.mjs
 	node trk/ui/dates-test.mjs
+	node trk/ui/timeline-test.mjs
 
 ci: test fuzz ui-check
 
@@ -53,6 +55,7 @@ coverage: $(VPY)
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_links.py'
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_roa.py'
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_setup.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_timeline.py'
 	$(VPY) -m coverage report
 	$(VPY) -m coverage json -o coverage.json -q
 

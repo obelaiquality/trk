@@ -4,7 +4,8 @@ import { autoGrow, growAll, openIconGrid, toast, pushUndo, openPicker, openPalet
 import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
 import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, currentModel, listName, isListRoute, applyCursorAttrs, pageTitle, viewCount, toggleBoardFold } from './js/list.js';
-import { renderPanel } from './js/panel.js';
+import { renderPanel, nextHintHtml } from './js/panel.js';
+import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
 const VIEW_NAMES = VIEWS.map((v) => v.id);
 
@@ -53,7 +54,9 @@ async function afterRoute() {
   if (S.loaded && S.route.name === 'cost') loadCost();
 }
 async function loadUnlinked() { try { S.unlinked = await get('/api/sessions?unlinked=1'); } catch { /* the note is optional */ } }
+async function loadTimeline(id) { try { S.tl.set(id, await get(`/api/events?ws=${Number(id)}&limit=1000`)); } catch { /* the timeline shows a skeleton until the next refresh */ } }
 async function loadDetail(id) {
+  loadTimeline(id).then(() => { if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll(); });
   loadUnlinked().then(() => { if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll(); });
   try { const d = await get('/api/ws/' + id); S.details.set(id, d); if (d.workstream && S.ws.has(id)) S.ws.set(id, { ...S.ws.get(id), ...d.workstream }); } catch { return; }
   if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll();
@@ -73,7 +76,7 @@ async function refresh() {
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
     const jobs = [];
-    if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked());
+    if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked(), loadTimeline(id));
     if (isAggregate(S.route.name)) jobs.push(loadAggregate(S.route.name));
     refreshFiles();
     if (S.route.name === 'cost') jobs.push(get('/api/views/cost_by_ws').then((r) => { S.costRows = r; }).catch(() => {}));
@@ -96,7 +99,7 @@ function connectStream() {
 function renderAll() {
   if (!S.loaded) return;
   const model = currentModel();
-  renderSidebar(); renderHeader(model); renderBody(model); renderPanel(); applyCursorAttrs();
+  renderSidebar(); renderHeader(model); renderBody(model); renderPanel(); applyCursorAttrs(); focusEvent();
   $('#app').dataset.collapsed = S.collapsedSb ? '1' : '0';
   const n = viewCount('needs_me');
   document.title = `${n ? `(${n}) ` : ''}${pageTitle()} · ${CFG.product_name}`;
@@ -181,7 +184,7 @@ async function newWs(title, catIn) {
   try { const w = await write('POST', '/api/ws', cat ? { title, category: cat } : { title }); await refresh(); toast(`Created #${w.id} "${title}"`); go(`#/view/all?peek=${w.id}`); }
   catch (e) { toast(`The workstream was not created. ${e.message}.`, { error: true, retry: () => newWs(title, catIn) }); }
 }
-async function afterWrite(id) { try { S.details.set(id, await get('/api/ws/' + id)); } catch { /* ignore */ } await refresh(); }
+async function afterWrite(id) { try { S.details.set(id, await get('/api/ws/' + id)); } catch { /* ignore */ } await loadTimeline(id); await refresh(); }
 // return on attention: one field of an item, or the answer to the weekly estimate note
 async function roaSet(itemId, field, value) {
   try { await write('PATCH', '/api/items/' + itemId, { [field]: value }); await afterWrite(ctxWs()); }
@@ -458,6 +461,9 @@ function onClick(e) {
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
     case 'next-edit': startNextEdit(); break;
+    case 'evref': goToEvent(Number(a.dataset.ev)); break;
+    case 'tl-fields': S.tlAll = !S.tlAll; renderAll(); break;
+    case 'next-move': moveHistory(); break;
     case 'close': closePeek(); break;
     case 'full': { const c = ctxWs(); if (c) go('#/ws/' + c); break; }
     case 'done': doneNow(); break;
@@ -554,6 +560,42 @@ async function runTick() {
   } catch (e) { toast(`The check did not run. ${e.message}.`, { error: true }); }
   finally { S.apTicking = false; renderAll(); }
 }
+// event references: e12 (also with a leading hash) in any text opens the timeline of the event's row and scrolls to the event
+async function goToEvent(eid) {
+  let ws = null, ev = null;
+  for (const [w, rows] of S.tl) { const r = rows.find((x) => x.id === eid); if (r) { ws = w; ev = r; break; } }
+  if (!ev) { try { const r = await get(`/api/events?before=${eid + 1}&limit=1`); if (r[0] && r[0].id === eid) { ev = r[0]; ws = r[0].ws_id; } } catch { /* not found below */ } }
+  if (!ev || ws == null || !S.ws.has(ws)) { toast(`Event e${eid} was not found on a workstream.`, { error: true }); return; }
+  S.tab = 8; S.tlFocus = eid; S.zone = 'panel';
+  if (HIDDEN_KINDS.includes(ev.kind)) S.tlAll = true;
+  if (S.tlKind && S.tlKind !== ev.kind) S.tlKind = '';
+  if (S.tlActor && S.tlActor !== (ev.actor || '')) S.tlActor = '';
+  const cur = S.route.name === 'ws' ? S.route.arg : S.peek;
+  if (cur === ws) { if (!S.tl.has(ws)) await loadTimeline(ws); renderAll(); }
+  else if (S.route.name === 'ws') go('#/ws/' + ws);
+  else openPeekFor(ws);
+}
+function focusEvent() {
+  if (S.tlHl && Date.now() >= S.tlHl.until) S.tlHl = null;
+  if (!S.tlFocus) return;
+  const el = document.querySelector(`.tl-e[data-ev="${S.tlFocus}"]`); if (!el) return;
+  const id = S.tlFocus; S.tlFocus = null; S.tlHl = { id, until: Date.now() + 2400 };
+  el.classList.add('ev-hl'); el.scrollIntoView({ block: 'center' });
+  setTimeout(() => { if (S.tlHl && S.tlHl.id === id) { S.tlHl = null; renderAll(); } }, 2500);
+}
+// the next-step hint: older dated clauses become notes on the timeline (oldest first), the newest action stays
+async function moveHistory() {
+  const t = $('#next-input'); const id = ctxWs(); if (!t || !id) return;
+  const sp = historySplit(t.value, S.today); if (!sp || !sp.move.length) return;
+  const refs = [];
+  try {
+    for (const text of sp.move) refs.push('e' + (await write('POST', '/api/events', { ws_id: id, kind: 'note', text: 'From the next step: ' + text })).id);
+  } catch (e) { toast(`Moved ${refs.length} of ${sp.move.length} entries. ${e.message}.`, { error: true }); await afterWrite(id); return; }
+  S.nextEdit = null;
+  // one toast with Undo: Undo puts the old next step back; the notes stay on the timeline (events are append-only)
+  await applyPatches([[id, { next_step: sp.keep }]], `Moved ${refs.length} ${refs.length === 1 ? 'entry' : 'entries'} to the timeline (${refs.join(', ')}) and kept one action in the next step`);
+  await loadTimeline(id); renderAll();
+}
 // next step: the view block opens the raw text for editing; selecting text in the block to copy it does not
 function startNextEdit() {
   if (String(window.getSelection() || '').length) return;
@@ -580,7 +622,9 @@ function boot() {
   $('#list').innerHTML = Array.from({ length: 8 }, () => '<div class="skeleton"></div>').join('');
   parseHash();
   document.addEventListener('keydown', onKey);
-  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); });
+  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
+  document.addEventListener('change', (e) => { const f = e.target.dataset && e.target.dataset.tl; if (f === 'actor' || f === 'kind') { S[f === 'actor' ? 'tlActor' : 'tlKind'] = e.target.value; renderAll(); } });
+  document.addEventListener('mousedown', (e) => { if (e.target.closest && e.target.closest('[data-keepfocus]')) e.preventDefault(); });
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('textarea.grow')) autoGrow(n); else n.querySelectorAll?.('textarea.grow').forEach(autoGrow); } }).observe(document.body, { childList: true, subtree: true });
   new ResizeObserver(() => growAll()).observe(document.body);
   document.addEventListener('contextmenu', onContextMenu);

@@ -27,7 +27,7 @@ trk runs on its own. It needs Python 3.9 or newer and nothing else: no issue tra
 
 **Suggestion.** A prompt from autopilot: "this has gone quiet", "nudge Priya", "approved but not sent". Suggestions are rows in their own table, made by `trk tick`. See [Autopilot](#autopilot).
 
-**Event.** An entry in an append-only log. Every write by the CLI, the app or ingest adds one, with who did it (`actor`), when, and what changed. You can add a dated note with `trk event`.
+**Event.** An entry in an append-only log. Every write by the CLI, the app or ingest adds one, with who did it (`actor`), when, and what changed. You can add a dated note with `trk event`. Each event has a short, stable reference, `e` plus its id (for example `e588`). Write `e588` or `#e588` in a next step, a status reason, an item title or a message subject, and the app shows it as a link to that event in the timeline. `trk timeline <ws-id>` lists a workstream's events, newest first.
 
 Also stored: stakeholders, decisions, dependencies, risks, commitments, deploys, sessions and runs (Claude Code sessions and agent runs, with tokens, cost and, for runs, the model, work class, attempt and outcome). Add them with `trk add <table>`.
 
@@ -89,7 +89,13 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 **Select several.** Tick the checkbox that appears on hover. A bar at the bottom lets you change status, priority, waiting on, snooze or park them all at once.
 
-**Detail panel.** Opens beside the list. Tabs: Overview, Items, Drafts, People, Approvals and decisions, Deps and risks, Deploys, Log. Edit the title, next step and every property in place. Add an item or a note. Mark an item done. For a draft, the panel shows "Approved is not sent": the app records approval (it asks for your exact words) and "Mark sent" and "Log reply", but it never sends anything. Draft text, notes and the long `details` history are shown as markdown (headings, lists, bold, code, tables and links). The renderer is built in, escapes everything and opens only http, https and mailto links. Text boxes grow as you type. Drafts are grouped by workstream, and so are approvals.
+**Detail panel.** Opens beside the list. Tabs: Overview, Items, Drafts, People, Approvals and decisions, Deps and risks, Deploys, Timeline. Edit the title, next step and every property in place. Add an item or a note. Mark an item done. For a draft, the panel shows "Approved is not sent": the app records approval (it asks for your exact words) and "Mark sent" and "Log reply", but it never sends anything. Draft text, notes and the long `details` history are shown as markdown (headings, lists, bold, code, tables and links). The renderer is built in, escapes everything and opens only http, https and mailto links. Text boxes grow as you type. Drafts are grouped by workstream, and so are approvals.
+
+**Timeline.** The Timeline tab in the detail panel shows the row's events, newest first, grouped by day ("Today · Thu 3 Dec", "Yesterday · ...", then the date). Each event shows its time, its text, its kind and actor, and its reference (`e588`). Click the reference to copy it. Facts show by default. Field changes (for example "priority: P3 -> P2") are hidden; the "Show field changes" button shows them and says how many there are. Two menus filter the list by actor and by kind. Add a note at the top of the tab.
+
+**Event references.** `e588` or `#e588` in a next step, a status reason, an item title or a message subject shows as a link. Click it to open the row's Timeline tab, scroll to the event and highlight it. If the event belongs to another row, that row opens. A filter that hides the event is cleared.
+
+**One action in the next step.** The next step is for the one thing to do next. History goes in the timeline. When you edit a next step that holds more than one dated clause (for example "30 Nov: kickoff done. 3 Dec: confirm the window"), a hint under the text box offers "Move history to the timeline?". Its button adds each older clause as a note on the timeline (oldest first, with the text "From the next step: ...") and keeps only the newest clause, with any text before the first date. The moved notes get the time of the move; their date stays in their text. Undo on the toast puts the old next step back; the notes stay, because the log is append-only. The hint never blocks a save.
 
 **Undo.** Every change shows a toast with Undo. The app updates at once and rolls back if the write fails.
 
@@ -121,7 +127,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). |
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
-| `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. |
+| `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. |
+| `trk timeline <ws-id> [--all] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
 | `trk export --json [--redact]` | The whole board as JSON on stdout. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, and draft file paths. |
