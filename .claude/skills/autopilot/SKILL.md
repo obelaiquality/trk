@@ -45,7 +45,7 @@ Run it from the folder that holds the database, so `./bin/trk` and `drafts/` res
    - A draft that would repeat a nudge inside `nudge_gap_days` is not written; `trk tick` enforces the gap and `max_nudges`.
    - An `approved_not_sent` message needs no draft: list it in the digest for the user to send.
    - A `spec_ready` suggestion needs no draft: list it in the digest. Do not run `openspec archive` or `/openspec-archive-change`; the user archives after the acceptance evidence is checked.
-7. **Skip parked and `comms_rules` rows** at every step above.
+7. **Skip parked and `comms_rules` rows** at every step above. Unlinked sessions (`./bin/trk sessions --unlinked`) are listed in the digest with their suggestions. Never link on a guess; link with `trk link` only when the user says so.
 8. **Record the pass.** Log an event on each changed row (`./bin/trk event <id> "<text>" --actor autopilot`), record the pass time (`./bin/trk tick --record`), then `./bin/trk render`.
 9. **Digest.** Write `notes/autopilot-<YYYY-MM-DD>-<HHMM>.md` and end with the same text as the final message:
    - One line: mode, time, what was read, what could not be read (sign-in needed, connector failed).

@@ -25,6 +25,9 @@ trk done item:<id> "<reason>"
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history
 trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
+trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
+trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
+trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction

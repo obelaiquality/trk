@@ -1,0 +1,66 @@
+# Sessions and links
+
+trk can tell which backlog item a Claude Code session is working on. It never guesses. A session is linked only when something on record says so. No match, or more than one match, leaves the session unlinked, and a person links it with one command or one click.
+
+## The evidence rule
+
+Three sources, strongest first:
+
+1. **Started from the item.** `trk work item:12` creates the session with the item already set.
+2. **An item key in the git branch or the first prompt.** A key is `trk-12` (also `trk:12`, `trk#12`, `trk item 12`, any case) or an outside key such as `ABC-526`. An outside key counts only when an open item has it in its title or `source_link`. In a branch name, a lower-case `abc-526` also counts, because tools like Linear name branches that way. One matching item links the session. Two or more link nothing.
+3. **Only the folder matches.** The session's working folder is inside a workstream's local `repo` path (a path starting with `/` or `~/`; a GitHub slug is ignored). This links the workstream, never an item. The longest matching repo wins. A tie links nothing.
+
+A bare `#42` is not a key: it is usually a pull request. Items that are done or dropped, and workstreams that are parked, done or closed, never match. Keys in the branch beat keys in the prompt.
+
+The `link_source` column says how a link was made: `work`, `key`, `repo` or `manual`.
+
+## Start a session on an item
+
+```
+trk work item:12            # runs: claude --session-id <uuid> "<prompt>"
+trk work 12 --print         # prints the command instead of running it
+```
+
+It makes a session row (linked, source `work`), logs an event on the item, changes to the workstream's repo folder (or stays in the current one), and starts `claude` with a prompt that names the item and the `trk event` and `trk done` commands. It sets `TRK_DB` and `TRK_SESSION` for the session. If `claude` is not on the PATH it prints the command, and the row is still created. A done or dropped item is refused.
+
+## The hook (optional)
+
+The hook links sessions you did not start with `trk work`. It is off until you add it.
+
+```
+trk hook --install
+```
+
+This prints a JSON snippet for `.claude/settings.json` and edits nothing. The snippet runs `TRK_DB=<abs path to the database> <abs path to bin/trk> hook` on `SessionStart` and `UserPromptSubmit`, with absolute paths so it works from any folder. Paste it into the project's `.claude/settings.json`, or `~/.claude/settings.json` for every project, and merge it with any `hooks` key already there.
+
+What the hook does, on each event:
+
+- Reads one hook JSON object from stdin (1 MB at most). Other events are ignored.
+- Saves the session id, working folder, branch and last-active date.
+- Looks for evidence. A single key links the item and tells Claude which item it is on (`additionalContext`). A folder match links the workstream only if the session has none, and tells Claude the workstream. Anything else prints nothing.
+- Does nothing more once the session has an item, or once you unlinked it by hand.
+
+What it never does: store the prompt (only the matched key and ids are written), print an error to Claude, take more than about one second on a busy database (it skips), start a process, or exit non-zero. If there is no database it exits quietly. Typical run time is about 40 ms.
+
+## Look and fix
+
+```
+trk sessions [--unlinked] [--json]      newest first, at most 100; unlinked ones show suggestions
+trk link <session_id> item:12           link by hand (source manual)
+trk link <session_id> 3                 link to workstream 3 only
+trk link <session_id> --clear           unlink; the hook and the backfill leave it alone from then on
+```
+
+In the UI, an item in the Items tab lists its sessions and has a "Copy start command" button (`trk work <id>`). A workstream's Overview shows unlinked sessions whose evidence points at it, each with a Link button. The same data is at `GET /api/sessions?unlinked=1`, and `PATCH /api/sessions/<id>` takes only `item_id` and `ws_id`.
+
+## Backfill
+
+`trk usage-sync` also looks at sessions that have a uuid and no item. It reads the first 200 lines (512 KB at most) of the transcript for the folder, the branch and the first prompt, and links only on one exact key, or on a folder match when the workstream is empty. It respects `--dry-run`, logs events as `usage-sync`, and stores the folder and branch but not the text.
+
+## Limits
+
+- A key must belong to an open item. A key for a closed item links nothing.
+- Two keys in the branch or prompt link nothing. Unlink-and-relink by hand if the first one was wrong.
+- The folder rule never picks an item.
+- `trk ingest` may set `item_id` and `ws_id` on a session, but not `link_source`.
+- Existing databases need `trk init` once (schema version 5).

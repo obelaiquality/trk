@@ -52,7 +52,9 @@ async function afterRoute() {
   if (S.loaded && isAggregate(S.route.name)) { await loadAggregate(S.route.name); renderAll(); }
   if (S.loaded && S.route.name === 'cost') loadCost();
 }
+async function loadUnlinked() { try { S.unlinked = await get('/api/sessions?unlinked=1'); } catch { /* the note is optional */ } }
 async function loadDetail(id) {
+  loadUnlinked().then(() => { if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll(); });
   try { const d = await get('/api/ws/' + id); S.details.set(id, d); if (d.workstream && S.ws.has(id)) S.ws.set(id, { ...S.ws.get(id), ...d.workstream }); } catch { return; }
   if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll();
 }
@@ -71,7 +73,7 @@ async function refresh() {
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
     const jobs = [];
-    if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}));
+    if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked());
     if (isAggregate(S.route.name)) jobs.push(loadAggregate(S.route.name));
     refreshFiles();
     if (S.route.name === 'cost') jobs.push(get('/api/views/cost_by_ws').then((r) => { S.costRows = r; }).catch(() => {}));
@@ -207,7 +209,14 @@ function draftAction(act, id, text) {
 }
 function focusDraftInput() { requestAnimationFrame(() => { const i = $('[data-enter="draft-save"]'); if (i) i.focus(); }); }
 
-async function copyText(t, msg) { try { await navigator.clipboard.writeText(t); toast(msg); } catch { toast('Copy failed. Select the text and copy it by hand.', { error: true }); } }
+async function copyText(t, msg, from) {
+  try { await navigator.clipboard.writeText(t); toast(msg); }
+  catch { const n = from?.parentElement?.querySelector('[data-selectable]'); if (n) getSelection().selectAllChildren(n); toast('Copy failed. Select the text and copy it by hand.', { error: true }); }
+}
+async function linkSession(sid, itemId, wsId) {
+  try { await write('PATCH', '/api/sessions/' + encodeURIComponent(sid), itemId != null ? { item_id: itemId } : { ws_id: wsId }); await loadUnlinked(); await afterWrite(wsId); toast(itemId != null ? `Linked the session to item ${itemId}` : 'Linked the session to this workstream'); }
+  catch (e) { toast(`The session was not linked. ${e.message}.`, { error: true }); }
+}
 const copyLink = () => { const id = ctxWs(); if (id) copyText(`${location.origin}/#/ws/${id}`, `Copied the link to #${id}`); };
 
 // ------------------------------------------------------------------ selection, panel, filter
@@ -448,8 +457,9 @@ function onClick(e) {
     case 'bulk-park': askPark(targets(), atEl(a)); break;
     case 'bulk-clear': S.picked.clear(); applyCursorAttrs(); renderHeader(currentModel()); break;
     case 'park': askPark(targets(), atEl(a)); break;
-    case 'copy': copyText(a.dataset.text, 'Copied'); break;
+    case 'copy': copyText(a.dataset.text, 'Copied', a); break;
     case 'copylink': copyLink(); break;
+    case 'session-link': linkSession(a.dataset.session, a.dataset.item ? Number(a.dataset.item) : null, Number(a.dataset.ws)); break;
     case 'item-toggle': toggleItem(id); break;
     case 'sug-primary': case 'sug-snooze': case 'sug-dismiss': sugAct(id, act.slice(4), atEl(a)); break;
     case 'ap-tick': runTick(); break;
