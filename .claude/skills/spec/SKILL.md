@@ -6,14 +6,16 @@ allowed-tools: Bash(./bin/trk:*), Bash(trk:*), Bash(openspec validate:*), Bash(o
 
 # Spec
 
+In a clone without trk on the PATH, use ./bin/trk.
+
 OpenSpec keeps a project's current truth in `openspec/specs/` and each proposed change in `openspec/changes/<name>/`. trk reads that folder for a workstream whose `repo` is a local path (starting with `/` or `~`). It never writes to it. Setup and safety notes: `integrations/openspec/README.md`.
 
 ## Spec status
 
-1. `./bin/trk spec --json` (one workstream: `./bin/trk spec <id> --json`). It is read only.
+1. `trk spec --json` (one workstream: `trk spec <id> --json`). It is read only.
 2. Print one table per workstream: change, done/total tasks, status, title. Then one line: specs, archived, ready to archive.
 3. For a workstream with `"spec": null`, say that its `repo` must be a local path that holds `openspec/`. Do not guess a path.
-4. To check the files against the OpenSpec rules, run `./bin/trk spec <id> --validate`, or `openspec validate <change> --strict` from inside the repo folder. Report the issues as they are.
+4. To check the files against the OpenSpec rules, run `trk spec <id> --validate`, or `openspec validate <change> --strict` from inside the repo folder. Report the issues as they are.
 
 ## What is ready to archive
 
