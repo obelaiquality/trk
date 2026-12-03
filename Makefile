@@ -47,6 +47,11 @@ coverage: $(VPY)
 	$(VPY) -m coverage erase
 	$(VPY) -m coverage run --source=trk -m unittest discover -s tests -p 'test_trk.py'
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_mutation_kills.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_security.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_openspec.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_links.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_roa.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_setup.py'
 	$(VPY) -m coverage report
 	$(VPY) -m coverage json -o coverage.json -q
 

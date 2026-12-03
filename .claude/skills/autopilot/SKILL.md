@@ -19,6 +19,7 @@ Run it from the folder that holds the database, so `./bin/trk` and `drafts/` res
 5. Read only the sources in `sources_enabled` (config key; `trk tick --json` prints the list). A source not listed is not read, even if a connector for it exists.
 6. Say which source each fact came from. If the board and a source disagree, record both and ask. Check the last messages before claiming something was "not sent" or "no reply".
 7. Small tracker upkeep is fine without asking (log an event, add an ask, fix a status). Anything that reaches another person or removes data is a draft or a question for the user.
+8. Never run `trk work` or `trk link` in a pass (the autopilot settings deny them). Only list unlinked sessions with `trk sessions --unlinked`.
 
 ## Modes
 
@@ -45,7 +46,7 @@ Run it from the folder that holds the database, so `./bin/trk` and `drafts/` res
    - A draft that would repeat a nudge inside `nudge_gap_days` is not written; `trk tick` enforces the gap and `max_nudges`.
    - An `approved_not_sent` message needs no draft: list it in the digest for the user to send.
    - A `spec_ready` suggestion needs no draft: list it in the digest. Do not run `openspec archive` or `/openspec-archive-change`; the user archives after the acceptance evidence is checked.
-7. **Skip parked and `comms_rules` rows** at every step above. Unlinked sessions (`./bin/trk sessions --unlinked`) are listed in the digest with their suggestions. Never link on a guess; link with `trk link` only when the user says so.
+7. **Skip parked and `comms_rules` rows** at every step above. Unlinked sessions (`./bin/trk sessions --unlinked`) are listed in the digest with their suggestions. Never link them in a pass: the user links by hand, outside the pass.
 8. **Record the pass.** Log an event on each changed row (`./bin/trk event <id> "<text>" --actor autopilot`), record the pass time (`./bin/trk tick --record`), then `./bin/trk render`.
 9. **Digest.** Write `notes/autopilot-<YYYY-MM-DD>-<HHMM>.md` and end with the same text as the final message:
    - One line: mode, time, what was read, what could not be read (sign-in needed, connector failed).

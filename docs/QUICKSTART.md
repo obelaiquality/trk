@@ -5,7 +5,7 @@ Five minutes from clone to your first workstream. You need Python 3.9 or newer a
 ## 1. Get it
 
 ```
-git clone <this repo> trk && cd trk
+git clone https://github.com/obelaiquality/trk.git && cd trk
 ```
 
 Check Python: `python3 --version`.

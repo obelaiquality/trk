@@ -24,6 +24,10 @@
       "mcp__linear__list_comments"
     ],
     "deny": [
+      "Bash(./bin/trk work*)",
+      "Bash(trk work*)",
+      "Bash(./bin/trk link*)",
+      "Bash(trk link*)",
       "Edit(./bin/**)",
       "Edit(./trk/**)",
       "Edit(./tests/**)",

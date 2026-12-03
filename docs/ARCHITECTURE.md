@@ -5,6 +5,11 @@ trk is one Python package (`trk/`) plus static UI files (`trk/ui/`). Python 3.9,
 ```
 bin/trk            thin shim: puts the repo on sys.path, calls trk.cli.main()
 trk/cli.py         schema, write logic, views, tick, route, usage-sync, CLI commands, HTTP server, demo data
+trk/openspec.py    reads a workstream's openspec/ folder (read only, lazily imported)
+trk/links.py       decides which item a session belongs to (read only, lazily imported)
+trk/roa.py         return-on-attention formula, the Fund/Later/Cut call, the budget line (lazily imported)
+.claude-plugin/    plugin.json and marketplace.json (the Claude Code plugin)
+hooks/             hooks.json (the plugin's SessionStart and UserPromptSubmit hook)
 trk/ui/            the app: index.html, app.css, app.js, icons.js, js/*.js (no build step, no framework)
 .claude/           skills, subagents and settings for Claude Code (including the locked-down autopilot settings)
 tests/             unittest suite on a temporary database
@@ -14,9 +19,9 @@ Speed matters, because Claude may call the CLI many times in a turn. The hot pat
 
 ## Storage
 
-Paths: the database is `$TRK_DB`, else `./tracker.db`. Config is `$TRK_CONFIG`, else `trk.config.json` next to the database if present (never the current folder). Drafts, notes and rendered files resolve next to the database.
+Paths: the database is `$TRK_DB`, else the nearest `tracker.db` in the current folder or a parent (up to the home folder, 25 levels), else the default recorded by `trk init` in `$XDG_CONFIG_HOME/trk/default` (else `~/.config/trk/default`), else `./tracker.db`. Config is `$TRK_CONFIG`, else `trk.config.json` next to the database if present (never the current folder). Drafts, notes and rendered files resolve next to the database.
 
-Connection pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=3000`, `temp_store=MEMORY`. WAL lets the app read while the CLI writes. The schema version is `PRAGMA user_version`; `trk init` runs the migrations up to the current version (4) and is safe to repeat. Version 2 adds the `suggestions` table and the routing columns on `runs`. Version 3 adds `workstreams.waiting_reason` and splits old `Name (reason)` values in `waiting_on`. Version 4 rebuilds `suggestions` so its kind list includes `spec_ready` (SQLite cannot change a CHECK in place; rows are copied). An older database is refused with "schema is old; run: trk init".
+Connection pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=3000`, `temp_store=MEMORY`. WAL lets the app read while the CLI writes. The schema version is `PRAGMA user_version`; `trk init` runs the migrations up to the current version (7) and is safe to repeat. Version 2 adds the `suggestions` table and the routing columns on `runs`. Version 3 adds `workstreams.waiting_reason` and splits old `Name (reason)` values in `waiting_on`. Version 4 rebuilds `suggestions` so its kind list includes `spec_ready` (SQLite cannot change a CHECK in place; rows are copied). Version 5 adds the session link columns on `sessions` (`item_id`, `cwd`, `branch`, `link_source`). Version 6 adds the return-on-attention columns on `items` (`roa_worth`, `roa_chance`, `roa_hours`, `roa_undo`, `roa_know`, `roa_opens`, `actual_hours`) and rebuilds `suggestions` for the `over_limit` kind. Version 7 rebuilds `messages` and `deploys` without the CHECKs on `channel` and `method`, which now come from the config. An older database is refused with "schema is old; run: trk init".
 
 Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC). Booleans are 0 or 1.
 
@@ -25,7 +30,7 @@ Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC)
 | Table | Purpose and main columns |
 |---|---|
 | `workstreams` | One row per thing you drive. `id`, `title`, `category`, `status`, `status_text`, `status_reason`, `health`, `confidence`, `priority`, `waiting_on` (people, comma separated), `waiting_reason`, `next_step`, `owner`, `session_label`, `session_id`, dates (`started_on`, `target_date`, `last_activity`, `next_review`, `closed_on`), `problem`, `outcome`, `benefit`, `quarter`, effort and cost (`estimate_days`, `actual_days`, `tokens_used`, `ai_cost_usd`, `human_hours`), data handling (`data_class`, `boundary_ok`, `security_review`, `audit_relevant`), delivery (`repo`, `environment`, `deploy_state`, `last_deploy_sha`, `monthly_run_cost`), `comms_rules`, parking (`parked`, `parked_reason`, `parked_by`, `parked_on`), `details`, `created_at`, `updated_at` |
-| `items` | To-dos, asks and follow-ups. `ws_id`, `title`, `kind`, `priority`, `owner`, `due`, `status`, `source`, `source_link`, `created_by`, `effort`, `tokens`, `closed_reason`, `closed_at` |
+| `items` | To-dos, asks and follow-ups. `ws_id`, `title`, `kind`, `priority`, `owner`, `due`, `status`, `source`, `source_link`, `created_by`, `effort`, `tokens`, `closed_reason`, `closed_at`, and (schema 6) `roa_worth`, `roa_chance`, `roa_hours`, `roa_undo`, `roa_know`, `roa_opens`, `actual_hours` (see [ROA.md](ROA.md)) |
 | `messages` | Drafts and sent messages. `ws_id`, `to_person`, `channel`, `subject`, `body_path`, `status`, `approved_by_quote`, `approved_in`, `sent_at`, `thread_link`, `reply_summary`, `reply_at`, `nudge_count` |
 | `stakeholders` | People per workstream. `person`, `role`, `last_contact`, `contact_channel`, `notes`. Unique on (`ws_id`, `person`, `role`). |
 | `approvals` | Sign-offs. `item`, `approver`, `type`, `asked_on`, `status`, `evidence_link`, `decided_on`, `notes` |
@@ -36,7 +41,7 @@ Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC)
 | `deploys` | `app`, `env`, `sha`, `method`, `at`, `verified`, `check_text` |
 | `risks` | `risk`, `likelihood`, `impact`, `mitigation`, `owner`, `status` |
 | `commitments` | `who`, `what`, `to_whom`, `by_date`, `status`, `source_link` |
-| `suggestions` | What `trk tick` raises. `ws_id`, `item_id`, `msg_id`, `approval_id` (all optional links), `kind`, `title`, `detail`, `action`, `route_model` (`haiku`, `sonnet`, `opus`, `fable`), `comms` (0 or 1: the action is a message), `dedupe_key` (unique), `status` (`open`, `accepted`, `dismissed`, `done`, `expired`), `snooze_until`, `source`, `created_at`, `updated_at`. Kinds: `stale`, `due_soon`, `overdue`, `waiting_too_long`, `nudge_due`, `approved_not_sent`, `no_reply`, `blocker`, `approval_stuck`, `spec_ready`. |
+| `suggestions` | What `trk tick` raises. `ws_id`, `item_id`, `msg_id`, `approval_id` (all optional links), `kind`, `title`, `detail`, `action`, `route_model` (`haiku`, `sonnet`, `opus`, `fable`), `comms` (0 or 1: the action is a message), `dedupe_key` (unique), `status` (`open`, `accepted`, `dismissed`, `done`, `expired`), `snooze_until`, `source`, `created_at`, `updated_at`. Kinds: `stale`, `due_soon`, `overdue`, `waiting_too_long`, `nudge_due`, `approved_not_sent`, `no_reply`, `blocker`, `approval_stuck`, `spec_ready`, `over_limit`. |
 | `events` | Append-only log. `ts`, `ws_id`, `item_id`, `actor`, `session_id`, `kind`, `text`. Every write adds one. |
 | `notes` | Static markdown blocks that `trk render` appends, and a few settings (below). `key`, `body`, `ord` |
 | `search` | FTS5 virtual table (`porter unicode61`) kept up to date by triggers on workstreams, items, messages, decisions and events. |
@@ -52,10 +57,11 @@ Some `notes` rows are settings or caches, not prose. `trk render` skips them:
 | `category_icons` | JSON map of category to mark |
 | `last_tick`, `tick_schedule` | When the last check ran, and a free-text schedule shown in the app |
 | `legend` | Text that `trk render` puts at the top of the markdown snapshot |
+| `roa` | Accepted and dismissed estimate factors per category, from `trk learn` |
 
 Foreign keys and indexes cover every `ws_id`, plus `status`, `priority`, `due`, `last_activity` and the other columns the views filter on.
 
-Fixed lists (statuses, priority, health, item kind, message channel and status, approval status and so on) are SQL `CHECK` constraints. Three lists come from your config and are checked in Python when you write, not in SQL, so you can change them without a migration: `category`, item `source` and approval `type`.
+Fixed lists (statuses, priority, health, item kind, message status, approval status and so on) are SQL `CHECK` constraints. Five lists come from your config and are checked in Python when you write, not in SQL, so you can change them without a migration: workstream `category`, item `source`, approval `type`, message `channel` (config key `channels`) and deploy `method` (`deploy_methods`).
 
 ## One write path
 
@@ -90,6 +96,8 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /` | `trk/ui/index.html` |
 | `GET /ui/<file>` | Static files from `trk/ui/` |
 | `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd` and omits `details`. |
+| `GET /api/roa` | The ranked items, the budget line and the weekly estimate notes (what `trk roa --json` prints). Read only |
+| `POST /api/roa/learn` | Accept or dismiss a weekly estimate note |
 | `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. Read only |
 | `PATCH /api/sessions/<id>` | Link or unlink by hand: only `item_id` and `ws_id` (integer or null). Sets `link_source=manual`, actor `ui` |
 | `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
@@ -132,7 +140,7 @@ See [SECURITY.md](../SECURITY.md) for the threat model.
 
 ## The UI
 
-Plain ES modules, no framework, no CDN, no build step. `app.js` holds the wiring; `js/state.js` the store and helpers, `js/list.js` the list, board and Autopilot views, `js/panel.js` the detail panel, `js/rows.js` per-view rows and captions, `js/sidebar.js` the resizable sidebar, `js/md.js` the markdown renderer (it escapes everything and allows http, https and mailto links only), `js/drag.js` drag and drop, `js/ui.js` menus, toasts and dialogs, and `icons.js` the icons and the 24 category marks. System fonts, so it works offline. Routing is the URL hash (`#/view/needs_me`, `#/view/autopilot`, `#/cat/<slug>`, `#/ws/<id>`, `#/drafts`, `#/log`, `#/cost`). Writes are optimistic with rollback and an undo stack. Colours come from CSS tokens with light and dark sets; Layout uses container queries, so the same code fits a full window, a narrow side pane and a phone. There are no global keyboard shortcuts. `make ui-check` runs a contrast check over the token pairs, an audit that bans stray hex colours, `transition: all` and gradients, and the markdown renderer tests (`md-test.mjs`). `trk/ui/walkthrough.mjs` is a mouse walkthrough that needs Chrome and is not part of `make ci`.
+Plain ES modules, no framework, no CDN, no build step. `app.js` holds the wiring; `js/state.js` the store and helpers, `js/list.js` the list, board and Autopilot views, `js/panel.js` the detail panel, `js/roa.js` the Portfolio view, `js/rows.js` per-view rows and captions, `js/sidebar.js` the resizable sidebar, `js/md.js` the markdown renderer (it escapes everything and allows http, https and mailto links only), `js/drag.js` drag and drop, `js/ui.js` menus, toasts and dialogs, and `icons.js` the icons and the 24 category marks. System fonts, so it works offline. Routing is the URL hash (`#/view/needs_me`, `#/view/autopilot`, `#/cat/<slug>`, `#/ws/<id>`, `#/drafts`, `#/log`, `#/cost`, `#/view/portfolio`). Writes are optimistic with rollback and an undo stack. Colours come from CSS tokens with light and dark sets; Layout uses container queries, so the same code fits a full window, a narrow side pane and a phone. There are no global keyboard shortcuts. `make ui-check` runs a contrast check over the token pairs, an audit that bans stray hex colours, `transition: all` and gradients, and the markdown renderer tests (`md-test.mjs`). `trk/ui/walkthrough.mjs` is a mouse walkthrough that needs Chrome and is not part of `make ci`.
 
 ## Tests
 

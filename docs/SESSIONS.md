@@ -44,7 +44,7 @@ The plugin runs `bin/trk hook` from its own folder on `SessionStart` and `UserPr
 trk hook --install
 ```
 
-This prints a JSON snippet for `.claude/settings.json` and edits nothing. When `trk` is on the PATH and a default board exists, the snippet runs just `trk hook`. Otherwise it runs `TRK_DB=<abs path to the database> <abs path to bin/trk> hook`, with absolute paths so it works from any folder. Paste it into the project's `.claude/settings.json`, or `~/.claude/settings.json` for every project, and merge it with any `hooks` key already there. Do not use both ways at once: the hook would run twice (harmless, but wasteful).
+This prints a JSON snippet for `.claude/settings.json` and edits nothing. When `trk` is on the PATH and a default board exists, the snippet runs just `trk hook`. Otherwise it runs `TRK_DB=<abs path to the database> <abs path to bin/trk> hook`, with absolute paths so it works from any folder. The snippet can hold absolute local paths, so paste it into `.claude/settings.local.json` (this project, not committed) or `~/.claude/settings.json` (every project), never into a tracked `.claude/settings.json`. Merge it with any `hooks` key already there. Do not use both ways at once: the hook would run twice (harmless, but wasteful).
 
 What the hook does, on each event:
 
@@ -76,4 +76,4 @@ In the UI, an item in the Items tab lists its sessions and has a "Copy start com
 - Two keys in the branch or prompt link nothing. Unlink-and-relink by hand if the first one was wrong.
 - The folder rule never picks an item.
 - `trk ingest` may set `item_id` and `ws_id` on a session, but not `link_source`.
-- Existing databases need `trk init` once (schema version 5).
+- Existing databases need `trk init` once (schema version 7).

@@ -6,9 +6,9 @@
 
 <!-- badges:start -->
 [![ci](https://github.com/obelaiquality/trk/actions/workflows/ci.yml/badge.svg)](https://github.com/obelaiquality/trk/actions/workflows/ci.yml)
-![coverage](https://img.shields.io/badge/coverage-92%25-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-94%25-brightgreen)
 ![mutation score](https://img.shields.io/badge/mutation%20score-77%25-yellowgreen)
-![tests](https://img.shields.io/badge/tests-199-brightgreen)
+![tests](https://img.shields.io/badge/tests-473-brightgreen)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![zero runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 [![MIT licence](https://img.shields.io/badge/license-MIT-blue)](https://github.com/obelaiquality/trk/blob/main/LICENSE)
@@ -31,7 +31,9 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 | **Needs me view** lists only what waits on you. | **Autopilot** raises stale rows, due dates and stuck approvals with fixed rules. |
 | **Drafts** are written as markdown. You approve and send them yourself. | **Model routing** picks haiku, sonnet, opus or fable for each job. |
 | **Cost per workstream** from your Claude Code transcripts. | **Local web app** with list, board, side pane and phone layouts. |
-| **Claude Code skills** for setup, status, sweep, draft and autopilot. | **No dependencies.** Python 3.9 standard library only. |
+| **Session links** tie a Claude Code session to the item it works on, by evidence. | **Return on attention** ranks items Fund, Later or Cut against your weekly hours. |
+| **OpenSpec** progress shows on each workstream that has a spec folder. | |
+| **Claude Code skills** for setup, status, sweep, connect, draft, spec and autopilot. | **No dependencies.** Python 3.9 standard library only. |
 
 ## Screenshots
 
@@ -77,7 +79,7 @@ trk finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the cu
 
 ## Use with Claude Code
 
-Open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the app. After that, ask for `status`, a `sweep`, a `draft` or `autopilot`.
+Open the folder in Claude Code and ask it to run the `setup` skill. It creates the database, asks your name, writes `trk.config.json` and starts the app. After that, ask for `status`, a `sweep`, a `draft`, `connect`, `spec` or `autopilot`. Session links are in [docs/SESSIONS.md](docs/SESSIONS.md), return on attention in [docs/ROA.md](docs/ROA.md) and OpenSpec in [docs/OPENSPEC.md](docs/OPENSPEC.md).
 
 <img src="docs/screenshots/side-pane.png" alt="The app in a narrow side pane next to Claude Code" width="280">
 

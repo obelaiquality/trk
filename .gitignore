@@ -19,3 +19,5 @@ notes/
 .trk-ui-token
 .trk-ui-token.*
 .trk-*.tmp
+# the hook snippet holds absolute local paths
+.claude/settings.local.json
