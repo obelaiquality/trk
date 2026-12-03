@@ -111,6 +111,7 @@ Details and how to report a problem: [SECURITY.md](SECURITY.md).
 - [Autopilot](docs/AUTOPILOT.md)
 - [Connectors](docs/CONNECTORS.md)
 - [OpenSpec](docs/OPENSPEC.md)
+- [Sessions and links](docs/SESSIONS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Changelog](CHANGELOG.md)
 

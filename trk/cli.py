@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -44,6 +44,7 @@ ENUMS = {
                               'no_reply', 'blocker', 'approval_stuck', 'spec_ready'],
     ('suggestions', 'route_model'): ['haiku', 'sonnet', 'opus', 'fable'],
     ('suggestions', 'status'): ['open', 'accepted', 'dismissed', 'done', 'expired'],
+    ('sessions', 'link_source'): ['work', 'key', 'repo', 'manual'],
     ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
 }
 
@@ -512,7 +513,19 @@ def ddl_v4(db):
         db.execute('CREATE INDEX IF NOT EXISTS %s ON suggestions(%s)' % (ix, col))
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4}
+def ddl_v5(db):
+    """v5: session links. sessions gets item_id, cwd, branch and link_source (how the link was made: work, key, repo or
+    manual), plus an index on item_id. link_source has no CHECK in the table: the write path checks it against ENUMS,
+    as it does for the config-driven enums. Idempotent."""
+    have = {r[1] for r in db.execute('PRAGMA table_info(sessions)')}
+    for col, ddl in (('item_id', 'INTEGER REFERENCES items(id)'), ('cwd', 'TEXT'), ('branch', 'TEXT'),
+                     ('link_source', 'TEXT')):
+        if col not in have:
+            db.execute('ALTER TABLE sessions ADD COLUMN %s %s' % (col, ddl))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_ses_item ON sessions(item_id)')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5}
 
 
 def migrate(db):
@@ -1501,11 +1514,11 @@ def usage_sync(db, home, since=None, dry=False):
         cache = {}
     if not isinstance(cache, dict):
         cache = {}
-    sess = db.execute("SELECT session_id, uuid, ws_id, last_active, started, tokens, cost_usd, model FROM sessions "
+    sess = db.execute("SELECT session_id, uuid, ws_id, item_id, link_source, cwd, branch, last_active, started, tokens, cost_usd, model FROM sessions "
                       "WHERE uuid IS NOT NULL AND uuid != '' ORDER BY session_id").fetchall()
     res = {'sessions': 0, 'parsed': 0, 'cached': 0, 'missing': 0, 'skipped_since': 0, 'tokens': 0, 'cost': 0.0, 'unknown_models': {},
-           'priced_models': {}, 'by_ws': {}, 'dry_run': bool(dry), 'prices_checked': PRICES_CHECKED}
-    new_cache, writes = {}, []
+           'priced_models': {}, 'by_ws': {}, 'dry_run': bool(dry), 'prices_checked': PRICES_CHECKED, 'linked': 0, 'links': []}
+    new_cache, writes, backfills, kmap = {}, [], [], None
     for s in sess:
         when = s['last_active'] or s['started']
         if since and when and when < since:
@@ -1517,6 +1530,17 @@ def usage_sync(db, home, since=None, dry=False):
         if not files:
             res['missing'] += 1
             continue
+        if s['item_id'] is None and s['link_source'] != 'manual':
+            main_file = [p for p in files if os.path.basename(p) == s['uuid'] + '.jsonl']
+            if main_file:
+                from trk import links
+                kmap = links.item_keys(db) if kmap is None else kmap
+                cwd, branch, text = transcript_head(main_file[0])
+                found = links.resolve(db, cwd or s['cwd'], branch or s['branch'], text, kmap)
+                dec = link_decision(s, found)
+                sets = {k: v for k, v in (('cwd', cwd), ('branch', branch)) if v and not s[k]}
+                if dec or sets:
+                    backfills.append((s['session_id'], sets, dec, found))
         sig = [file_sig(p) for p in files]
         c = cache.get(s['session_id'])
         if isinstance(c, dict) and c.get('sig') == sig and c.get('prices') == phash and isinstance(c.get('summary'), dict):
@@ -1542,8 +1566,17 @@ def usage_sync(db, home, since=None, dry=False):
             writes.append((summ['tokens'], summ['cost'], summ['model'], s['session_id']))
     res['cost'] = round(res['cost'], 4)
     res['changed'] = len(writes)
+    for sid, sets, dec, found in backfills:
+        if dec:
+            res['linked'] += 1
+            res['links'].append({'session_id': sid, 'source': dec[0], 'item_id': dec[1], 'ws_id': dec[2]})
     if not dry:
         with Tx(db):
+            for sid, sets, dec, found in backfills:
+                if sets:
+                    update_row(db, 'sessions', sid, sets, 'usage-sync', None, event=False)
+                if dec:
+                    link_session(db, sid, dec[1], dec[2], dec[0], 'usage-sync', link_text(dec[0], found))
             for w in writes:
                 db.execute('UPDATE sessions SET tokens=?, cost_usd=?, model=? WHERE session_id=?', w)
             body = json.dumps(new_cache, separators=(',', ':'))
@@ -1574,6 +1607,8 @@ def cmd_usage_sync(args):
         '[dry run] ' if res['dry_run'] else '', res['sessions'], res['parsed'], res['cached'], res['missing'],
         ', skipped by --since %d' % res['skipped_since'] if since else ''))
     print('total tokens: %s   total cost: $%.2f   rows changed: %d' % (format(res['tokens'], ','), res['cost'], res['changed']))
+    if res['linked']:
+        print('sessions linked by evidence: %d%s' % (res['linked'], ' (dry run: not written)' if res['dry_run'] else ''))
     if res['unknown_models']:
         print('unknown models (tokens counted, no cost): ' + ', '.join('%s %s' % (k, format(v, ',')) for k, v in sorted(res['unknown_models'].items())))
     print('top workstreams by cost:')
@@ -1581,6 +1616,378 @@ def cmd_usage_sync(args):
         print('  #%-3s %-52s %14s tokens  $%.2f' % (r['id'], trunc(r['title'], 52), format(r['tokens'] or 0, ','), r['cost_usd']))
     if not res['top_workstreams']:
         print('  (none: no synced session is linked to a workstream)')
+
+
+# ---------------------------------------------------------------- session links (see docs/SESSIONS.md)
+
+HOOK_EVENTS = ('SessionStart', 'UserPromptSubmit')
+HOOK_BUSY_MS = 1000  # a busy database never stalls Claude for longer than this
+HOOK_STDIN_MAX = 1024 * 1024
+HEAD_LINES, HEAD_BYTES = 200, 512 * 1024  # how much of a transcript the backfill reads
+
+
+def trk_cmd():
+    """How a session should call trk: `trk` when it is on the PATH, else the checkout's bin/trk."""
+    import shlex, shutil
+    if shutil.which('trk'):
+        return 'trk'
+    exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
+    return shlex.quote(exe) if os.path.isfile(exe) else '%s -m trk' % shlex.quote(sys.executable)
+
+
+def link_session(db, sid, item_id, ws_id, source, actor, text):
+    """Set a session's links through the one write path and log one event on the item (or the workstream).
+    Caller owns the transaction. source is one of ENUMS[('sessions','link_source')]."""
+    update_row(db, 'sessions', sid, {'item_id': item_id, 'ws_id': ws_id, 'link_source': source}, actor, sid, event=False)
+    add_event(db, ws_id, item_id, actor, sid, 'field', '%s %s' % ('session ' + sid[:8], text))
+
+
+def link_decision(row, res):
+    """What an automatic pass may do for a session row (None for a new session) given resolve()'s answer:
+    (source, item_id, ws_id) or None. A linked or hand-unlinked session is left alone; a folder match sets the
+    workstream only when it is empty."""
+    if row is not None and (row['item_id'] is not None or row['link_source'] == 'manual'):
+        return None
+    cur_ws = row['ws_id'] if row is not None else None
+    if res['source'] == 'key':
+        return 'key', res['item_id'], res['ws_id'] if res['ws_id'] is not None else cur_ws
+    if res['source'] == 'repo' and cur_ws is None:
+        return 'repo', None, res['ws_id']
+    return None
+
+
+def link_text(source, res):
+    if source == 'key':
+        return 'linked by ' + res['candidates'][0]['why']
+    return 'linked to this workstream by its repo folder'
+
+
+def hook_connect():
+    """A short-lived connection for the hook: no create, no WAL pragma, a 1 s busy timeout. None when there is no
+    usable database."""
+    p = db_path()
+    if not os.path.isfile(p):
+        return None
+    db = sqlite3.connect(p, isolation_level=None, timeout=HOOK_BUSY_MS / 1000.0)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA busy_timeout=%d' % HOOK_BUSY_MS)
+    db.execute('PRAGMA foreign_keys=ON')
+    if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+        db.close()
+        return None
+    return db
+
+
+def hook_apply(db, data):
+    """One hook event -> the text for Claude (or None). Stores ids and the folder and branch, never the prompt."""
+    from trk import links
+    ev = data.get('hook_event_name')
+    sid = data.get('session_id')
+    if ev not in HOOK_EVENTS or not is_uuid(sid):
+        return None
+    cwd = data.get('cwd')
+    cwd = cwd[:1000] if isinstance(cwd, str) and cwd and '\0' not in cwd else None
+    prompt = data.get('prompt') if ev == 'UserPromptSubmit' and isinstance(data.get('prompt'), str) else None
+    branch = links.git_branch(cwd)
+    day = today()
+    cache = {}
+
+    def plan(row):
+        fields = {}
+        for k, v in (('cwd', cwd), ('branch', branch), ('last_active', day), ('state', 'active')):
+            if v is not None and (row is None or row[k] != v):
+                fields[k] = v
+        link = None
+        if row is None or (row['item_id'] is None and row['link_source'] != 'manual'):
+            if 'res' not in cache:
+                cache['res'] = links.resolve(db, cwd, branch, prompt)
+            link = link_decision(row, cache['res'])
+        return fields, link
+
+    def find():
+        return db.execute('SELECT * FROM sessions WHERE session_id=? OR uuid=? ORDER BY session_id=? DESC LIMIT 1',
+                          (sid, sid, sid)).fetchone()
+    row = find()
+    fields, link = plan(row)
+    if row is not None and not fields and not link:
+        return None
+    with Tx(db):
+        row = find()  # re-read under the write lock
+        fields, link = plan(row)
+        if row is None:
+            create_row(db, 'sessions', dict(fields, session_id=sid, uuid=sid, started=day), 'hook', sid, event=False)
+            key = sid
+        else:
+            key = row['session_id']
+            if fields:
+                update_row(db, 'sessions', key, fields, 'hook', sid, event=False)
+        if link:
+            source, item_id, ws_id = link
+            link_session(db, key, item_id, ws_id, source, 'hook', link_text(source, cache['res']))
+    if not link:
+        return None
+    return hook_context(db, ev, sid, *link)
+
+
+def hook_context(db, ev, sid, source, item_id, ws_id):
+    """The additionalContext that tells Claude which item (or workstream) the session is on. Titles come from the
+    board and may have come from a connector, so they are flattened and shortened."""
+    import shlex
+    run = 'TRK_DB=%s %s' % (shlex.quote(db_path()), trk_cmd())
+    w = db.execute('SELECT title FROM workstreams WHERE id=?', (ws_id,)).fetchone() if ws_id is not None else None
+    wtitle = trunc(w['title'], 80) if w else None
+    if source == 'key':
+        it = db.execute('SELECT title FROM items WHERE id=?', (item_id,)).fetchone()
+        msg = ('This session is linked to trk item %d: %s (workstream %s). Log progress with: %s event item:%d "<what changed>" '
+               '--session %s. Mark it done with: %s done item:%d "<reason>" when the acceptance check passes.'
+               % (item_id, trunc(it['title'], 120) if it else '', ws_id, run, item_id, sid, run, item_id))
+    else:
+        msg = ('This session is in the folder of trk workstream %s: %s. Item links come from a key such as trk-<id> in the git '
+               'branch or the prompt. Log progress with: %s event %s "<what changed>" --session %s.'
+               % (ws_id, wtitle or '', run, ws_id, sid))
+    return {'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': msg}}
+
+
+def hook_snippet():
+    """The .claude/settings.json hooks block, with absolute paths so it works from any folder."""
+    import shlex
+    exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
+    run = shlex.quote(exe) if os.path.isfile(exe) else ('%s -m trk' % shlex.quote(sys.executable))
+    entry = [{'hooks': [{'type': 'command', 'command': 'TRK_DB=%s %s hook' % (shlex.quote(db_path()), run), 'timeout': 5}]}]
+    return {'hooks': {'SessionStart': entry, 'UserPromptSubmit': entry}}
+
+
+def cmd_hook(args):
+    """Claude Code hook: one JSON object on stdin. Never raises and always exits 0, so it cannot block a session."""
+    if '--install' in args:
+        print(json.dumps(hook_snippet(), indent=2))
+        sys.stderr.write('Paste this into .claude/settings.json (this project) or ~/.claude/settings.json (every project); '
+                         'merge it with any existing "hooks" key. trk does not edit that file.\n')
+        return
+    db = None
+    try:
+        src = getattr(sys.stdin, 'buffer', sys.stdin)
+        raw = src.read(HOOK_STDIN_MAX + 1)
+        if len(raw) > HOOK_STDIN_MAX:
+            return
+        data = json.loads(raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else raw)
+        if not isinstance(data, dict) or data.get('hook_event_name') not in HOOK_EVENTS:
+            return
+        db = hook_connect()
+        if db is None:
+            return
+        out = hook_apply(db, data)
+        if out:
+            sys.stdout.write(json.dumps(out) + '\n')
+    except ValueError:
+        pass  # empty or malformed input is not worth a line
+    except Exception as e:
+        try:
+            sys.stderr.write('trk hook: skipped (%s)\n' % type(e).__name__)
+        except Exception:
+            pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
+def work_prompt(item_id, title, sid):
+    run = trk_cmd()
+    return ('Work on trk item %d: %s. Log progress with: %s event item:%d "<what changed>" --session %s. '
+            'Mark it done with: %s done item:%d "<reason>" when the acceptance check passes.'
+            % (item_id, trunc(title, 200), run, item_id, sid, run, item_id))
+
+
+def cmd_work(args):
+    pos, opts = parse(args, vals=('actor',), bools=('print',))
+    if len(pos) != 1:
+        raise UsageError('usage: trk work <item:N|N> [--print]')
+    raw = pos[0][5:] if pos[0].startswith('item:') else pos[0]
+    if not is_id(raw):
+        raise UsageError('bad item id %r (use N or item:N)' % pos[0])
+    import shlex, shutil, uuid
+    item_id = int(raw)
+    actor = opts.get('actor') or default_actor()
+    sid = str(uuid.uuid4())
+    db = connect()
+    try:
+        it = db.execute('SELECT i.title, i.status, i.ws_id, w.repo FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id WHERE i.id=?',
+                        (item_id,)).fetchone()
+        if not it:
+            raise TrkError('item %d not found' % item_id)
+        if it['status'] in ('done', 'dropped'):
+            raise TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (item_id, it['status'], item_id))
+        folder = os.getcwd()
+        repo = (it['repo'] or '').strip()
+        if repo[:1] == '/' or repo[:2] == '~/':
+            r = os.path.expanduser(repo)
+            if os.path.isdir(r):
+                folder = os.path.realpath(r)
+        with Tx(db):
+            create_row(db, 'sessions', {'session_id': sid, 'uuid': sid, 'ws_id': it['ws_id'], 'item_id': item_id, 'link_source': 'work',
+                                        'state': 'active', 'started': today(), 'last_active': today(), 'cwd': folder,
+                                        'title': plain(it['title'])[:200]}, actor, sid, event=False)
+            add_event(db, it['ws_id'], item_id, actor, sid, 'note', 'Session started on item %d (session %s)' % (item_id, sid[:8]))
+        prompt = work_prompt(item_id, it['title'], sid)
+    finally:
+        db.close()
+    exe = shutil.which('claude')
+    argv = ['claude', '--session-id', sid, prompt]
+    if opts.get('print') or not exe:
+        print('cd %s && TRK_DB=%s TRK_SESSION=%s %s' % (shlex.quote(folder), shlex.quote(db_path()), sid, ' '.join(shlex.quote(a) for a in argv)))
+        if not exe and not opts.get('print'):
+            sys.stderr.write('trk: claude is not on the PATH; run the command above where it is\n')
+        return
+    sys.stdout.flush()
+    os.environ['TRK_DB'] = db_path()
+    os.environ['TRK_SESSION'] = sid
+    os.chdir(folder)
+    os.execvp(exe, argv)
+
+
+def session_rows(db, unlinked=False, limit=100):
+    """Sessions newest first with their item and workstream titles; candidates for the unlinked ones."""
+    from trk import links
+    where = ' WHERE s.item_id IS NULL' if unlinked else ''
+    rows = [dict(r) for r in db.execute(
+        'SELECT s.*, i.title AS item_title, w.title AS ws_title FROM sessions s LEFT JOIN items i ON i.id=s.item_id '
+        'LEFT JOIN workstreams w ON w.id=s.ws_id' + where +
+        ' ORDER BY s.last_active IS NULL, s.last_active DESC, s.session_id LIMIT ?', (limit,))]
+    kmap = None
+    for r in rows:
+        r['candidates'] = []
+        if r['item_id'] is None and r['link_source'] != 'manual':
+            kmap = links.item_keys(db) if kmap is None else kmap
+            r['candidates'] = links.resolve(db, r['cwd'], r['branch'], None, kmap)['candidates']
+    return rows
+
+
+def api_sessions(db, q):
+    flag = q.get('unlinked', [''])[0]
+    if flag not in ('', '0', '1'):
+        raise TrkError('unlinked must be 1 or 0')
+    return session_rows(db, flag == '1')
+
+
+def cand_label(c):
+    return ('item:%d' % c['item_id'] if c['item_id'] is not None else 'ws:%d' % c['ws_id']) + ' (%s)' % c['why']
+
+
+def cmd_sessions(args):
+    pos, opts = parse(args, bools=('unlinked', 'json'))
+    if pos:
+        raise UsageError('usage: trk sessions [--unlinked] [--json]')
+    db = connect()
+    rows = session_rows(db, bool(opts.get('unlinked')))
+    if opts.get('json'):
+        return jprint(rows)
+    if not rows:
+        return print('(none)')
+    for r in rows:
+        link = ('item:%d' % r['item_id'] if r['item_id'] is not None else 'unlinked') + \
+            (' ws:%d' % r['ws_id'] if r['ws_id'] is not None else '')
+        print('%-36s  %-16s %-7s %-10s %s' % (trunc(r['session_id'], 36), link, r['link_source'] or '-', r['last_active'] or '-',
+                                              trunc(r['title'] or r['cwd'] or '', 50)))
+        if r['item_id'] is None and r['candidates']:
+            print('    suggest: ' + '; '.join(cand_label(c) for c in r['candidates'][:5]))
+
+
+def patch_session(db, sid, data, actor):
+    """Link or unlink a session by hand (PATCH /api/sessions/<id>, trk link). Only item_id and ws_id, each an integer or
+    null. An item brings its workstream. Returns the row, or None when the session is unknown."""
+    extra = set(data) - {'item_id', 'ws_id'}
+    if extra or not data:
+        raise TrkError('PATCH takes item_id and/or ws_id, got: %s' % (', '.join(sorted(extra)) or 'nothing'))
+    for k, v in data.items():
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+            raise TrkError('%s must be an integer or null' % k)
+    row = db.execute('SELECT * FROM sessions WHERE session_id=?', (sid,)).fetchone()
+    if row is None:
+        return None
+    item_id, ws_id = row['item_id'], row['ws_id']
+    if 'item_id' in data:
+        item_id = data['item_id']
+        if item_id is not None:
+            it = db.execute('SELECT ws_id FROM items WHERE id=?', (item_id,)).fetchone()
+            if not it:
+                raise TrkError('item %d not found' % item_id)
+            ws_id = data['ws_id'] if 'ws_id' in data else it['ws_id']
+            if ws_id != it['ws_id']:
+                raise TrkError('item %d belongs to workstream %s, not %s' % (item_id, it['ws_id'], ws_id))
+        elif 'ws_id' in data:
+            ws_id = data['ws_id']
+    else:
+        ws_id = data['ws_id']
+        if item_id is not None:
+            it = db.execute('SELECT ws_id FROM items WHERE id=?', (item_id,)).fetchone()
+            if it and it['ws_id'] != ws_id:
+                raise TrkError('the linked item belongs to workstream %s: send item_id null as well' % it['ws_id'])
+    if ws_id is not None and not db.execute('SELECT 1 FROM workstreams WHERE id=?', (ws_id,)).fetchone():
+        raise TrkError('workstream %d not found' % ws_id)
+    with Tx(db):
+        if item_id is None and ws_id is None:
+            text = 'unlinked by hand'
+        elif item_id is None:
+            text = 'linked to workstream %d by hand' % ws_id
+        else:
+            text = 'linked to item %d by hand' % item_id
+        link_session(db, sid, item_id, ws_id, 'manual', actor, text)
+    return dict(db.execute('SELECT * FROM sessions WHERE session_id=?', (sid,)).fetchone())
+
+
+def cmd_link(args):
+    pos, opts = parse(args, vals=('actor',), bools=('clear',))
+    if len(pos) != (1 if opts.get('clear') else 2):
+        raise UsageError('usage: trk link <session_id> <item:N | ws id> | trk link <session_id> --clear')
+    if opts.get('clear'):
+        data = {'item_id': None, 'ws_id': None}
+    else:
+        t, rid = target(pos[1])
+        data = {'item_id': rid} if t == 'items' else {'item_id': None, 'ws_id': rid} if t == 'workstreams' else None
+        if data is None:
+            raise UsageError('link to item:N or a workstream id')
+    db = connect()
+    if patch_session(db, pos[0], data, opts.get('actor') or default_actor()) is None:
+        raise TrkError('session %s not found' % pos[0])
+    print('ok')
+
+
+def transcript_head(path):
+    """-> (cwd, git branch, first user text) from the first HEAD_LINES lines or HEAD_BYTES bytes of a transcript. The
+    text is used to look for a key and is never stored."""
+    cwd = branch = text = None
+    n = size = 0
+    try:
+        with open(path, 'rb') as f:
+            while n < HEAD_LINES and size < HEAD_BYTES:
+                ln = f.readline(HEAD_BYTES - size)
+                if not ln:
+                    break
+                n += 1
+                size += len(ln)
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                if not isinstance(o, dict):
+                    continue
+                if cwd is None and isinstance(o.get('cwd'), str) and o['cwd']:
+                    cwd = o['cwd'][:1000]
+                if branch is None and isinstance(o.get('gitBranch'), str) and o['gitBranch'] not in ('', 'HEAD'):
+                    branch = o['gitBranch'][:255]
+                m = o.get('message')
+                if text is None and o.get('type') == 'user' and not o.get('isMeta') and isinstance(m, dict):
+                    c = m.get('content')
+                    if isinstance(c, list):
+                        c = ' '.join(b.get('text', '') for b in c if isinstance(b, dict) and isinstance(b.get('text'), str))
+                    if isinstance(c, str) and c.strip() and not c.lstrip().startswith('<'):
+                        text = c[:20000]
+    except OSError:
+        pass
+    return cwd, branch, text
 
 
 # ---------------------------------------------------------------- search
@@ -2172,6 +2579,7 @@ def do_ingest(db, data, actor='ingest', session=None):
 INGEST_PROTECTED = {
     'workstreams': {'parked', 'parked_on', 'parked_reason', 'comms_rules', 'data_class'},
     'messages': {'approved_by_quote', 'approved_in', 'sent_at'},
+    'sessions': {'link_source'},  # evidence of a link (work, key, repo, manual) is only claimed by trk itself or the user
 }
 INGEST_MSG_STATUS = {'approved', 'sent'}
 INGEST_EVENT_KINDS = {'decision', 'sent', 'status', 'field', 'created', 'closed'}
@@ -2260,6 +2668,8 @@ def _ingest_rows(db, data, actor, session):
                 k = s.get(key)
                 if not k:
                     raise TrkError('ingest: %s needs %s' % (tbl, key))
+                if tbl == 'sessions':
+                    ingest_check('sessions', s)
                 if db.execute('SELECT 1 FROM %s WHERE %s=?' % (tbl, key), (k,)).fetchone():
                     s.pop(key)
                     if s:
@@ -2307,7 +2717,7 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <li><code>GET /api/search?q=</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
 <li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
 <li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
-<li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
+<li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
 <p>Writes need <code>Content-Type: application/json</code> and header <code>X-Trk: 1</code>.</p></body></html>"""
 
 
@@ -2692,6 +3102,8 @@ def serve(port, open_browser=False):
                         return self.jsend(200, api_events(db, urllib.parse.parse_qs(u.query)))
                     if path == '/api/suggestions':
                         return self.jsend(200, api_suggestions(db, urllib.parse.parse_qs(u.query)))
+                    if path == '/api/sessions':
+                        return self.jsend(200, api_sessions(db, urllib.parse.parse_qs(u.query)))
                     if path.startswith('/api/list/'):
                         return self.jsend(200, api_list(db, path[10:], urllib.parse.parse_qs(u.query)))
                     if path == '/api/file':
@@ -2830,6 +3242,9 @@ def serve(port, open_browser=False):
             if res == 'suggestions' and m == 'PATCH' and rid and is_id(rid):
                 d = patch_suggestion(db, int(rid), data, A)
                 return self.jsend(200, d) if d else self.err(404, 'suggestion not found')
+            if res == 'sessions' and m == 'PATCH' and rid and is_uuid(rid):
+                d = patch_session(db, rid, data, A)
+                return self.jsend(200, d) if d else self.err(404, 'session not found')
             if res == 'events' and m == 'POST' and rid is None:
                 text = data.get('text')
                 if not text or not isinstance(text, str):
@@ -2848,7 +3263,7 @@ def serve(port, open_browser=False):
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
-            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'category-icons', 'tick') else 404,
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'sessions', 'category-icons', 'tick') else 404,
                      'no such write endpoint')
 
         do_POST = write
@@ -3134,12 +3549,15 @@ USAGE = """usage: trk <command> [args]
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
+  work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
-            'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync}
+            'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
+            'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link}
 
 
 def main(argv=None):

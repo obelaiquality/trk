@@ -31,7 +31,7 @@ Dates are `YYYY-MM-DD` (local time). Timestamps are `YYYY-MM-DDTHH:MM:SSZ` (UTC)
 | `approvals` | Sign-offs. `item`, `approver`, `type`, `asked_on`, `status`, `evidence_link`, `decided_on`, `notes` |
 | `decisions` | `question`, `options`, `recommendation`, `decided_by`, `decided_on`, `quote`, `status` |
 | `dependencies` | What blocks what. `item_id`, `blocked_by_ws`, `blocked_by_person`, `blocked_by_text`, `since`, `type`, `resolved_on` |
-| `sessions` | Claude Code sessions. `session_id` (primary key), `uuid`, `account`, `title`, `ws_id`, `model`, `started`, `last_active`, `state`, `tokens`, `cost_usd` |
+| `sessions` | Claude Code sessions. `session_id` (primary key), `uuid`, `account`, `title`, `ws_id`, `model`, `started`, `last_active`, `state`, `tokens`, `cost_usd`, and (schema 5) `item_id`, `cwd`, `branch`, `link_source` (`work`, `key`, `repo` or `manual`, checked by the write path; the table has no CHECK for it). See [SESSIONS.md](SESSIONS.md) |
 | `runs` | Workflow and agent runs. `run_id` (primary key), `ws_id`, `kind`, `name`, `agents`, `tokens`, `duration_s`, `result_path`, `started_at`, `status`, and the routing columns `model`, `work_class`, `attempt`, `outcome` (`pass`, `fail`, `partial`) |
 | `deploys` | `app`, `env`, `sha`, `method`, `at`, `verified`, `check_text` |
 | `risks` | `risk`, `likelihood`, `impact`, `mitigation`, `owner`, `status` |
@@ -77,6 +77,8 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 
 `trk/openspec.py` (stdlib only, read only) reads a workstream's `openspec/` folder: `spec_root` resolves the `repo` path, `summary` lists changes, tasks, specs and archived changes, and `validate` runs `openspec validate` on request. `trk spec` prints it, `collect_suggestions` uses it for `spec_ready`, and `GET /api/ws/<id>` returns it as `spec`. The module is imported lazily, only when some repo is a local path. See [OPENSPEC.md](OPENSPEC.md).
 
+`trk/links.py` (stdlib only, read only, lazily imported) decides which item a session belongs to: `find_keys`, `item_keys`, `git_branch` (reads `.git/HEAD`, no subprocess) and `resolve`. The commands that store a link (`trk work`, `trk hook`, `trk link`, the `usage-sync` backfill, `PATCH /api/sessions/<id>`) all go through `link_session` in `cli.py`, which uses `update_row` and logs one event. See [SESSIONS.md](SESSIONS.md).
+
 ## HTTP API (`trk ui`)
 
 `ThreadingHTTPServer` from the standard library, bound to 127.0.0.1. Default port 7317.
@@ -86,6 +88,8 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /` | `trk/ui/index.html` |
 | `GET /ui/<file>` | Static files from `trk/ui/` |
 | `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd` and omits `details`. |
+| `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. Read only |
+| `PATCH /api/sessions/<id>` | Link or unlink by hand: only `item_id` and `ws_id` (integer or null). Sets `link_source=manual`, actor `ui` |
 | `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
 | `GET /api/views/<name>` | Rows of a view (`autopilot` returns the open suggestions) |
 | `GET /api/suggestions?status=&ws=` | Open suggestions by default (snoozed ones carry `snoozed: 1`); `status=all` or a status name; `ws` filters by workstream |

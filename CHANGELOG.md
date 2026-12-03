@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Session links: a Claude Code session is linked to the item it works on by evidence (`trk work <item>`, an item key in the git branch or first prompt, or, for the workstream only, the folder). New commands `trk work`, `trk hook` (opt-in Claude Code hook; `trk hook --install` prints the settings snippet), `trk sessions`, `trk link`; `trk usage-sync` backfills links; `GET /api/sessions?unlinked=1` and `PATCH /api/sessions/<id>`; the panel shows linked sessions and a "Copy start command" button. Schema version 5 (`sessions.item_id`, `cwd`, `branch`, `link_source`): run `trk init` once on an existing database. See `docs/SESSIONS.md`.
 - OpenSpec support: `trk spec`, the `spec_ready` tick rule, a `spec` field in `GET /api/ws/<id>` and a Spec section in the panel. Read only. Schema version 4: run `trk init` once on an existing database. See `docs/OPENSPEC.md`.
 
 ## 0.1.0
