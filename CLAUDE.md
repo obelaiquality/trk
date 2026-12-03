@@ -59,6 +59,14 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 - Agents in `.claude/agents/`: `sweep-reader` (haiku, read-only, returns ingest JSON), `tracker-clerk` (sonnet, applies changes with `./bin/trk` only), `drafter` (sonnet, writes drafts, never sends), `triager` (opus, read-only judgement and review).
 - Skills in `.claude/skills/`: `status`, `sweep`, `draft`, `setup`, `autopilot` (unattended passes: tick, brief, wrap, weekly; see `docs/AUTOPILOT.md`), `spec` (OpenSpec status; see `docs/OPENSPEC.md`).
 
+## Coordinate, do not do
+
+- The orchestrator session coordinates. Any task with more than a few tool calls (builds, renders, doc rewrites, research, code changes, long reads) goes to a subagent (a piece whose result is needed in this turn) or a separate Claude Code session (a task of its own). Pick the model with `trk route`.
+- Brief tightly: goal, files, rules, done-when. Ask for a short structured report or a file path, never file dumps.
+- The orchestrator keeps decisions, the user's approvals, outward actions that need the user's go (sends, merges, releases), single small lookups, and the final check of each result.
+- Never redo a delegated search. Read the report, check the result, update the board, report to the user.
+- Why: a long orchestrator context fills with logs and file dumps, gets compacted and loses detail.
+
 ## Model routing
 
 Pick the model by the class of work, not by habit. The orchestrator runs on the strongest model you have; subagents run one tier down. Run `trk route <class> --pri <P> --attempt <n>` before each spawn and use the model it prints. After the agent ends, log it: `trk add run run_id=<id> name="<label>" kind=agent model=<m> work_class=<class> attempt=<n> outcome=pass|fail|partial`.
