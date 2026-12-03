@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: new "Coordinate, do not do" rule in `CLAUDE.md`. The orchestrator hands tasks of more than a few tool calls to subagents or separate sessions, so its own context stays small. The `sweep` and `autopilot` skills point to it.
+
 ## 0.2.0 (2026-12-03)
 
 Upgrade: run `trk init` once on an existing database (schema 3 to 7). Until then the commands and the hook refuse to run.
