@@ -103,6 +103,16 @@ class TestIngestGuards(Base):
         self.assertEqual(self.q('SELECT count(*) n FROM messages WHERE ws_id=?', w)[0]['n'], 0)
         self.assertEqual(self.ingest({'messages': [{'ws_id': w, 'to': 'cfo', 'subject': 'pay', 'status': 'draft'}]})[0], 0)
 
+    def test_non_text_status_and_kind_fail_cleanly(self):
+        """Fuzz find: a list as message status or event kind raised TypeError instead of a clean ingest error."""
+        w = self.ws('Types')
+        for data in ({'messages': [{'ws_id': w, 'to': 'x', 'status': []}]}, {'messages': [{'ws_id': w, 'to': 'x', 'status': ['sent']}]},
+                     {'events': [{'ws_id': w, 'kind': [], 'text': 't'}]}, {'events': [{'ws_id': w, 'kind': {'a': 1}, 'text': 't'}]}):
+            code, _, err = self.ingest(data)
+            self.assertEqual(code, 1, data)
+            self.assertIn('must be text', err)
+            self.assertNotIn('Traceback', err)
+
     def test_events_cannot_pose_as_the_user_or_trk(self):
         w = self.ws('Events')
         for kind in ('decision', 'sent', 'status', 'field', 'created', 'closed'):
