@@ -65,7 +65,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 
 Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in link (`http://127.0.0.1:7317/?t=<token>`); the browser keeps a cookie, so later visits to `http://127.0.0.1:7317/` work. `trk ui --url` prints the link again. The token lives in `.trk-ui-token` next to the database (owner-only); delete that file to sign every browser out. The page title shows the count of things that need you. Everything is done with the mouse; the only keys that do anything are Esc (close the open menu, panel or dialog), Enter (confirm a text field), Tab, and Left and Right on the sidebar's drag handle while it has focus.
 
-![Board view](screenshots/board-light.png)
+![Board view](screenshots/board.png)
 
 **Sidebar.** A search box at the top. Below it the views with live counts (including Autopilot), then your categories (count, a mark and the worst health dot), then Drafts, Approvals, Decisions, Risks, Log and Cost. Click the search box to search everything and to quick-add: type text, then choose "Add item", "Add note" or "New workstream". On a wide window, drag the right edge of the sidebar to resize it (double-click the edge to reset). Use the sidebar button in the header to hide it fully and bring it back. The browser remembers both.
 
