@@ -547,7 +547,7 @@ class TestPaths(Base):
         self.assertEqual(json.loads(r.stdout), [])
         self.assertEqual(self.m.__file__.endswith('cli.py'), True)
         import trk
-        self.assertEqual(trk.__version__, '0.1.0')
+        self.assertEqual(trk.__version__, '0.2.0')
 
 
 class TestIngest(Base):
