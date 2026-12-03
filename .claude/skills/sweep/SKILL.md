@@ -14,6 +14,7 @@ Connectors are optional. With none connected, trk still works; say so and stop. 
 4. For each connector that exists, start one `sweep-reader` subagent in parallel (one message). Give each: the source, the time window (default: since the board's most recent `last_activity`, at most 7 days), the board JSON, and only the read and search tools of that connector. Ask for one ingest JSON, nothing else. If a connector's read tool is not allowed to the subagent, read that source yourself instead.
 5. Merge the results into one file in the scratchpad or `./.sweep/ingest.json` (keys allowed: events, items, workstreams, messages, sessions, runs, deploys). Drop duplicates of items already on the board. Drop anything about a parked workstream except an event.
 6. Show the user a summary of what will change (counts and the top items). Then apply: `./bin/trk ingest <file.json>`. On a validation error, fix the offending field and rerun; do not hand-edit the database.
-7. Output the status table (use the `status` skill).
+7. List unlinked sessions with their suggestions (`./bin/trk sessions --unlinked`). Never link on a guess; a person links with `trk link`.
+8. Output the status table (use the `status` skill).
 
 Rules: each fact must carry its source (put it in the event text or the item `source`). If two sources disagree, record both and ask. Never turn a sweep finding into a sent message; replies go through the `draft` skill and need approval.

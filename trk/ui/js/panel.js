@@ -88,6 +88,11 @@ export function approvalGroups(rows, linkFor) {
 }
 
 function li(left, main, sub, cls = '', attrs = '') { return `<div class="li ${cls}"${attrs}>${left}<div class="grow"><div class="tt">${main}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div></div>`; }
+const sessLine = (s) => `${esc(s.title || String(s.session_id).slice(0, 8))} · ${esc(s.state || 'session')} · ${s.last_active ? esc(relAge(s.last_active)) + ' ago' : 'no activity'}${s.tokens ? ' · ' + esc(fmtTok(s.tokens)) + ' tokens' : ''}`;
+// unlinked sessions whose evidence (a key in the branch, or the repo folder) points at this workstream; a person links each with one click
+function unlinkedFor(w) {
+  return (S.unlinked || []).map((s) => ({ s, c: (s.candidates || []).find((x) => x.ws_id === w.id && (x.item_id != null || s.ws_id !== w.id)) })).filter((x) => x.c);
+}
 const quiet = (t) => `<p class="dim" style="font-size:13px;margin:0">${t}</p>`;
 function tabBody(w, d, tab, mode) {
   if (!d) return `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
@@ -97,13 +102,17 @@ function tabBody(w, d, tab, mode) {
       const blocks = [['Problem', w.problem, 'problem'], ['Outcome', w.outcome, 'outcome'], ['Why parked', w.status === 'parked' ? w.parked_reason : null], ['Status note', w.status_text || w.status_reason, 'status_text']].filter((b) => b[1] || b[2] === 'problem' || b[2] === 'outcome');
       const aps = (S.viewRows.autopilot || []).filter((r) => r.ws_id === w.id);
       const apHtml = aps.length ? `<div class="sect"><h3>Autopilot</h3>${aps.map((r) => `<div class="prose"><p><strong>${esc((AP_KINDS[r.kind] || {}).label || r.kind)}.</strong> ${esc(r.detail || '')}${r.action ? ' ' + esc(r.action) + '.' : ''}</p>${r.route_model ? `<p class="dim">Autopilot will use ${esc(r.route_model)}.</p>` : ''}</div>`).join('')}</div>` : '';
+      const un = unlinkedFor(w);
+      const unHtml = un.length ? `<div class="sect"><h3>Unlinked sessions</h3>${un.map(({ s, c }) => li('', `${esc(s.title || String(s.session_id).slice(0, 8))} <button class="btn sm" data-act="session-link" data-session="${esc(s.session_id)}" data-item="${c.item_id ?? ''}" data-ws="${w.id}">${c.item_id != null ? 'Link to item ' + esc(c.item_id) : 'Link to this workstream'}</button>`, esc(c.why))).join('')}</div>` : '';
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
-      return apHtml + sp + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d)}</div>` : '') + blocks.map(([h, t, f]) => `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : '<div class="dim3">None</div>'}</div>`).join('') + (w.details ? `<div class="sect"><h3>History</h3><div class="prose">${md(String(w.details).replace(/^\s*#{1,6}\s*History\s*\n/i, '').slice(0, 20000))}</div></div>` : '');
+      return apHtml + unHtml + sp + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d)}</div>` : '') + blocks.map(([h, t, f]) => `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : '<div class="dim3">None</div>'}</div>`).join('') + (w.details ? `<div class="sect"><h3>History</h3><div class="prose">${md(String(w.details).replace(/^\s*#{1,6}\s*History\s*\n/i, '').slice(0, 20000))}</div></div>` : '');
     }
     case 2: {
       const closed = (i) => i.status === 'done' || i.status === 'dropped';
       const items = (d.items || []).slice().sort((a, b) => (closed(a) ? 1 : 0) - (closed(b) ? 1 : 0));
-      return `<div class="addline"><input data-enter="add-item" aria-label="Add an item" placeholder="Add an item, then press Enter" autocomplete="off"></div><div class="sect">${items.length ? items.map((i) => li(`<button class="chk" data-act="item-toggle" data-id="${i.id}" aria-label="${closed(i) ? 'Reopen' : 'Mark done'}: ${esc(i.title)}">${icon('check')}</button>`, esc(i.title), [i.kind, i.owner, i.due ? 'due ' + relDue(i.due) : '', i.status !== 'open' ? i.status : ''].filter(Boolean).map(esc).join(' · '), closed(i) ? 'done' : '', ` data-item="${i.id}"`)).join('') : quiet('No items yet. Type one above.')}</div>`;
+      const sessOf = (i) => (d.sessions || []).filter((s) => s.item_id === i.id);
+      const start = (i) => closed(i) ? '' : ` <span class="mono dim3" data-selectable>trk work ${i.id}</span> <button class="btn sm" data-act="copy" data-text="trk work ${i.id}" aria-label="Copy start command for this item">${icon('copy')}Copy start command</button>`;
+      return `<div class="addline"><input data-enter="add-item" aria-label="Add an item" placeholder="Add an item, then press Enter" autocomplete="off"></div><div class="sect">${items.length ? items.map((i) => li(`<button class="chk" data-act="item-toggle" data-id="${i.id}" aria-label="${closed(i) ? 'Reopen' : 'Mark done'}: ${esc(i.title)}">${icon('check')}</button>`, esc(i.title) + start(i), [i.kind, i.owner, i.due ? 'due ' + relDue(i.due) : '', i.status !== 'open' ? i.status : ''].filter(Boolean).map(esc).join(' · ') + sessOf(i).map((s) => `<div class="dim3">${sessLine(s)}</div>`).join(''), closed(i) ? 'done' : '', ` data-item="${i.id}"`)).join('') : quiet('No items yet. Type one above.')}</div>`;
     }
     case 3: return (d.messages || []).length ? d.messages.map((m) => draftCard(m, false)).join('') : quiet('No drafts or messages for this workstream.');
     case 4: return `<div class="sect"><h3>People</h3>${(d.stakeholders || []).length ? d.stakeholders.map((s) => li('', esc(s.person), `${esc(s.role)}${s.last_contact ? ' · last contact ' + esc(relAge(s.last_contact)) + ' ago' : ''}${s.contact_channel ? ' by ' + esc(s.contact_channel) : ''}`)).join('') : quiet('No people recorded.')}</div><div class="sect"><h3>Commitments</h3>${(d.commitments || []).length ? d.commitments.map((c) => li('', esc(c.what), `${esc(c.who)} to ${esc(c.to_whom || '')}${c.by_date ? ' by ' + esc(c.by_date) : ''} · ${esc(c.status)}`)).join('') : quiet('No commitments recorded.')}</div>`;
