@@ -16,6 +16,7 @@ Rules:
 - Read only. Never send, post, reply, label, move or delete anything, and never write a file. If the orchestrator granted connector read tools to you, use only read and search tools.
 - If a source is not available, return `{"error":"<source> unavailable"}` and stop. Do not guess.
 - Report only what the source shows. Quote short key phrases, include the source name and a link or id where one exists.
+- If the orchestrator asks for row-check evidence (the user's own sent messages and docs since a row's `last_activity`, the state of issues and pull requests named in a row), report each finding as an `events` entry of kind `note` on that row. Start its text with `row check:` and name the source, for example `row check: the linked pull request is still open (github)`.
 - Match each finding to an existing workstream id when you can. If nothing matches, put it under a `workstreams` entry with a `set.title` so the orchestrator can create it.
 
 Output: one JSON object and nothing else, in the trk ingest shape. Only these top-level keys are allowed: `events`, `items`, `workstreams`, `messages`, `sessions`, `runs`, `deploys`.
