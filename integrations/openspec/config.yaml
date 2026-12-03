@@ -1,0 +1,33 @@
+schema: spec-driven
+
+# Replace the three placeholders before the first change:
+#   __PROJECT__  the project name
+#   __TRK_WS__   the trk workstream id (the number in `trk ls`)
+#   __OWNER__    the person who accepts the work
+context: |
+  Project: __PROJECT__. Tracked in trk as workstream __TRK_WS__. Owner and acceptor: __OWNER__.
+  Write every artifact in plain English. Short sentences. One term for one concept.
+  Use synthetic data only in specs, examples and tests. Never put real customer or personal data in this folder.
+  State the data class and the systems each change touches.
+  No secrets, keys or tokens in the repo. Name where a secret lives, not its value.
+  A claim about behaviour needs evidence: a test, a log line, a screenshot or a link.
+
+rules:
+  proposal:
+    - Write the problem, the users and the outcome as three short paragraphs.
+    - Name the owner and the person who accepts the work.
+    - List acceptance criteria that someone can observe.
+    - Include an Out of scope section.
+    - List open questions, and name who answers each one.
+  specs:
+    - Write each requirement with SHALL or MUST.
+    - Give every requirement at least one scenario with WHEN and THEN.
+    - Describe behaviour that can be observed, not how it is built.
+    - Use one term for one concept, and keep that term in every file.
+  design:
+    - Keep decisions short. For each one say what was chosen, what was rejected and why.
+    - State where it is hosted, how users sign in, and where each secret is kept.
+  tasks:
+    - Make each task one change that can be reviewed, and say how to check it.
+    - End the list with a task that collects the acceptance evidence.
+    - Add a last task that updates the docs.

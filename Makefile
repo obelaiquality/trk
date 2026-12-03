@@ -9,6 +9,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_trk.py'
 	$(PY) -m unittest discover -s tests -p 'test_mutation_kills.py'
 	$(PY) -m unittest discover -s tests -p 'test_security.py'
+	$(PY) -m unittest discover -s tests -p 'test_openspec.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)

@@ -11,6 +11,8 @@ It never sends, posts, replies, reacts, merges, approves or deletes. Every messa
 3. For each open suggestion that needs a message, a draft is written in your voice, saved to `drafts/` and registered as `status=draft`. Parked rows and rows with `comms_rules` are skipped.
 4. The digest lists what needs you (approvals, drafts, decisions), the asks raised, what moved by itself, and anything suspicious it read. If nothing changed it says so in one line.
 
+The tick also raises `spec_ready`, which is not about time. It appears when a workstream's local repo has an OpenSpec change with every task done that is not archived. There is one suggestion per workstream, routed to `haiku`, and it is not a message. The action is "Check the acceptance evidence, then archive with openspec". It expires when the change is archived or a task is reopened. A pass lists it in the digest and never archives anything. See [OPENSPEC.md](OPENSPEC.md).
+
 ## Modes
 
 | Mode | What it adds |

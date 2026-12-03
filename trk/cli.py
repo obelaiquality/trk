@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -41,7 +41,7 @@ ENUMS = {
     ('commitments', 'status'): ['open', 'kept', 'late', 'dropped'],
     ('runs', 'outcome'): ['pass', 'fail', 'partial'],
     ('suggestions', 'kind'): ['stale', 'due_soon', 'overdue', 'waiting_too_long', 'nudge_due', 'approved_not_sent',
-                              'no_reply', 'blocker', 'approval_stuck'],
+                              'no_reply', 'blocker', 'approval_stuck', 'spec_ready'],
     ('suggestions', 'route_model'): ['haiku', 'sonnet', 'opus', 'fable'],
     ('suggestions', 'status'): ['open', 'accepted', 'dismissed', 'done', 'expired'],
     ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
@@ -402,20 +402,27 @@ END;
         cm_status=c('commitments', 'status'), ev_kind=c('events', 'kind'))
 
 
-def ddl_v2(db):
-    """v2: the suggestions table (autopilot) and the model-routing columns on runs. Idempotent; one statement at a time so
-    the caller's transaction holds."""
+def suggestions_ddl(name):
     ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-    db.execute("""CREATE TABLE IF NOT EXISTS suggestions(
+    return """CREATE TABLE IF NOT EXISTS %s(
  id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id),
  msg_id INTEGER REFERENCES messages(id), approval_id INTEGER REFERENCES approvals(id),
  kind TEXT NOT NULL %s, title TEXT NOT NULL, detail TEXT, action TEXT,
  route_model TEXT %s, comms INTEGER NOT NULL DEFAULT 0 CHECK(comms IN (0,1)),
  dedupe_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'open' %s, snooze_until TEXT,
  source TEXT DEFAULT 'tick', created_at %s, updated_at %s)""" % (
-        chk('suggestions', 'kind'), chk('suggestions', 'route_model'), chk('suggestions', 'status'), ts, ts))
-    for ix, col in (('ix_sg_ws', 'ws_id'), ('ix_sg_item', 'item_id'), ('ix_sg_msg', 'msg_id'),
-                    ('ix_sg_appr', 'approval_id'), ('ix_sg_status', 'status')):
+        name, chk('suggestions', 'kind'), chk('suggestions', 'route_model'), chk('suggestions', 'status'), ts, ts)
+
+
+SUG_INDEXES = (('ix_sg_ws', 'ws_id'), ('ix_sg_item', 'item_id'), ('ix_sg_msg', 'msg_id'),
+               ('ix_sg_appr', 'approval_id'), ('ix_sg_status', 'status'))
+
+
+def ddl_v2(db):
+    """v2: the suggestions table (autopilot) and the model-routing columns on runs. Idempotent; one statement at a time so
+    the caller's transaction holds."""
+    db.execute(suggestions_ddl('suggestions'))
+    for ix, col in SUG_INDEXES:
         db.execute('CREATE INDEX IF NOT EXISTS %s ON suggestions(%s)' % (ix, col))
     have = {r[1] for r in db.execute('PRAGMA table_info(runs)')}
     for col, ddl in (('model', 'TEXT'), ('work_class', 'TEXT'), ('attempt', 'INTEGER'), ('outcome', 'TEXT ' + chk('runs', 'outcome'))):
@@ -489,7 +496,23 @@ def ddl_v3(db):
             db.execute('UPDATE workstreams SET waiting_on=?, waiting_reason=? WHERE id=?', (sp[0], sp[1], r[0]))
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3}
+def ddl_v4(db):
+    """v4: the suggestion kind 'spec_ready'. SQLite cannot change a CHECK, so an older suggestions table is rebuilt
+    with the same columns and rows. Nothing else references it. Idempotent."""
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='suggestions'").fetchone()
+    if row is None or 'spec_ready' in (row[0] or ''):
+        return
+    cols = ','.join(r[1] for r in db.execute('PRAGMA table_info(suggestions)'))
+    db.execute('DROP TABLE IF EXISTS suggestions_new')
+    db.execute(suggestions_ddl('suggestions_new'))
+    db.execute('INSERT INTO suggestions_new(%s) SELECT %s FROM suggestions' % (cols, cols))
+    db.execute('DROP TABLE suggestions')
+    db.execute('ALTER TABLE suggestions_new RENAME TO suggestions')
+    for ix, col in SUG_INDEXES:
+        db.execute('CREATE INDEX IF NOT EXISTS %s ON suggestions(%s)' % (ix, col))
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4}
 
 
 def migrate(db):
@@ -1121,6 +1144,26 @@ def collect_suggestions(db, today_s, cfg):
                     'Draft a nudge to %s' % (a['approver'] or 'the approver'), 'sonnet', comms=1, approval_id=a['id'])
         except (ValueError, TypeError, IndexError):
             continue
+
+    try:  # OpenSpec changes with every task done and not archived. Loaded only when a repo is a local path.
+        local = [w for w in wsr.values() if not hidden(w) and (w['repo'] or '').strip()[:1] in ('/', '~')]
+        if local:
+            from trk import openspec
+            for w in local:
+                try:
+                    root = openspec.spec_root(w['repo'])
+                    ready = openspec.summary(root)['ready'] if root else []
+                    if ready:
+                        n = len(ready)
+                        more = '' if n <= 5 else ' and %d more' % (n - 5)
+                        add('spec_ready', 'workstreams', w['id'], w['id'], w['title'],
+                            '%d change%s every task done and %s not archived: %s%s' % (
+                                n, ' has' if n == 1 else 's have', 'is' if n == 1 else 'are', ', '.join(ready[:5]), more),
+                            'Check the acceptance evidence, then archive with openspec', 'haiku')
+                except Exception:
+                    continue
+    except Exception:
+        pass
     return out
 
 
@@ -1841,6 +1884,66 @@ def cmd_show(args):
         print('  %s %s/%s %s' % (plain(e['ts'])[:16], plain(e['actor']), e['kind'], trunc(e['text'], 120)))
 
 
+def spec_targets(db, wid):
+    """[(workstream row, spec root or None)]: one workstream by id, or every live one whose repo has an openspec/ folder."""
+    from trk import openspec
+    if wid is not None:
+        w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
+        if not w:
+            raise TrkError('workstream %s not found' % wid)
+        return [(w, openspec.spec_root(w['repo']))]
+    out = []
+    for w in db.execute("SELECT * FROM workstreams WHERE parked=0 AND status NOT IN ('parked','done','closed') ORDER BY id"):
+        root = openspec.spec_root(w['repo'])
+        if root:
+            out.append((w, root))
+    return out
+
+
+def cmd_spec(args):
+    pos, opts = parse(args, bools=('json', 'validate'))
+    if len(pos) > 1 or (pos and not is_id(pos[0])):
+        raise UsageError('usage: trk spec [<ws-id>] [--json] [--validate]')
+    db = connect()
+    try:
+        targets = spec_targets(db, int(pos[0]) if pos else None)
+    finally:
+        db.close()
+    from trk import openspec
+    rows = []
+    for w, root in targets:
+        r = {'ws_id': w['id'], 'ws_title': w['title'], 'spec': openspec.summary(root) if root else None}
+        if opts.get('validate') and root:
+            r['validate'] = openspec.validate(root)
+        rows.append(r)
+    if opts.get('json'):
+        return jprint(rows[0] if pos else rows)
+    if pos and not rows[0]['spec']:
+        print('#%s has no spec: set repo to a local path (starting with / or ~) that holds an openspec/ folder' % pos[0])
+        return
+    if not rows:
+        print('No live workstream has a local repo with an openspec/ folder.')
+    for r in rows:
+        sp = r['spec']
+        print('#%d %s - %d open change%s, %d ready to archive, %d spec%s%s' % (
+            r['ws_id'], plain(trunc(r['ws_title'], 60)), len(sp['changes']), '' if len(sp['changes']) == 1 else 's', len(sp['ready']),
+            sp['specs'], '' if sp['specs'] == 1 else 's', ' (list cut short)' if sp['truncated'] else ''))
+        for c in sp['changes']:
+            print('  %-30s %3d/%-3d %-11s %s' % (plain(c['name']), c['tasks_done'], c['tasks_total'], c['status'], plain(trunc(c['title'], 70))))
+        v = r.get('validate')
+        if v is not None:
+            if v['ok'] is None:
+                print('  validate: not run (%s)' % v['error'])
+            else:
+                print('  validate: passed %d, failed %d' % (v['passed'], v['failed']))
+                shown = 0
+                for it in v['items']:
+                    for iss in it['issues']:
+                        if shown < 5:
+                            print('    %s: %s' % (plain(it['id']), plain(trunc(iss, 160))))
+                        shown += 1
+
+
 def cmd_q(args):
     pos, opts = parse(args, bools=('json',))
     if len(pos) != 1:
@@ -2251,7 +2354,15 @@ def api_ws(db, wid):
     if not w:
         return None
     q = lambda sql: [dict(r) for r in db.execute(sql, (wid,))]
-    return {'workstream': dict(w),
+    spec = None
+    if (w['repo'] or '').strip()[:1] in ('/', '~'):  # a local repo: read its openspec/ folder (no subprocess here)
+        try:
+            from trk import openspec
+            root = openspec.spec_root(w['repo'])
+            spec = openspec.summary(root) if root else None
+        except Exception:
+            spec = None
+    return {'workstream': dict(w), 'spec': spec,
             'items': q('SELECT * FROM items WHERE ws_id=? ORDER BY status IN (\'done\',\'dropped\'), priority, due, id'),
             'messages': q('SELECT * FROM messages WHERE ws_id=? ORDER BY id'),
             'stakeholders': q('SELECT * FROM stakeholders WHERE ws_id=? ORDER BY id'),
@@ -3021,14 +3132,14 @@ USAGE = """usage: trk <command> [args]
   init | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
-  tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
+  spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
-            'stats': cmd_stats, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync}
+            'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync}
 
 
 def main(argv=None):

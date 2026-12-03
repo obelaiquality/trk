@@ -13,6 +13,7 @@ trk is a local tool for one person. It has no accounts, no cloud part and makes 
 - Writes need `Content-Type: application/json` and the header `X-Trk: 1`. There are no CORS headers, so other websites cannot write to the board from your browser.
 - The file endpoint reads only `.md` and `.txt` files inside `drafts/`, `notes/` and `docs/` next to the database, up to 256 KB. Path traversal and symlinks that leave those folders are refused.
 - Static files are served only from `trk/ui/`.
+- OpenSpec support (`trk spec`, the `spec_ready` tick rule, the `spec` field of `GET /api/ws/<id>`) only reads files: a real `openspec/` folder inside a local repo path, symlinks skipped, 256 KB per file, 200 changes and 500 specs at most. The one command it can start is `openspec validate`, only for `trk spec --validate`, with a fixed argument list, no shell, a timeout and telemetry off. The HTTP server starts no process. See [docs/OPENSPEC.md](docs/OPENSPEC.md).
 - SQL uses bound parameters. Field names are checked against the table's columns.
 
 Out of scope: another user on the same machine who can already read your files, a process running as you, and anything a connector you add to Claude Code does. Note that browser cookies are not separated by port: a server another local user runs on a different 127.0.0.1 port could receive the `trk_<port>` cookie if you open its page. Do not browse to unknown local servers.

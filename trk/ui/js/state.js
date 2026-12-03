@@ -33,6 +33,7 @@ export const AP_KINDS = {
   blocker: { label: 'Blocked', icon: 'blocked', bad: true }, waiting_too_long: { label: 'Waiting too long', icon: 'hourglass' },
   nudge_due: { label: 'Nudge due', icon: 'send' }, no_reply: { label: 'No reply', icon: 'send' },
   approved_not_sent: { label: 'Approved, not sent', icon: 'mail' }, approval_stuck: { label: 'Approval stuck', icon: 'shield' },
+  spec_ready: { label: 'Ready to archive', icon: 'check' },
 };
 export const apCount = () => (S.viewRows.autopilot ? S.viewRows.autopilot.length : (S.board?.views?.autopilot ?? 0));
 export const OTHER = [

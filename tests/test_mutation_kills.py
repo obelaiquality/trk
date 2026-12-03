@@ -1577,7 +1577,7 @@ class TestHttp(Base):
         self.assertEqual(s, 200)
         self.assertEqual(b['workstream']['id'], 1)
         self.assertEqual(sorted(b), ['approvals', 'commitments', 'decisions', 'dependencies', 'deploys', 'events', 'items', 'messages', 'risks',
-                                     'sessions', 'stakeholders', 'workstream'])
+                                     'sessions', 'spec', 'stakeholders', 'workstream'])
         self.assertEqual(len(b['deploys']), 1)
         self.assertEqual(b['items'][0]['title'], 'An item')
         for bad in ('/api/ws/999', '/api/ws/x', '/api/ws/', '/api/ws/1x', '/api/ws/-1', '/api/ws/\u00b2'):

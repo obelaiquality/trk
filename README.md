@@ -110,6 +110,7 @@ Details and how to report a problem: [SECURITY.md](SECURITY.md).
 - [User guide](docs/USER-GUIDE.md)
 - [Autopilot](docs/AUTOPILOT.md)
 - [Connectors](docs/CONNECTORS.md)
+- [OpenSpec](docs/OPENSPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Changelog](CHANGELOG.md)
 
