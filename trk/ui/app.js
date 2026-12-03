@@ -151,7 +151,7 @@ const FIELDS = {
   status_text: { title: 'Edit status text', label: 'status text', text: true, confirmLabel: 'Save status text', placeholder: 'Status in words', patch: (v) => ({ status_text: v }), show: (v) => v },
   problem: { title: 'Edit problem', label: 'problem', text: true, multiline: true, confirmLabel: 'Save problem', placeholder: 'What problem does this solve', patch: (v) => ({ problem: v }), show: (v) => v },
   outcome: { title: 'Edit outcome', label: 'outcome', text: true, multiline: true, confirmLabel: 'Save outcome', placeholder: 'What done looks like', patch: (v) => ({ outcome: v }), show: (v) => v },
-  next_step: { title: 'Edit next step', label: 'next step', text: true, confirmLabel: 'Save next step', placeholder: 'What happens next', patch: (v) => ({ next_step: v }), show: (v) => v },
+  next_step: { title: 'Edit next step', label: 'next step', text: true, multiline: true, confirmLabel: 'Save next step', placeholder: 'What happens next', patch: (v) => ({ next_step: v }), show: (v) => v },
   title: { title: 'Edit title', label: 'title', text: true, confirmLabel: 'Save title', patch: (v) => ({ title: v }), show: (v) => v },
 };
 function editField(field, anchor, idsIn) {
