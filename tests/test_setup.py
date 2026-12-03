@@ -202,7 +202,7 @@ class TestDoctor(Base):
             {'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': 'trk hook'}]}]}}))
         code, out, err = self.cli('doctor')
         self.assertEqual(code, 0, out)
-        for line in ('ok   trk: version', 'ok   tracker: %s (TRK_DB is set)' % self.db, 'ok   schema: v%d (current)' % cli.SCHEMA_VERSION,
+        for line in ('ok   trk: version', 'ok   tracker: %s (rule 1: TRK_DB is set)' % self.db, 'ok   schema: v%d (current)' % cli.SCHEMA_VERSION,
                      'ok   hook: hook in user settings', 'ok   last session: none yet'):
             self.assertIn(line, out)
 
@@ -255,7 +255,7 @@ class TestDoctor(Base):
         code, out, err = self.cli('doctor', '--json')
         rep = json.loads(out)
         self.assertEqual(code, 1)  # no hook in this temp HOME
-        self.assertEqual(set(rep), {'ok', 'version', 'code', 'tracker', 'checks'})
+        self.assertEqual(set(rep), {'ok', 'version', 'code', 'tracker', 'hook_tracker', 'checks'})
         self.assertEqual(rep['tracker'], {'path': self.db, 'why': 'env'})
         self.assertEqual([c['name'] for c in rep['checks']], ['trk', 'tracker', 'schema', 'hook', 'last session'])
         for c in rep['checks']:
@@ -317,3 +317,102 @@ class TestPluginFiles(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestHookIgnoresNearest(Base):
+    S = '11111111-2222-3333-4444-555555555555'
+
+    def run_hook(self):
+        out, err = io.StringIO(), io.StringIO()
+        raw = json.dumps({'hook_event_name': 'SessionStart', 'session_id': self.S, 'cwd': os.getcwd()})
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, 'stdin', io.StringIO(raw)):
+            code = cli.main(['hook'])
+        return code, out.getvalue(), err.getvalue()
+
+    def sessions(self, db_file):
+        import sqlite3
+        db = sqlite3.connect(db_file)
+        try:
+            return db.execute('SELECT count(*) FROM sessions').fetchone()[0]
+        finally:
+            db.close()
+
+    def test_a_tracker_db_in_cwd_is_ignored_by_the_hook(self):
+        proj = self.mkdir(self.home, 'cloned')
+        os.environ['TRK_DB'] = os.path.join(proj, 'tracker.db')
+        self.cli('init')  # a database in the cloned folder (this also records it as the default: clear that)
+        os.remove(cli.default_file())
+        del os.environ['TRK_DB']
+        os.chdir(proj)
+        self.assertEqual(cli.db_resolve(), (os.path.join(proj, 'tracker.db'), 'nearest'))  # the CLI would use it
+        self.assertEqual(self.run_hook(), (0, '', ''))  # no TRK_DB, no default: silent
+        self.assertEqual(self.sessions(os.path.join(proj, 'tracker.db')), 0)
+
+    def test_the_hook_uses_the_default_not_the_nearer_database(self):
+        mine = os.path.join(self.mkdir(self.tmp, 'mine'), 'tracker.db')
+        theirs = os.path.join(self.mkdir(self.home, 'cloned'), 'tracker.db')
+        os.environ['TRK_DB'] = theirs
+        self.cli('init')
+        os.environ['TRK_DB'] = mine
+        self.cli('init', '--default')
+        del os.environ['TRK_DB']
+        os.chdir(os.path.dirname(theirs))
+        self.assertEqual(self.run_hook()[0], 0)
+        self.assertEqual((self.sessions(mine), self.sessions(theirs)), (1, 0))
+
+    def test_hook_db_path_order(self):
+        self.assertIsNone(cli.hook_db_path())
+        self.touch(cli.default_file(), os.path.join(self.tmp, 'd.db'))
+        self.assertEqual(cli.hook_db_path(), os.path.join(self.tmp, 'd.db'))
+        os.environ['TRK_DB'] = os.path.join(self.tmp, 'e.db')
+        self.assertEqual(cli.hook_db_path(), os.path.join(self.tmp, 'e.db'))
+
+
+class TestNearestSafety(Base):
+    def test_group_or_other_writable_is_ignored(self):
+        d = self.mkdir(self.home, 'p')
+        db = os.path.join(d, 'tracker.db')
+        self.touch(db)
+        os.chdir(d)
+        os.chmod(db, 0o600)
+        self.assertEqual(cli.find_nearest(), db)
+        for mode in (0o620, 0o602, 0o666):
+            os.chmod(db, mode)
+            self.assertIsNone(cli.find_nearest(), oct(mode))
+        os.chmod(db, 0o644)  # readable by others is fine
+        self.assertEqual(cli.find_nearest(), db)
+
+    @unittest.skipUnless(hasattr(os, 'getuid'), 'needs POSIX ownership')
+    def test_a_database_owned_by_someone_else_is_ignored(self):
+        d = self.mkdir(self.home, 'p')
+        self.touch(os.path.join(d, 'tracker.db'))
+        os.chdir(d)
+        with mock.patch('os.getuid', return_value=os.getuid() + 1):
+            self.assertIsNone(cli.find_nearest())
+            self.assertEqual(cli.db_resolve()[1], 'cwd')
+
+    def test_an_unsafe_one_does_not_hide_a_safe_one_further_up(self):
+        a = self.mkdir(self.home, 'a')
+        b = self.mkdir(a, 'b')
+        self.touch(os.path.join(a, 'tracker.db'))
+        self.touch(os.path.join(b, 'tracker.db'))
+        os.chmod(os.path.join(b, 'tracker.db'), 0o666)
+        os.chdir(b)
+        self.assertEqual(cli.find_nearest(), os.path.join(a, 'tracker.db'))
+
+    def test_doctor_says_which_rule_picked_the_tracker(self):
+        d = self.mkdir(self.home, 'p')
+        db = os.path.join(d, 'tracker.db')
+        os.environ['TRK_DB'] = db
+        self.cli('init')
+        del os.environ['TRK_DB']
+        os.chdir(d)
+        out = self.cli('doctor')[1]
+        self.assertIn('rule 2: nearest tracker.db', out)
+        self.assertIn('owned by you and not group or other writable', out)
+        self.assertIn('the hook never uses the nearest search', out)
+        os.environ['TRK_DB'] = db
+        self.assertIn('rule 1: TRK_DB is set', self.cli('doctor')[1])
+        del os.environ['TRK_DB']
+        os.chdir(self.mkdir(self.tmp, 'other'))
+        self.assertIn('rule 3: the default recorded by trk init', self.cli('doctor')[1])

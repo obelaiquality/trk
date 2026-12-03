@@ -122,6 +122,18 @@ def read_default():
     return os.path.normpath(p) if p and '\0' not in p and os.path.isabs(p) else None
 
 
+def _safe_owner(path):
+    """A tracker.db found by the nearest search must be ours and not writable by group or others: a database that
+    someone else can plant or change must not become the board."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if hasattr(os, 'getuid') and st.st_uid != os.getuid():
+        return False
+    return not (st.st_mode & 0o022)
+
+
 def find_nearest(start=None):
     """The nearest tracker.db in start (default: the current folder) or a parent. Stops after the home folder, at
     the filesystem root, or after 25 levels."""
@@ -132,7 +144,7 @@ def find_nearest(start=None):
     home = os.path.expanduser('~')
     for _ in range(DISCOVERY_MAX_LEVELS):
         p = os.path.join(d, 'tracker.db')
-        if os.path.isfile(p):
+        if os.path.isfile(p) and _safe_owner(p):
             return p
         up = os.path.dirname(d)
         if d == home or up == d:
@@ -158,6 +170,16 @@ def db_resolve():
 
 def db_path():
     return db_resolve()[0]
+
+
+def hook_db_path():
+    """The database the hook uses: $TRK_DB, then the recorded default. Never the nearest-folder search, so a cloned
+    repo that ships a tracker.db cannot feed its own item titles to Claude. None when neither exists."""
+    if DB:
+        return os.path.abspath(DB)
+    if os.environ.get('TRK_DB'):
+        return os.path.abspath(os.environ['TRK_DB'])
+    return read_default()
 
 
 def set_default(path, force=False):
@@ -1824,8 +1846,8 @@ def link_text(source, res):
 def hook_connect():
     """A short-lived connection for the hook: no create, no WAL pragma, a 1 s busy timeout. None when there is no
     usable database."""
-    p = db_path()
-    if not os.path.isfile(p):
+    p = hook_db_path()
+    if not p or not os.path.isfile(p):
         return None
     db = sqlite3.connect(p, isolation_level=None, timeout=HOOK_BUSY_MS / 1000.0)
     db.row_factory = sqlite3.Row
@@ -1952,6 +1974,11 @@ def cmd_hook(args):
         data = json.loads(raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else raw)
         if not isinstance(data, dict) or data.get('hook_event_name') not in HOOK_EVENTS:
             return
+        hp = hook_db_path()
+        if not hp:
+            return
+        global DB
+        DB = hp  # everything below (config, the run command in the message) uses this database, never a nearer one
         db = hook_connect()
         if db is None:
             return
@@ -2008,11 +2035,16 @@ def doctor_report():
     on_path = shutil.which('trk')
     add('trk', True, 'version %s, code at %s, %s' % (__version__, os.path.dirname(me), 'on the PATH at %s' % on_path if on_path else 'not on the PATH'))
     path, why = db_resolve()
-    reason = {'override': 'set in code', 'env': 'TRK_DB is set', 'nearest': 'nearest tracker.db in this folder or a parent',
-              'default': 'the default recorded by trk init (%s)' % default_file(),
-              'cwd': 'nothing found; the default would be ./tracker.db'}[why]
+    reason = {'override': 'set in code', 'env': 'rule 1: TRK_DB is set',
+              'nearest': 'rule 2: nearest tracker.db in this folder or a parent, owned by you and not group or other writable',
+              'default': 'rule 3: the default recorded by trk init (%s)' % default_file(),
+              'cwd': 'nothing found; the fallback is ./tracker.db'}[why]
     exists = os.path.isfile(path)
-    add('tracker', exists, '%s (%s)%s' % (path, reason, '' if exists else ': file does not exist, run trk init'))
+    hp = hook_db_path()
+    note = ''
+    if why == 'nearest':
+        note = '; the hook never uses the nearest search, it uses %s' % (hp or 'nothing (no TRK_DB, no default), so it stays silent')
+    add('tracker', exists, '%s (%s)%s%s' % (path, reason, note, '' if exists else ': file does not exist, run trk init'))
     last = None
     if exists:
         try:
@@ -2044,6 +2076,7 @@ def doctor_report():
     add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
         str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
     return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
+            'hook_tracker': hook_db_path(),
             'checks': checks}
 
 

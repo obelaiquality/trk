@@ -36,7 +36,12 @@ trk init
 /plugin install trk@trk
 ```
 
-The plugin runs `bin/trk hook` from its own folder on `SessionStart` and `UserPromptSubmit` (timeout 5 s), and it also brings the trk skills. You never type a path. The hook finds your board the same way every command does: `$TRK_DB`, the nearest `tracker.db` in the session's folder or a parent, then the default recorded by `trk init`. Run `trk doctor` to see which board it found, and why, and whether the hook is installed.
+The plugin runs `bin/trk hook` from its own folder on `SessionStart` and `UserPromptSubmit` (timeout 5 s), and it also brings the trk skills. You never type a path. Which board the hook uses is deliberately narrower than for other commands (a cloned repo can ship its own `tracker.db`, and its item titles would reach Claude):
+
+- The hook (`trk hook`): `$TRK_DB`, then the default recorded by `trk init`. It never looks at the session's folder or its parents. With neither, it exits 0 and says nothing.
+- Every other command: `$TRK_DB`, then the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default. The nearest search skips a `tracker.db` that you do not own or that group or others can write.
+
+Run `trk doctor` to see which rule picked your board, which board the hook uses, and whether the hook is installed.
 
 **Manual (settings file).** If you would rather not use the plugin:
 
