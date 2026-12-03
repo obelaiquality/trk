@@ -203,6 +203,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .pbody { flex: 1; overflow-y: auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .ptitle { font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; width: 100%; text-align: left; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; }
 .ptitle:hover { background: var(--surface-2); }
+/* the panel body is a scrolling flex column: its parts keep their own height and never shrink (a shrunk title or next step was clipped) */
+.pbody > *, .page-ws .main-col > * { flex: none; }
 input.ptitle { background: var(--surface-2); border: 1px solid var(--border-strong); }
 .warnline { font-size: 13px; color: var(--warn); }
 .nextline { display: flex; flex-direction: column; gap: 4px; }
@@ -211,7 +213,9 @@ input.ptitle { background: var(--surface-2); border: 1px solid var(--border-stro
 .nextline input:hover, .addline input:hover { background: var(--surface-2); }
 textarea.grow { display: block; width: 100%; resize: none; overflow-y: auto; line-height: 1.4; min-height: 32px; max-height: calc(8 * 1.4em + 12px); padding: 5px 8px; border: 1px solid var(--border-strong); background: var(--surface); border-radius: 6px; font-size: 14px; box-sizing: border-box; overflow-wrap: anywhere; }
 textarea.grow:hover { background: var(--surface-2); }
-textarea.ptitle { font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; min-height: 0; max-height: calc(8 * 1.3em + 12px); padding: 2px 4px; margin: -2px -4px; width: calc(100% + 8px); background: var(--surface-2); }
+/* next step: show the whole text with its line breaks, no inner scroll */
+.nextline textarea.grow { max-height: none; overflow-y: hidden; white-space: pre-wrap; }
+textarea.ptitle { font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; min-height: calc(1.3em + 6px); max-height: calc(8 * 1.3em + 12px); padding: 2px 4px; margin: -2px -4px; width: calc(100% + 8px); background: var(--surface-2); }
 .pop textarea { border: 0; background: transparent; outline: none; padding: 10px 12px; min-height: 36px; max-height: calc(8 * 1.4em + 20px); border-bottom: 1px solid var(--border); border-radius: 0; font-size: 13px; width: 100%; }
 .pop textarea:focus-visible { outline: 0; }
 .sect h3 .btn { margin-left: 8px; vertical-align: middle; font-weight: 400; }
@@ -370,6 +374,10 @@ button.pv:hover { background: var(--surface-2); }
 .bch { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; font-size: 13px; font-weight: 500; }
 .bch .n { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--text-3); }
 .bcards { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
+/* board pan: a mouse drag on empty board space scrolls the board and its columns (js/drag.js) */
+@media (hover: hover) { .board, .bcol, .bcards, .bempty { cursor: grab; } }
+body.pan-ready, body.panning { -webkit-user-select: none; user-select: none; }
+body.panning, body.panning * { cursor: grabbing !important; }
 .bempty { font-size: 12px; color: var(--text-3); padding: 20px 8px; text-align: center; border: 1px dashed var(--border-strong); border-radius: 8px; margin: 0; }
 .bcard { position: relative; flex: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px 8px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .bcard:hover { border-color: var(--border-strong); }

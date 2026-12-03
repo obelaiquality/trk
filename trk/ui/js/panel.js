@@ -132,7 +132,7 @@ function mainCol(w, d, mode) {
   const warn = [w.status === 'parked' || w.parked ? 'Parked' + (w.parked_reason ? ': ' + w.parked_reason : '') : '', w.comms_rules ? 'Comms rule: ' + w.comms_rules : ''].filter(Boolean);
   const counts = { 2: (d?.items || []).filter((i) => i.status === 'open' || i.status === 'waiting').length, 3: (d?.messages || []).length };
   return `<button class="ptitle" data-act="title" aria-label="Edit title">${esc(w.title)}</button>${warn.map((x) => `<div class="warnline">${esc(x)}</div>`).join('')}
-    <div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-orig="${esc(w.next_step || '')}" placeholder="What happens next" autocomplete="off">${esc(w.next_step || '')}</textarea></div>
+    <div class="nextline"><label for="next-input">Next step</label><textarea id="next-input" class="grow" rows="1" data-enter="next" data-multiline title="Enter saves. Shift+Enter starts a new line." data-orig="${esc(w.next_step || '')}" placeholder="What happens next" autocomplete="off">${esc(w.next_step || '')}</textarea></div>
     <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${S.tab === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
     <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, S.tab, mode)}</div>`;
 }

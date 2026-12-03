@@ -87,4 +87,61 @@ export function initDrag() {
   document.addEventListener('pointerup', (e) => end(e, false));
   document.addEventListener('pointercancel', (e) => end(e, true));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st?.active) { e.stopPropagation(); end({ clientX: 0, clientY: 0 }, true); } }, true);
+  initBoardPan();
+}
+
+// Board pan: a mouse or pen drag on empty board space (a column, its header, the gap between columns) scrolls the board.
+// Sideways movement scrolls the board across its columns; up and down movement scrolls the column under the pointer,
+// or the board itself when the columns are stacked. Cards keep their own drag (change status). Touch scrolls natively.
+const PAN_SKIP = '[data-drag],a,button,input,textarea,select,[data-act],.menu,.pop';
+const canScroll = (el, axis) => !!el && (axis === 'x' ? el.scrollWidth > el.clientWidth + 1 : el.scrollHeight > el.clientHeight + 1) && /auto|scroll/.test(getComputedStyle(el)[axis === 'x' ? 'overflowX' : 'overflowY']);
+// the start point of a pan: null when the pointer is not on empty board space
+export function panStart(target) {
+  const board = target && target.closest && target.closest('#list .board');
+  if (!board || target.closest(PAN_SKIP)) return null;
+  const col = target.closest('.bcol');
+  return { col: col ? col.dataset.dropStatus : null };
+}
+function initBoardPan() {
+  let p = null;
+  // look the scrollers up again on each move: a live update can replace the board while the pointer is down
+  const boardEl = () => document.querySelector('#list .board');
+  const yScroller = () => { const c = p.col && document.querySelector(`#list .bcards[data-col="${p.col}"]`); return canScroll(c, 'y') ? c : boardEl(); };
+  const stop = () => { document.body.classList.remove('pan-ready', 'panning'); p = null; };
+  const swallow = (e) => { e.stopPropagation(); e.preventDefault(); };
+
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    const s = panStart(e.target); if (!s) return;
+    p = { ...s, id: e.pointerId, x0: e.clientX, y0: e.clientY, active: false };
+    document.body.classList.add('pan-ready');
+  });
+  document.addEventListener('selectstart', (e) => { if (p) e.preventDefault(); });
+  document.addEventListener('pointermove', (e) => {
+    if (!p || e.pointerId !== p.id) return;
+    const dx = e.clientX - p.x0, dy = e.clientY - p.y0;
+    if (!p.active) {
+      if (Math.hypot(dx, dy) < THRESHOLD) return;
+      const b = boardEl(); if (!b) { stop(); return; }
+      p.active = true; p.sx = b.scrollLeft; const y = yScroller(); p.sy = y ? y.scrollTop : 0; p.yIsBoard = y === b;
+      try { $('#list').setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      window.getSelection()?.removeAllRanges();
+      document.body.classList.add('panning');
+    }
+    e.preventDefault();
+    const b = boardEl(); if (!b) return;
+    b.scrollLeft = p.sx - dx;
+    const y = yScroller(); if (y && (y === b) === p.yIsBoard) y.scrollTop = p.sy - dy;
+  });
+  const end = (e) => {
+    if (!p || e.pointerId !== p.id) return;
+    if (p.active) {
+      // the click that follows a pan must not open a card or fold a column
+      S.dragEnded = true; setTimeout(() => { S.dragEnded = false; }, 60);
+      window.addEventListener('click', swallow, true); setTimeout(() => window.removeEventListener('click', swallow, true), 60);
+    }
+    stop();
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
 }
