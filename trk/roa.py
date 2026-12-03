@@ -10,7 +10,7 @@ DOWNSIDE = {'easy': 0.0, 'costly': 0.3, 'one-way': 1.0}
 FEEDBACK = {'day': 1.0, 'week': 0.8, 'month': 0.6, 'later': 0.4}
 DEFAULTS = {'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0}
 OVER_LIMIT = 1.5      # hours used above this multiple of the estimate: over the limit
-LEARN_MIN = 5         # closed items with both hours before a note is shown
+LEARN_MIN = 5         # done items with both hours before a note is shown
 LEARN_CLAMP = (0.5, 3.0)
 LEARN_QUIET = (0.8, 1.25)  # a factor inside this band is not worth a note
 NOTE_KEY = 'roa'      # notes key: {"factors": {category: f}, "seen": {category: n}}
@@ -121,13 +121,14 @@ def median(xs):
 
 
 def learn(db):
-    """Proposals: [{category, factor, n, text, ask}] per category with >= LEARN_MIN closed items that have both
-    roa_hours and actual_hours, when the clamped median of actual/estimate is outside LEARN_QUIET. A category already
+    """Proposals: [{category, factor, n, text, ask}] per category with >= LEARN_MIN done items (not under a closed
+    workstream: closed is not delivered work) that have both roa_hours and actual_hours, when the clamped median of actual/estimate is outside LEARN_QUIET. A category already
     answered (accepted or dismissed) stays quiet until LEARN_MIN more items have closed."""
     st = load_state(db)
     by = {}
     for r in db.execute("SELECT w.category, i.roa_hours, i.actual_hours FROM items i JOIN workstreams w ON w.id=i.ws_id "
-                        "WHERE i.status='done' AND i.roa_hours > 0 AND i.actual_hours IS NOT NULL AND w.category IS NOT NULL"):
+                        "WHERE i.status='done' AND w.status <> 'closed' AND i.roa_hours > 0 AND i.actual_hours IS NOT NULL "
+                        "AND w.category IS NOT NULL"):
         if num(r[1]) is not None and num(r[2]) is not None and r[1] > 0:
             by.setdefault(r[0], []).append(r[2] / r[1])
     out = []

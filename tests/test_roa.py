@@ -194,6 +194,11 @@ class Portfolio(Base):
         self.item(w2, 'Hidden', 10, 'likely', 1)
         self.ok('park', str(w2), 'later')
         self.assertEqual(self.roa_json()['rows'], [])
+        for status in ('closed', 'done'):  # open items under a finished workstream are not on the portfolio either
+            w3 = self.ws('Finished ' + status)
+            self.item(w3, 'Left over', 10, 'likely', 1)
+            self.ok('set', str(w3), 'status=' + status, 'status_reason=x')
+        self.assertEqual(self.roa_json()['rows'], [])
 
     def test_one_decimal_everywhere_and_no_fund_line_position(self):
         with open(os.path.join(self.tmp, 'c.json'), 'w') as f:
@@ -283,6 +288,17 @@ class Learn(Base):
         self.assertEqual(len(p), 1)
         self.assertEqual((p[0]['category'], p[0]['factor'], p[0]['n']), ('Engineering', 2.0, 5))
         self.assertIn('2.0× longer than you guessed (5 items)', p[0]['text'])
+
+    def test_closed_workstream_is_not_delivered_work(self):
+        gone = self.ws('Taken over', 'Product')
+        self.closed(5, 1, 3, gone)
+        self.ok('set', str(gone), 'status=closed', 'status_reason=Another team took it over')
+        self.assertEqual(self.learn(), [])  # done items under a closed workstream do not count
+        shipped = self.ws('Shipped', 'Product')
+        self.closed(5, 1, 3, shipped)
+        self.ok('done', str(shipped), 'Released')
+        p = self.learn()
+        self.assertEqual([(x['category'], x['n'], x['factor']) for x in p], [('Product', 5, 3.0)])  # done counts
 
     def test_median_not_mean(self):
         self.closed(3, 1, 1.5)   # 1.5

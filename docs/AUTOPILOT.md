@@ -8,8 +8,9 @@ It never sends, posts, replies, reacts, merges, approves or deletes. Every messa
 
 1. `trk usage-sync` records token and cost counts; `trk tick` refreshes the suggestions (blockers, nudges due, stale rows, approvals stuck). Both are free: no model is used. `trk tick --json` also prints `last_run` (the time of the last recorded pass, or null) and `sources_enabled` (from the config, or null). At the end of a pass, `trk tick --record` stores the current UTC time in the note `autopilot.last_run`.
 2. Subagents read new messages from `sources_enabled` only, each on the model that `trk route` picks for the job, and return ingest JSON. The orchestrator reviews it and applies it.
-3. For each open suggestion that needs a message, a draft is written in your voice, saved to `drafts/` and registered as `status=draft`. Parked rows and rows with `comms_rules` are skipped.
-4. The digest lists what needs you (approvals, drafts, decisions), the asks raised, what moved by itself, and anything suspicious it read. If nothing changed it says so in one line.
+3. A row check tests the rows in `trk q review_rows` (every live row in `weekly`) against what was read: is the next step already done, do the linked issues and pull requests agree, did another team take it over. A pass never sets `done` or `closed`; it lists each such row under "Proposed close" in the digest, with the evidence.
+4. For each open suggestion that needs a message, a draft is written in your voice, saved to `drafts/` and registered as `status=draft`. Parked rows and rows with `comms_rules` are skipped.
+5. The digest lists what needs you (approvals, drafts, decisions), the asks raised, what moved by itself, the proposed closes, and anything suspicious it read. If nothing changed it says so in one line.
 
 The tick also raises `spec_ready`, which is not about time. It appears when a workstream's local repo has an OpenSpec change with every task done that is not archived. There is one suggestion per workstream, routed to `haiku`, and it is not a message. The action is "Check the acceptance evidence, then archive with openspec". It expires when the change is archived or a task is reopened. A pass lists it in the digest and never archives anything. See [OPENSPEC.md](OPENSPEC.md).
 

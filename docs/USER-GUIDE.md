@@ -32,6 +32,11 @@ trk runs on its own. It needs Python 3.9 or newer and nothing else: no issue tra
 Also stored: stakeholders, decisions, dependencies, risks, commitments, deploys, sessions and runs (Claude Code sessions and agent runs, with tokens, cost and, for runs, the model, work class, attempt and outcome). Add them with `trk add <table>`.
 
 **Status.** `in_progress`, `blocked`, `waiting`, `stale`, `parked`, `done`, `closed`.
+
+**Done and closed.** The two end states mean different things:
+
+- `done`: the work was delivered. Done items count in return on attention (`trk learn`).
+- `closed`: the work was superseded, dropped or taken over by someone else. Put the reason in `status_reason`. A closed row does not count as delivered: `trk learn` leaves out the items under it. `trk set` and `trk add` print a warning (not an error) when a workstream is set to `closed` without a `status_reason` in the same command.
 **Priority.** `P1`, `P2`, `P3` (default `P3`).
 **Health.** `green`, `amber`, `red`.
 
@@ -58,6 +63,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 | `decisions_open` | Decisions not made yet. |
 | `cost_by_ws` | Tokens, AI cost and days per workstream. |
 | `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
+| `review_rows` | Live workstreams that need a row check (see [Row check](#row-check)): no activity for more than 7 days (`idle`), every item done or dropped while the row is still live (`items all closed`), or a `next_step` not changed for more than 7 days (`next step unchanged`, from the last event that changed it, else the row's creation). The `reason` column names each cause. Snoozed rows are left out. Command line only for now: the app's sidebar does not list it. |
 
 "Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
 
@@ -124,7 +130,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk add msg <ws> to=<person> channel=<c> subject=<s> body_path=drafts/<file>.md` | Register a draft. Channels: `chat`, `email`, `docs`, `tracker`, `other`. |
 | `trk add <table> [<ws>] field=value ...` | Other tables: `stakeholder`, `approval`, `decision`, `dep`, `deploy`, `risk`, `commitment`, `session`, `run`. For `session` and `run` give `session_id=` or `run_id=`. |
 | `trk set <id or table:id> field=value ...` | Change fields. Unknown fields and bad values fail. Bumps `updated_at`, and `last_activity` for workstreams. `to=` works for messages. An empty value clears a field. The word `today` works in date fields. |
-| `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). |
+| `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). Use it for delivered work; for superseded, dropped or taken-over work use `trk set <id> status=closed status_reason="<why>"`. |
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
 | `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. |
@@ -257,6 +263,19 @@ How it behaves:
 Change the limits with a JSON object in the database note `autopilot`, for example `{"stale_days": 7, "wait_days": 3}`. Keys: `stale_days`, `wait_days`, `nudge_gap_days`, `max_nudges`, `due_soon_days`, `approval_days`. An unknown key or a bad value stops the command with an error. `trk tick` records the time in the note `last_tick`, and the app shows it. The note `tick_schedule` is free text, such as `weekdays at 08:30`, that the app shows as "next scheduled".
 
 The model half is the `autopilot` skill. It reads your sources, writes drafts for the nudges that are due and leaves a digest. It never sends anything. How to run it, schedule it and lock it down: [AUTOPILOT.md](AUTOPILOT.md).
+
+### Row check
+
+A sweep reads every source, but a row can still be wrong: the next step is already done, a linked pull request is still open, or another team took the work over. The row check tests each live row against the evidence. The `sweep` and `autopilot` skills ask six questions:
+
+1. Did you already do the next step (your own sent messages, mail and docs since `last_activity`)?
+2. Do all the issues and pull requests named in the row agree with the row state?
+3. Did another team take the work over? Then it is `closed` with a reason, not `done`.
+4. Is the next step stale (older than 7 days, or from an earlier cycle)?
+5. Is it a recurring series (keep it open as the parent; single occurrences get their own rows) or a one-off?
+6. Is it a checklist with several parts (report each part)?
+
+`trk q review_rows` lists the rows to check first. In a sweep you started, Claude applies the clear cases and logs the evidence. Everything else, and everything in an autopilot pass, is listed as "Proposed close" with the evidence, for you to decide.
 
 ## Model routing and cost
 

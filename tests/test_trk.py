@@ -340,7 +340,7 @@ class TestConfig(Base):
     def test_view_names(self):
         self.assertEqual(sorted(self.m.view_names()), sorted(
             ['needs_me', 'my_backlog', 'due_soon', 'stale', 'waiting_on_others', 'drafts_pending', 'sent_no_reply', 'parked',
-             'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws', 'autopilot']))
+             'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws', 'autopilot', 'review_rows']))
 
 
 class TestCli(Base):
@@ -424,7 +424,7 @@ class TestCli(Base):
         self.assertTrue(any(r['subject'] == 'Hi' and r['age_days'] == 0 for r in snr))
         for v in self.m.view_names():
             self.assertEqual(self.run_cli('q', v, '--json')[0], 0, v)
-        self.assertEqual(len(self.m.view_names()), 13)
+        self.assertEqual(len(self.m.view_names()), 14)
 
     def test_needs_me_and_my_backlog_definitions(self):
         m, run = self.m, self.run_cli
@@ -987,6 +987,144 @@ class TestMePrecedence(Base):
             jdump({'me': 'Alex', 'work_classes': bad}, self.cfg_path)
             with self.assertRaises(self.m.TrkError):
                 self.m.config()
+
+
+class TestRowCheck(Base):
+    """The closed-without-reason warning and the review_rows view, on a fresh empty board per test."""
+    DEMO = False
+
+    def setUp(self):
+        for ext in ('', '-wal', '-shm'):
+            if os.path.exists(self.db + ext):
+                os.remove(self.db + ext)
+        db = self.m.connect(create=True)
+        self.m.migrate(db)
+        db.close()
+
+    def sql(self, q, *p):
+        db = self.m.connect()
+        try:
+            with self.m.Tx(db):
+                db.execute(q, p)
+        finally:
+            db.close()
+
+    def ok(self, *args):
+        code, out, err = self.run_cli(*args)
+        self.assertEqual(code, 0, err)
+        return out, err
+
+    def item(self, ws, title, done=False):
+        i = int(self.ok('add', 'item', str(ws), title)[0].split()[-1])
+        if done:
+            self.ok('done', 'item:%d' % i, 'finished')
+        return i
+
+    def review(self):
+        return {r['id']: r for r in json.loads(self.ok('q', 'review_rows', '--json')[0])}
+
+    # ---- closed without a reason: a warning, never an error
+    def test_set_closed_without_reason_warns_and_still_writes(self):
+        w = self.mkws('Taken over')
+        out, err = self.ok('set', str(w), 'status=closed')
+        self.assertEqual(out, 'ok\n')
+        self.assertIn('warning: workstream %d is closed without a status_reason' % w, err)
+        self.assertIn('trk set %d status_reason=' % w, err)
+        self.assertEqual(self.q('SELECT status FROM workstreams WHERE id=?', w)[0]['status'], 'closed')
+
+    def test_closed_with_reason_or_done_does_not_warn(self):
+        w = self.mkws('Superseded')
+        self.assertEqual(self.ok('set', str(w), 'status=closed', 'status_reason=Another team owns it now')[1], '')
+        w2 = self.mkws('Shipped')
+        self.assertEqual(self.ok('done', str(w2), 'Released')[1], '')
+        self.assertEqual(self.ok('set', str(w2), 'status=done')[1], '')
+        self.assertEqual(self.ok('set', str(w2), 'health=green')[1], '')
+
+    def test_blank_reason_or_old_reason_still_warns(self):
+        w = self.mkws('Dropped', status_reason='Blocked on a vendor')  # an old reason is not the reason for the close
+        self.assertIn('warning', self.ok('set', str(w), 'status=closed')[1])
+        self.assertIn('warning', self.ok('set', str(w), 'status=closed', 'status_reason=  ')[1])
+
+    def test_add_closed_without_reason_warns(self):
+        out, err = self.ok('add', 'ws', 'Old idea', 'status=closed')
+        w = int(out.split()[-1])
+        self.assertIn('warning: workstream %d is closed' % w, err)
+        self.assertEqual(self.ok('add', 'ws', 'Old idea 2', 'status=closed', 'status_reason=Dropped')[1], '')
+        self.assertEqual(self.ok('add', 'item', str(w), 'an item', 'status=done')[1], '')
+
+    # ---- review_rows
+    def test_review_rows_reasons(self):
+        idle = self.mkws('Idle row')
+        all_done = self.mkws('All items done')
+        self.item(all_done, 'a', done=True)
+        self.item(all_done, 'b', done=True)
+        one_open = self.mkws('One item open')
+        self.item(one_open, 'a', done=True)
+        self.item(one_open, 'b')
+        no_items = self.mkws('Fresh, no items')
+        dropped = self.mkws('Items dropped')
+        i = self.item(dropped, 'a')
+        self.ok('set', 'item:%d' % i, 'status=dropped')
+        both = self.mkws('Idle and done')
+        self.item(both, 'a', done=True)
+        old = self.m.add_days(-10)
+        for w in (idle, both):
+            self.sql('UPDATE workstreams SET last_activity=? WHERE id=?', old, w)
+        self.sql('UPDATE workstreams SET last_activity=? WHERE id=?', self.m.add_days(-7), no_items)  # exactly 7 days: not yet
+        r = self.review()
+        self.assertEqual(r[idle]['reason'], 'idle')
+        self.assertEqual(r[all_done]['reason'], 'items all closed')
+        self.assertEqual((r[all_done]['items'], r[all_done]['items_open']), (2, 0))
+        self.assertEqual(r[dropped]['reason'], 'items all closed')
+        self.assertEqual(r[both]['reason'], 'idle, items all closed')
+        self.assertNotIn(one_open, r)
+        self.assertNotIn(no_items, r)  # no items is not "every item done"
+        self.assertEqual(r[idle]['kind'], 'ws')
+        self.assertEqual(r[idle]['ws_id'], idle)
+
+    def test_review_rows_next_step_unchanged(self):
+        stuck = self.mkws('Same next step')
+        self.ok('set', str(stuck), 'next_step=Ask for the review')
+        fresh = self.mkws('New next step')
+        self.ok('set', str(fresh), 'next_step=Ship it')
+        from_create = self.mkws('Next step set at create', next_step='Write the plan')
+        with_status = self.mkws('Changed with a status')
+        self.ok('set', str(with_status), 'status=waiting', 'next_step=Wait for the reply')
+        blank = self.mkws('No next step')
+        old_ts = self.m.add_days(-10) + 'T09:00:00Z'
+        self.sql('UPDATE events SET ts=? WHERE ws_id IN (?,?,?)', old_ts, stuck, with_status, blank)
+        self.sql('UPDATE workstreams SET created_at=? WHERE id IN (?,?,?,?)', old_ts, stuck, fresh, from_create, blank)
+        r = self.review()
+        self.assertEqual(r[stuck]['reason'], 'next step unchanged')
+        self.assertEqual(r[stuck]['next_step_since'], old_ts[:10])
+        self.assertEqual(r[with_status]['reason'], 'next step unchanged')
+        self.assertEqual(r[from_create]['reason'], 'next step unchanged')  # no field event: the row's created_at
+        self.assertNotIn(fresh, r)  # a recent next_step event wins over an old created_at
+        self.assertNotIn(blank, r)
+        self.ok('set', str(stuck), 'next_step=Ask again')
+        self.assertNotIn(stuck, self.review())
+
+    def test_review_rows_skips_finished_parked_and_snoozed(self):
+        ids = {}
+        for name, extra in (('done', ['status=done']), ('closed', ['status=closed', 'status_reason=Taken over']),
+                            ('snoozed', ['next_review=' + self.m.add_days(3)]), ('due today', ['next_review=' + self.m.today()])):
+            ids[name] = self.mkws(name)
+            self.ok('set', str(ids[name]), *extra)
+        ids['parked'] = self.mkws('parked')
+        self.ok('park', str(ids['parked']), 'Not now')
+        for w in ids.values():
+            self.sql('UPDATE workstreams SET last_activity=? WHERE id=?', self.m.add_days(-30), w)
+        r = self.review()
+        self.assertEqual(set(r), {ids['due today']})
+
+    def test_review_rows_cli_output(self):
+        w = self.mkws('Old row', priority='P1')
+        self.sql('UPDATE workstreams SET last_activity=NULL WHERE id=?', w)
+        out = self.ok('q', 'review_rows')[0]
+        self.assertEqual(out.splitlines()[0].split()[:4], ['kind', 'id', 'ws_id', 'title'])
+        self.assertIn('Old row', out)
+        self.assertEqual(json.loads(self.ok('q', 'review_rows', '--json')[0])[0]['reason'], 'idle')
+        self.assertIn('review_rows', self.run_cli()[2])
 
 
 class TestAutopilot(Base):

@@ -1053,12 +1053,16 @@ def recheck_approvals(db):
 
 # ---------------------------------------------------------------- views
 
+REVIEW_DAYS = 7  # review_rows: a row idle, or with the same next_step, for longer than this needs a row check
+
+
 def views(db=None):
     cut = add_workdays(2)
     stale_cut = add_days(-3)
     stale_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3 * 86400))
     mine = like_escape(me(db) if db is not False else '')  # view_names() passes False: names only, no lookup
-    p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts,
+    review_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - REVIEW_DAYS * 86400))
+    p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts, 'review': add_days(-REVIEW_DAYS), 'review_ts': review_ts,
          'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
     V = {}
     # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
@@ -1109,6 +1113,25 @@ SELECT * FROM (
  FROM items i WHERE i.status='open' AND i.created_at < :stale_ts
   AND NOT EXISTS (SELECT 1 FROM events e WHERE e.item_id=i.id AND e.ts >= :stale_ts)
 ) ORDER BY priority, last_activity, id""" % HIDDEN_SQL, {'stale': stale_cut, 'stale_ts': stale_ts})
+    # review_rows: live workstreams that need a row check (see the sweep skill): idle for 7 days, every item closed while the
+    # row is still live, or a next_step unchanged for 7 days (its last field event, else the row's created_at). Snoozed rows are out.
+    V['review_rows'] = ("""
+SELECT * FROM (
+ SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
+  w.last_activity AS last_activity, w.next_step AS next_step, substr(x.step_since,1,10) AS next_step_since,
+  x.n_items AS items, x.n_live AS items_open,
+  substr(CASE WHEN w.last_activity IS NULL OR w.last_activity < :review THEN ', idle' ELSE '' END
+   || CASE WHEN x.n_items > 0 AND x.n_live = 0 THEN ', items all closed' ELSE '' END
+   || CASE WHEN trim(COALESCE(w.next_step,'')) <> '' AND x.step_since < :review_ts THEN ', next step unchanged' ELSE '' END, 3) AS reason
+ FROM workstreams w JOIN (
+  SELECT v.id AS id,
+   (SELECT count(*) FROM items i WHERE i.ws_id=v.id) AS n_items,
+   (SELECT count(*) FROM items i WHERE i.ws_id=v.id AND i.status IN ('open','waiting')) AS n_live,
+   COALESCE((SELECT max(e.ts) FROM events e WHERE e.ws_id=v.id AND e.item_id IS NULL AND e.kind IN ('field','status')
+             AND (substr(e.text,1,11)='next_step: ' OR instr(e.text,'; next_step: ')>0)), v.created_at) AS step_since
+  FROM workstreams v) x ON x.id=w.id
+ WHERE NOT %s AND NOT (w.next_review IS NOT NULL AND w.next_review > :today)
+) WHERE reason <> '' ORDER BY priority, last_activity IS NOT NULL, last_activity, id""" % HIDDEN_SQL, {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -2403,6 +2426,15 @@ def cmd_set(args):
     with Tx(db):
         update_row(db, t, rid, f, actor, session)
     print('ok')
+    warn_closed(t, rid, f)
+
+
+def warn_closed(t, rid, f):
+    """A workstream set to closed without a status_reason in the same command: warn on stderr (the write stands).
+    closed means superseded, dropped or taken over, and the reason is the record of which."""
+    if t == 'workstreams' and f.get('status') == 'closed' and not str(f.get('status_reason') or '').strip():
+        sys.stderr.write('trk: warning: workstream %s is closed without a status_reason. closed means superseded, dropped or '
+                         'taken over (not delivered: use done for that). Add the reason: trk set %s status_reason="<why>"\n' % (rid, rid))
 
 
 def cmd_add(args):
@@ -2437,6 +2469,7 @@ def cmd_add(args):
     with Tx(db):
         new = create_row(db, t, f, actor, session)
     print('ok %s %s' % (t, new))
+    warn_closed(t, new, f)
 
 
 def cmd_done(args):
@@ -3984,7 +4017,7 @@ USAGE = """usage: trk <command> [args]
   work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
