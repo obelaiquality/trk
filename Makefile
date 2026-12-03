@@ -11,6 +11,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_security.py'
 	$(PY) -m unittest discover -s tests -p 'test_openspec.py'
 	$(PY) -m unittest discover -s tests -p 'test_links.py'
+	$(PY) -m unittest discover -s tests -p 'test_roa.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)

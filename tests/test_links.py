@@ -458,6 +458,15 @@ class TestHook(Base):
         self.assertIn('.claude/settings.json', err)
         self.assertEqual(set(os.listdir(self.tmp)), before)
 
+    def test_install_warns_when_the_database_file_is_missing(self):
+        code, out, err = self.cli('hook', '--install')
+        self.assertNotIn('does not exist', err)  # setUp ran trk init
+        os.remove(self.db_file)
+        code, out, err = self.cli('hook', '--install')
+        self.assertEqual(code, 0)
+        self.assertIn('warning: %s does not exist; set TRK_DB or run trk init first' % self.db_file, err)
+        self.assertIn('hooks', json.loads(out))
+
 
 class TestWork(Base):
     which = staticmethod(lambda n: '/opt/bin/claude' if n == 'claude' else None)
@@ -733,14 +742,14 @@ class TestMigration(Base):
         db.close()
         cli._cols_cache.clear()
         out = self.ok('init')
-        self.assertIn('schema v5', out)
+        self.assertIn('schema v6', out)
         self.assertIn('was v4', out)
         row = self.q('SELECT * FROM sessions')[0]
         self.assertEqual((row['session_id'], row['title'], row['tokens'], row['item_id'], row['cwd'], row['branch'], row['link_source']),
                          ('keep-me', 'old row', 42, None, None, None, None))
         self.assertIn('ix_ses_item', [r['name'] for r in self.q("SELECT name FROM sqlite_master WHERE type='index'")])
-        self.assertIn('schema v5', self.ok('init'))  # idempotent
-        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 5)
+        self.assertIn('schema v6', self.ok('init'))  # idempotent
+        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 6)
 
     def test_link_source_is_checked_by_the_write_path(self):
         self.ok('add', 'session', 'session_id=s-1')

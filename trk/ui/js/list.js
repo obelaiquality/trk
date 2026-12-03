@@ -1,7 +1,8 @@
 // Sidebar, list header, list body (keyed rows) and the non-list pages.
-import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
+import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline } from './md.js';
+import { portfolioHtml } from './roa.js';
 import { rowInner, myAction, ageClass } from './rows.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade } from './panel.js';
 
@@ -123,6 +124,7 @@ export function renderSidebar() {
   html += `<div class="sb-label">Views</div>`;
   for (const v of VIEWS) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
   html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
+  html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
   html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
   html += `<div class="sb-label">Categories</div>`;
   const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])];
@@ -153,13 +155,14 @@ export function buildListSkeleton() {
 
 export function pageTitle() {
   const r = S.route;
+  if (r.name === 'view' && r.arg === 'portfolio') return PORTFOLIO.title;
   if (r.name === 'view') return r.arg === 'all' ? 'All workstreams' : VIEWS.find((v) => v.id === r.arg)?.title || 'View';
   if (r.name === 'cat') return [...CATS, ...new Set([...S.ws.values()].map((w) => w.category))].find((c) => slug(c || '') === r.arg) || 'Category';
   if (r.name === 'ws') return wsById(r.arg)?.title || 'Workstream';
   if (r.name === 'autopilot') return AUTOPILOT.title;
   return OTHER.find((o) => o.id === r.name)?.title || CFG.product_name;
 }
-const isListRoute = () => S.route.name === 'view' || S.route.name === 'cat';
+const isListRoute = () => (S.route.name === 'view' && S.route.arg !== 'portfolio') || S.route.name === 'cat';
 const listName = () => (S.route.name === 'cat' ? 'cat:' + S.route.arg : S.route.arg);
 
 export function renderHeader(model) {
@@ -181,7 +184,7 @@ export function renderHeader(model) {
   html += `<button class="btn primary" data-act="newmenu" aria-haspopup="menu" aria-label="New" title="New">${icon('plus')}<span class="bl">New</span></button>`;
   if (top._sig !== html) { top._sig = html; top.innerHTML = html; }
   let th = '';
-  if (r.name === 'view') th = VIEWS.map((v, i) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
+  if (r.name === 'view' && r.arg !== 'portfolio') th = VIEWS.map((v, i) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
   tabs.hidden = !th;
   if (tabs._sig !== th) { tabs._sig = th; tabs.innerHTML = th; }
   const fb = $('#filterbar'); const inp = $('#filter-input');
@@ -222,7 +225,7 @@ function reconcile(container, items) {
 
 export function renderBody(model) {
   const body = $('#list'); const r = S.route;
-  const mode = isListRoute() ? (S.mode === 'board' ? 'board' : 'list') : r.name;
+  const mode = isListRoute() ? (S.mode === 'board' ? 'board' : 'list') : (r.name === 'view' && r.arg === 'portfolio' ? 'portfolio' : r.name);
   if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' ? 'group' : 'listbox'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
@@ -338,6 +341,7 @@ const wsLinkT = (id, title) => `<a class="lk" href="#/view/all?peek=${Number(id)
 function pageHtml(name) {
   if (name === 'cost') return costHtml();
   if (name === 'autopilot') return autopilotHtml();
+  if (name === 'portfolio') return portfolioHtml();
   const tbl = { drafts: 'messages', approvals: 'approvals', decisions: 'decisions', risks: 'risks' }[name];
   const rows = tbl ? listRows(tbl) : null;
   const loading = (what, ic) => emptyState(`Loading ${what}`, 'Reading the tracker.', ic);
@@ -372,7 +376,7 @@ export const AP_GROUPS = [
   { id: 'nudge', label: 'Nudges due', kinds: ['nudge_due', 'waiting_too_long'], note: 'Someone has had it long enough. Autopilot can draft the nudge for you to send.', btn: 'Draft nudge' },
   { id: 'approval', label: 'Stuck approvals', kinds: ['approval_stuck'], note: 'An approval has been pending past the limit.', btn: 'Draft nudge' },
   { id: 'spec', label: 'Ready to archive', kinds: ['spec_ready'], note: 'Every task of an OpenSpec change is done. Check the evidence, then archive it.', btn: 'Accept' },
-  { id: 'due', label: 'Due soon', kinds: ['due_soon', 'overdue'], note: 'Dates inside the next two working days, or already past.', btn: 'Move date…' },
+  { id: 'due', label: 'Due soon', kinds: ['due_soon', 'overdue', 'over_limit'], note: 'Dates inside the next two working days or already past, and items over their hours limit.', btn: 'Move date…' },
   { id: 'quiet', label: 'Gone quiet', kinds: ['stale'], note: 'No activity for longer than the stale limit.', btn: 'Park…' },
   { id: 'noreply', label: 'No reply yet', kinds: ['no_reply'], note: 'Sent messages with no answer and nudges used up.', btn: 'Draft nudge' },
 ];
@@ -392,7 +396,7 @@ function sugRow(r) {
   return `<div class="sug2" role="listitem" tabindex="0" data-sid="${r.id}" data-kind="${esc(r.kind)}" aria-label="${esc(r.title)}"><span class="c-pri">${prioGlyph(r.priority, r.priority === 'P1')}</span>
     <span class="c-main"><span class="m-title" title="${esc(r.title)}">${esc(r.title)}</span>${sub ? `<span class="m-sub">${sub}</span>` : ''}</span>
     <span class="c-lead">${chip}</span>
-    <span class="s-acts"><button class="btn sm s-primary" data-act="sug-primary" data-id="${r.id}" title="${esc(r.action || '')}">${esc(g ? g.btn : 'Accept')}</button><button class="ibtn s-ib" data-act="sug-snooze" data-id="${r.id}" aria-label="Snooze" title="Snooze" aria-haspopup="menu">${icon('snooze')}</button><button class="ibtn s-ib" data-act="sug-dismiss" data-id="${r.id}" aria-label="Dismiss" title="Dismiss">${icon('close')}</button></span></div>`;
+    <span class="s-acts"><button class="btn sm s-primary" data-act="sug-primary" data-id="${r.id}" title="${esc(r.action || '')}">${esc(k.btn || (g ? g.btn : 'Accept'))}</button><button class="ibtn s-ib" data-act="sug-snooze" data-id="${r.id}" aria-label="Snooze" title="Snooze" aria-haspopup="menu">${icon('snooze')}</button><button class="ibtn s-ib" data-act="sug-dismiss" data-id="${r.id}" aria-label="Dismiss" title="Dismiss">${icon('close')}</button></span></div>`;
 }
 const apHead = () => {
   const lt = S.board?.last_tick; const clock = lt ? new Date(lt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';

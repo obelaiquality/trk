@@ -27,6 +27,7 @@ export const VIEWS = [
   { id: 'parked', title: 'Parked', icon: 'parked' },
 ];
 // Autopilot suggestions (GET /api/views/autopilot): a page of their own, not a workstream list.
+export const PORTFOLIO = { id: 'portfolio', title: 'Portfolio', icon: 'coin' };
 export const AUTOPILOT = { id: 'autopilot', title: 'Autopilot', icon: 'autopilot' };
 export const AP_KINDS = {
   stale: { label: 'Stale', icon: 'stale' }, due_soon: { label: 'Due soon', icon: 'calendar' }, overdue: { label: 'Overdue', icon: 'alert', bad: true },
@@ -34,6 +35,7 @@ export const AP_KINDS = {
   nudge_due: { label: 'Nudge due', icon: 'send' }, no_reply: { label: 'No reply', icon: 'send' },
   approved_not_sent: { label: 'Approved, not sent', icon: 'mail' }, approval_stuck: { label: 'Approval stuck', icon: 'shield' },
   spec_ready: { label: 'Ready to archive', icon: 'check' },
+  over_limit: { label: 'Over the limit', icon: 'alert', bad: true, btn: 'Got it' },
 };
 export const apCount = () => (S.viewRows.autopilot ? S.viewRows.autopilot.length : (S.board?.views?.autopilot ?? 0));
 export const OTHER = [

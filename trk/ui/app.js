@@ -1,5 +1,5 @@
 // Orchestrator app: boot, routing, data, actions, keyboard. One ES module plus helpers in ./js/.
-import { CFG, applyConfig, S, $, $$, esc, icon, get, send, slug, VIEWS, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
+import { CFG, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, VIEWS, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
 import { autoGrow, growAll, openIconGrid, toast, pushUndo, openPicker, openPalette, openMenu, closeLayer } from './js/ui.js';
 import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
@@ -67,8 +67,8 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [board, ap, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
-    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
+    const [board, ap, roa, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
+    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
     VIEW_NAMES.forEach((n, i) => { S.viewRows[n] = rows[i]; });
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
@@ -182,7 +182,16 @@ async function newWs(title, catIn) {
   catch (e) { toast(`The workstream was not created. ${e.message}.`, { error: true, retry: () => newWs(title, catIn) }); }
 }
 async function afterWrite(id) { try { S.details.set(id, await get('/api/ws/' + id)); } catch { /* ignore */ } await refresh(); }
-async function toggleItem(itemId) {
+// return on attention: one field of an item, or the answer to the weekly estimate note
+async function roaSet(itemId, field, value) {
+  try { await write('PATCH', '/api/items/' + itemId, { [field]: value }); await afterWrite(ctxWs()); }
+  catch (e) { toast(`The answer did not save. ${e.message}.`, { error: true }); }
+}
+async function roaLearn(category, action) {
+  try { S.roa = await write('POST', '/api/roa/learn', { category, action }); renderAll(); toast(action === 'accept' ? `Planning with the new factor for ${category}` : 'Dismissed'); }
+  catch (e) { toast(`That did not save. ${e.message}.`, { error: true }); }
+}
+async function toggleItem(itemId, at) {
   const id = ctxWs(); const d = S.details.get(id); const it = d?.items?.find((x) => x.id === itemId); if (!it) return;
   const was = it.status; const now = was === 'done' || was === 'dropped' ? 'open' : 'done';
   it.status = now; renderAll();
@@ -190,6 +199,10 @@ async function toggleItem(itemId) {
   catch (e) { it.status = was; renderAll(); toast(`The item did not save. ${e.message}.`, { error: true }); return; }
   pushUndo({ label: `${now === 'done' ? 'Marked done' : 'Reopened'}: ${it.title}`, back: async () => { await write('PATCH', '/api/items/' + itemId, { status: was }); await afterWrite(id); return true; }, forward: async () => { await write('PATCH', '/api/items/' + itemId, { status: now }); await afterWrite(id); return true; } });
   toast(`${now === 'done' ? 'Marked done' : 'Reopened'}: ${it.title}`, { undo: true }); refresh();
+  if (now === 'done') askText(at || { x: 240, y: 160 }, 'About how many hours did it take?', 'Hours, for example 1.5 (optional)', (v) => {
+    const h = Number(v); if (!Number.isFinite(h) || h < 0) { toast('Type hours as a number, for example 1.5', { error: true }); return; }
+    roaSet(itemId, 'actual_hours', String(h));
+  });
 }
 async function patchMsg(id, patch, label) {
   try { await write('PATCH', '/api/messages/' + id, patch); S.draftEdit = null; await refresh(); if (S.route.name === 'ws' || S.peek) { const c = ctxWs(); if (c) await afterWrite(c); } toast(label); }
@@ -381,6 +394,7 @@ function onEnterField(e, t) {
   if (kind === 'next') { if (v !== (t.dataset.orig || '')) applyPatches([[id, { next_step: v || null }]], `Set next step of "${wsById(id).title}"`); t.blur(); }
   else if (kind === 'add-item') { t.value = ''; addItem(id, v); }
   else if (kind === 'add-note') { t.value = ''; addNote(id, v); }
+  else if (kind === 'roa-hours') { if (v) roaSet(Number(t.dataset.id), 'roa_hours', v); }
   else if (kind === 'draft-save') draftAction('draft-save', Number(t.dataset.id), v);
 }
 
@@ -460,7 +474,11 @@ function onClick(e) {
     case 'copy': copyText(a.dataset.text, 'Copied', a); break;
     case 'copylink': copyLink(); break;
     case 'session-link': linkSession(a.dataset.session, a.dataset.item ? Number(a.dataset.item) : null, Number(a.dataset.ws)); break;
-    case 'item-toggle': toggleItem(id); break;
+    case 'item-toggle': toggleItem(id, atEl(a)); break;
+    case 'roa-open': S.roaOpen = S.roaOpen === id ? null : id; renderAll(); break;
+    case 'roa-more': S.roaMore = !S.roaMore; renderAll(); break;
+    case 'roa-set': roaSet(id, a.dataset.f, a.dataset.v); break;
+    case 'roa-learn': roaLearn(a.dataset.cat, a.dataset.do); break;
     case 'sug-primary': case 'sug-snooze': case 'sug-dismiss': sugAct(id, act.slice(4), atEl(a)); break;
     case 'ap-tick': runTick(); break;
     case 'draft-approve': case 'draft-sent': case 'draft-reply': case 'draft-cancel': draftAction(act, id); break;
@@ -492,7 +510,7 @@ function snoozeMenu(id, at, restore) {
 function sugMenu(id, at) {
   const f = apRow(id); if (!f) return [];
   const g = AP_GROUPS.find((x) => x.kinds.includes(f.row.kind));
-  return [{ label: g ? g.btn : 'Accept', icon: 'check', run: () => sugPrimary(id, at) },
+  return [{ label: AP_KINDS[f.row.kind]?.btn || (g ? g.btn : 'Accept'), icon: 'check', run: () => sugPrimary(id, at) },
     { label: 'Snooze', icon: 'snooze', children: [['Tomorrow', 1], ['In 3 days', 3]].map(([l, n]) => ({ label: l, run: () => sugApply(f.row, f.idx, { snooze_until: addDays(S.today, n) }, true, `Snoozed "${apTitle(f.row)}" until ${addDays(S.today, n)}`) })).concat([{ label: 'Next Monday', run: () => sugApply(f.row, f.idx, { snooze_until: nextMonday() }, true, `Snoozed "${apTitle(f.row)}" until ${nextMonday()}`) }]) },
     { label: 'Dismiss', icon: 'close', run: () => sugApply(f.row, f.idx, { status: 'dismissed' }, true, `Dismissed "${apTitle(f.row)}"`) },
     { sep: true }, { label: 'Open workstream', icon: 'folder', disabled: f.row.ws_id == null, run: () => openPeekFor(f.row.ws_id) }];

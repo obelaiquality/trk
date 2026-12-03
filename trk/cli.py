@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -41,10 +41,13 @@ ENUMS = {
     ('commitments', 'status'): ['open', 'kept', 'late', 'dropped'],
     ('runs', 'outcome'): ['pass', 'fail', 'partial'],
     ('suggestions', 'kind'): ['stale', 'due_soon', 'overdue', 'waiting_too_long', 'nudge_due', 'approved_not_sent',
-                              'no_reply', 'blocker', 'approval_stuck', 'spec_ready'],
+                              'no_reply', 'blocker', 'approval_stuck', 'spec_ready', 'over_limit'],
     ('suggestions', 'route_model'): ['haiku', 'sonnet', 'opus', 'fable'],
     ('suggestions', 'status'): ['open', 'accepted', 'dismissed', 'done', 'expired'],
     ('sessions', 'link_source'): ['work', 'key', 'repo', 'manual'],
+    ('items', 'roa_chance'): ['unlikely', 'maybe', 'likely'],
+    ('items', 'roa_undo'): ['easy', 'costly', 'one-way'],
+    ('items', 'roa_know'): ['day', 'week', 'month', 'later'],
     ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
 }
 
@@ -71,6 +74,9 @@ DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'close
              'snooze_until'}
 TS_COLS = {'sent_at', 'reply_at', 'closed_at'}  # timestamps: must start with a real YYYY-MM-DD date
 READONLY = {'created_at', 'updated_at'}
+# integer choices (return on attention) and the numeric columns that must be above zero or not below it
+INT_ENUMS = {('items', 'roa_worth'): (1, 3, 10, 30, 100), ('items', 'roa_opens'): (0, 3, 10)}
+REAL_MIN = {('items', 'roa_hours'): (0, False), ('items', 'actual_hours'): (0, True)}  # (bound, bound allowed)
 MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 DEFAULT_CATEGORIES = ['Product', 'Engineering', 'Operations', 'People', 'Admin']
 DEFAULT_SOURCES = ['chat', 'email', 'docs', 'tracker', 'code', 'meeting', 'session', 'me', 'other']
@@ -84,7 +90,7 @@ CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'dia
                   'half', 'quarter', 'dots2', 'dots3', 'grid4', 'bars', 'cross', 'plus_circle', 'chevron', 'lines', 'concentric',
                   'split', 'dotted', 'star']
 # notes keys that hold settings or caches, not prose: render skips them
-SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run')
+SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run', 'roa')
 HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 
 
@@ -140,15 +146,22 @@ def config():
             raise TrkError('config: cannot read %s: %s' % (path, e))
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
-    known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled'}
+    known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
+             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
     cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
-           'approval_types': list(DEFAULT_APPROVAL_TYPES)}
+           'approval_types': list(DEFAULT_APPROVAL_TYPES),
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0}
     for k, v in data.items():
+        if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e9:
+                raise TrkError('config: %s must be a number above zero' % k)
+            cfg[k] = float(v)
+            continue
         if k in ('me', 'product_name'):
             if not isinstance(v, str) or not v.strip() or '\0' in v:
                 raise TrkError('config: %s must be a non-empty string' % k)
@@ -500,8 +513,13 @@ def ddl_v3(db):
 def ddl_v4(db):
     """v4: the suggestion kind 'spec_ready'. SQLite cannot change a CHECK, so an older suggestions table is rebuilt
     with the same columns and rows. Nothing else references it. Idempotent."""
+    rebuild_suggestions(db, 'spec_ready')
+
+
+def rebuild_suggestions(db, kind):
+    """Rebuild the suggestions table (same columns and rows, current CHECKs) unless its CHECK already names kind."""
     row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='suggestions'").fetchone()
-    if row is None or 'spec_ready' in (row[0] or ''):
+    if row is None or kind in (row[0] or ''):
         return
     cols = ','.join(r[1] for r in db.execute('PRAGMA table_info(suggestions)'))
     db.execute('DROP TABLE IF EXISTS suggestions_new')
@@ -525,7 +543,25 @@ def ddl_v5(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix_ses_item ON sessions(item_id)')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5}
+def ddl_v6(db):
+    """v6: return on attention. items gets roa_worth, roa_chance, roa_hours, roa_undo (default easy), roa_know (default
+    week), roa_opens (default 0) and actual_hours, each with a CHECK; and the suggestion kind 'over_limit' (the
+    suggestions table is rebuilt when its CHECK lacks it). Idempotent."""
+    have = {r[1] for r in db.execute('PRAGMA table_info(items)')}
+    cols_ = (('roa_worth', 'INTEGER CHECK(roa_worth IS NULL OR roa_worth IN (1,3,10,30,100))'),
+             ('roa_chance', 'TEXT ' + chk('items', 'roa_chance')),
+             ('roa_hours', 'REAL CHECK(roa_hours IS NULL OR roa_hours > 0)'),
+             ('roa_undo', "TEXT DEFAULT 'easy' " + chk('items', 'roa_undo')),
+             ('roa_know', "TEXT DEFAULT 'week' " + chk('items', 'roa_know')),
+             ('roa_opens', 'INTEGER DEFAULT 0 CHECK(roa_opens IS NULL OR roa_opens IN (0,3,10))'),
+             ('actual_hours', 'REAL CHECK(actual_hours IS NULL OR actual_hours >= 0)'))
+    for col, ddl in cols_:
+        if col not in have:
+            db.execute('ALTER TABLE items ADD COLUMN %s %s' % (col, ddl))
+    rebuild_suggestions(db, 'over_limit')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6}
 
 
 def migrate(db):
@@ -663,6 +699,12 @@ def coerce(table, col, typ, val):
             raise TrkError('%s: %r is not a timestamp (YYYY-MM-DD...)' % (col, val))
         elif table == 'sessions' and col == 'uuid' and not is_uuid(val):
             raise TrkError('uuid: %r is not a session uuid' % val)
+    ie = INT_ENUMS.get((table, col))
+    if ie is not None and val not in ie:
+        raise TrkError('%s: %r is not one of %s' % (col, val, ', '.join(map(str, ie))))
+    rm = REAL_MIN.get((table, col))
+    if rm is not None and (val < rm[0] or (val == rm[0] and not rm[1])):
+        raise TrkError('%s: %r must be %s %s' % (col, val, 'at least' if rm[1] else 'above', rm[0]))
     en = enum_values(table, col)
     if en and val not in en:
         raise TrkError('%s: %r is not one of %s' % (col, val, ', '.join(en)))
@@ -1120,6 +1162,17 @@ def collect_suggestions(db, today_s, cfg):
                     'Finish it or move the date', 'sonnet', item_id=i['id'])
         except (ValueError, TypeError, IndexError):
             continue
+
+    if db.execute("SELECT 1 FROM items WHERE roa_hours IS NOT NULL AND actual_hours IS NOT NULL AND status IN ('open','waiting') LIMIT 1").fetchone():
+        from trk import roa  # only when some open item has both an estimate and hours used
+        for i in db.execute("SELECT * FROM items WHERE status IN ('open','waiting') AND roa_hours IS NOT NULL AND actual_hours IS NOT NULL"):
+            try:  # one bad row (a crafted value in a REAL column) must not stop the whole tick
+                if roa.over_limit(i['actual_hours'], i['roa_hours']) and (i['ws_id'] is None or i['ws_id'] in wsr):
+                    add('over_limit', 'items', i['id'], i['ws_id'], i['title'],
+                        'Over the limit: %s of %s h used' % (roa.hrs(i['actual_hours']), roa.hrs(i['roa_hours'])),
+                        'Stop, re-plan or carry on', 'sonnet', item_id=i['id'])
+            except (ValueError, TypeError, IndexError):
+                continue
 
     for m in db.execute("SELECT * FROM messages WHERE status IN ('sent','approved')"):
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
@@ -1761,6 +1814,8 @@ def cmd_hook(args):
     """Claude Code hook: one JSON object on stdin. Never raises and always exits 0, so it cannot block a session."""
     if '--install' in args:
         print(json.dumps(hook_snippet(), indent=2))
+        if not os.path.exists(db_path()):
+            sys.stderr.write('warning: %s does not exist; set TRK_DB or run trk init first\n' % db_path())
         sys.stderr.write('Paste this into .claude/settings.json (this project) or ~/.claude/settings.json (every project); '
                          'merge it with any existing "hooks" key. trk does not edit that file.\n')
         return
@@ -3102,6 +3157,8 @@ def serve(port, open_browser=False):
                         return self.jsend(200, api_events(db, urllib.parse.parse_qs(u.query)))
                     if path == '/api/suggestions':
                         return self.jsend(200, api_suggestions(db, urllib.parse.parse_qs(u.query)))
+                    if path == '/api/roa':
+                        return self.jsend(200, api_roa(db))
                     if path == '/api/sessions':
                         return self.jsend(200, api_sessions(db, urllib.parse.parse_qs(u.query)))
                     if path.startswith('/api/list/'):
@@ -3231,6 +3288,8 @@ def serve(port, open_browser=False):
                 with Tx(db):
                     update_row(db, t, int(rid), data, A)
                 return self.jsend(200, dict(db.execute('SELECT * FROM %s WHERE id=?' % t, (int(rid),)).fetchone()))
+            if res == 'roa' and m == 'POST' and rid == 'learn':
+                return self.jsend(200, post_roa_learn(db, data, A))
             if res == 'tick' and m == 'POST' and rid is None:
                 if data:
                     raise TrkError('POST /api/tick takes no body')
@@ -3263,7 +3322,7 @@ def serve(port, open_browser=False):
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
-            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'sessions', 'category-icons', 'tick') else 404,
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
                      'no such write endpoint')
 
         do_POST = write
@@ -3290,6 +3349,72 @@ def serve(port, open_browser=False):
         pass
     finally:
         srv.server_close()
+
+
+# ---------------------------------------------------------------- return on attention (see docs/ROA.md)
+
+def roa_settings():
+    cfg = config()
+    return {k: cfg[k] for k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle')}
+
+
+def api_roa(db):
+    from trk import roa
+    d = roa.portfolio(db, roa_settings())
+    d['learn'] = roa.learn(db)
+    return d
+
+
+def post_roa_learn(db, data, actor):
+    """POST /api/roa/learn {category, action: accept|dismiss}. Logs one note event."""
+    from trk import roa
+    extra = set(data) - {'category', 'action'}
+    if extra or not isinstance(data.get('category'), str):
+        raise TrkError('POST /api/roa/learn takes category and action')
+    with Tx(db):
+        try:
+            text = roa.answer(db, data['category'], data.get('action'))
+        except ValueError as e:
+            raise TrkError(str(e))
+        add_event(db, None, None, actor, None, 'note', text)
+    return api_roa(db)
+
+
+def cmd_roa(args):
+    pos, opts = parse(args, bools=('json',))
+    if pos:
+        raise UsageError('usage: trk roa [--json]')
+    from trk import roa
+    d = roa.portfolio(connect(), roa_settings())
+    if opts.get('json'):
+        return jprint(d)
+    b = d['budget']
+    print('%s of %s h used' % (roa.fmt(b['used']), roa.hrs(b['limit'])))
+    last = max((n for n, r in enumerate(d['rows']) if r['call'] == 'Fund'), default=-1)
+    if d['rows'] and last < 0:
+        print('  ---- %s h this week ----' % roa.hrs(b['limit']))
+    for n, r in enumerate(d['rows']):
+        print('%6s  %-5s %6s h  item:%-4d %s' % (roa.fmt(r['score']), r['call'], roa.fmt(r['hours']), r['id'], trunc(r['title'], 60)))
+        if n == last and n + 1 < len(d['rows']):
+            print('  ---- %s h this week ----' % roa.hrs(b['limit']))
+    if not d['rows']:
+        print('(no scored items; try: trk set item:N roa_worth=10 roa_chance=likely roa_hours=1)')
+    if d['unscored']:
+        print('%d open item%s not scored yet.' % (d['unscored'], ' is' if d['unscored'] == 1 else 's are'))
+
+
+def cmd_learn(args):
+    pos, opts = parse(args, bools=('json',))
+    if pos:
+        raise UsageError('usage: trk learn [--json]')
+    from trk import roa
+    rows = roa.learn(connect())
+    if opts.get('json'):
+        return jprint({'proposals': rows})
+    if not rows:
+        return print('(no estimate note this week)')
+    for r in rows:
+        print('%s\n%s' % (r['text'], r['ask']))
 
 
 def cmd_ui(args):
@@ -3409,9 +3534,13 @@ def fill_demo(db):
         (10, 'Write the quarterly summary', 'todo', 'P3', None, D(8), 'me'),
         (11, 'Send a reminder to the four stragglers', 'followup', 'P3', 'Taylor', D(2), 'chat'),
     ]
+    scores = {0: (10, 'likely', 2), 1: (3, 'maybe', 4), 2: (30, 'likely', 1), 3: (3, 'likely', 0.5),
+              5: (10, 'likely', 0.5), 7: (10, 'maybe', 8), 8: (3, 'unlikely', 5)}  # demo return-on-attention answers
     item_ids = []
-    for wi, title, kind, pri, owner, due, source in items:
+    for n, (wi, title, kind, pri, owner, due, source) in enumerate(items):
         f = dict(ws_id=w(wi), title=title, kind=kind, priority=pri, due=due, source=_pick(src, source))
+        if n in scores:
+            f.update(roa_worth=scores[n][0], roa_chance=scores[n][1], roa_hours=scores[n][2])
         if owner:
             f['owner'] = owner
         item_ids.append(mk('items', **{k: v for k, v in f.items() if v is not None}))
@@ -3550,6 +3679,7 @@ USAGE = """usage: trk <command> [args]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  roa [--json] | learn [--json]
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
 
@@ -3557,7 +3687,8 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
-            'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link}
+            'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
+            'roa': cmd_roa, 'learn': cmd_learn}
 
 
 def main(argv=None):

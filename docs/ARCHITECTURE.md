@@ -77,6 +77,8 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 
 `trk/openspec.py` (stdlib only, read only) reads a workstream's `openspec/` folder: `spec_root` resolves the `repo` path, `summary` lists changes, tasks, specs and archived changes, and `validate` runs `openspec validate` on request. `trk spec` prints it, `collect_suggestions` uses it for `spec_ready`, and `GET /api/ws/<id>` returns it as `spec`. The module is imported lazily, only when some repo is a local path. See [OPENSPEC.md](OPENSPEC.md).
 
+`trk/roa.py` (stdlib only, lazily imported, no import of `cli`) holds the return-on-attention formula, the Fund/Later/Cut call, the budget line and the weekly estimate note. The commands `trk roa` and `trk learn`, `GET /api/roa`, `POST /api/roa/learn` and the `over_limit` tick rule call it; the item fields go through `create_row` and `update_row` like any other. See [ROA.md](ROA.md).
+
 `trk/links.py` (stdlib only, read only, lazily imported) decides which item a session belongs to: `find_keys`, `item_keys`, `git_branch` (reads `.git/HEAD`, no subprocess) and `resolve`. The commands that store a link (`trk work`, `trk hook`, `trk link`, the `usage-sync` backfill, `PATCH /api/sessions/<id>`) all go through `link_session` in `cli.py`, which uses `update_row` and logs one event. See [SESSIONS.md](SESSIONS.md).
 
 ## HTTP API (`trk ui`)
