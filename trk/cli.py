@@ -1761,6 +1761,8 @@ def cmd_hook(args):
     """Claude Code hook: one JSON object on stdin. Never raises and always exits 0, so it cannot block a session."""
     if '--install' in args:
         print(json.dumps(hook_snippet(), indent=2))
+        if not os.path.exists(db_path()):
+            sys.stderr.write('warning: %s does not exist; set TRK_DB or run trk init first\n' % db_path())
         sys.stderr.write('Paste this into .claude/settings.json (this project) or ~/.claude/settings.json (every project); '
                          'merge it with any existing "hooks" key. trk does not edit that file.\n')
         return

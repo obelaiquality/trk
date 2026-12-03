@@ -458,6 +458,15 @@ class TestHook(Base):
         self.assertIn('.claude/settings.json', err)
         self.assertEqual(set(os.listdir(self.tmp)), before)
 
+    def test_install_warns_when_the_database_file_is_missing(self):
+        code, out, err = self.cli('hook', '--install')
+        self.assertNotIn('does not exist', err)  # setUp ran trk init
+        os.remove(self.db_file)
+        code, out, err = self.cli('hook', '--install')
+        self.assertEqual(code, 0)
+        self.assertIn('warning: %s does not exist; set TRK_DB or run trk init first' % self.db_file, err)
+        self.assertIn('hooks', json.loads(out))
+
 
 class TestWork(Base):
     which = staticmethod(lambda n: '/opt/bin/claude' if n == 'claude' else None)
