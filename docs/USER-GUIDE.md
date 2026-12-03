@@ -186,6 +186,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "categories": ["Product", "Engineering", "Operations", "People", "Admin"],
   "sources": ["chat", "email", "docs", "tracker", "code", "meeting", "session", "me", "other"],
   "approval_types": ["legal", "privacy", "security", "manager", "owner", "finance", "other"],
+  "channels": ["chat", "email", "docs", "tracker", "other"],
+  "deploy_methods": ["merge", "pipeline", "manual", "other"],
   "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]}
 }
 ```
@@ -197,6 +199,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `categories` | Allowed values for a workstream's `category`. They become the sidebar groups. | Product, Engineering, Operations, People, Admin |
 | `sources` | Allowed values for an item's `source`. | chat, email, docs, tracker, code, meeting, session, me, other |
 | `approval_types` | Allowed values for an approval's `type`. | legal, privacy, security, manager, owner, finance, other |
+| `channels` | Allowed values for a message's `channel`. | chat, email, docs, tracker, other |
+| `deploy_methods` | Allowed values for a deploy's `method`. | merge, pipeline, manual, other |
 | `work_classes` | Which work classes go to which model for `trk route`. Keys are `haiku`, `sonnet`, `opus` and `fable`; each is a list of class names. A tier's list replaces the default list for that tier. | See the class table below |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 

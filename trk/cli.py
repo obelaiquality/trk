@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -32,13 +32,11 @@ ENUMS = {
     ('items', 'kind'): ['ask', 'todo', 'followup', 'approval', 'decision', 'review'],
     ('items', 'priority'): ['P1', 'P2', 'P3'],
     ('items', 'status'): ['open', 'waiting', 'done', 'dropped'],
-    ('messages', 'channel'): ['chat', 'email', 'docs', 'tracker', 'other'],
     ('messages', 'status'): ['draft', 'approved', 'sent', 'replied', 'superseded', 'parked'],
     ('stakeholders', 'role'): ['owner', 'sponsor', 'approver', 'contributor', 'informed'],
     ('approvals', 'status'): ['pending', 'approved', 'declined', 'withdrawn'],
     ('decisions', 'status'): ['open', 'decided', 'reversed'],
     ('dependencies', 'type'): ['person', 'system', 'approval', 'other'],
-    ('deploys', 'method'): ['merge', 'pipeline', 'manual', 'other'],
     ('risks', 'likelihood'): ['low', 'medium', 'high'],
     ('risks', 'impact'): ['low', 'medium', 'high'],
     ('risks', 'status'): ['open', 'closed'],
@@ -84,10 +82,13 @@ REAL_MIN = {('items', 'roa_hours'): (0, False), ('items', 'actual_hours'): (0, T
 MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 DEFAULT_CATEGORIES = ['Product', 'Engineering', 'Operations', 'People', 'Admin']
 DEFAULT_SOURCES = ['chat', 'email', 'docs', 'tracker', 'code', 'meeting', 'session', 'me', 'other']
+DEFAULT_CHANNELS = ['chat', 'email', 'docs', 'tracker', 'other']
+DEFAULT_DEPLOY_METHODS = ['merge', 'pipeline', 'manual', 'other']
 DEFAULT_APPROVAL_TYPES = ['legal', 'privacy', 'security', 'manager', 'owner', 'finance', 'other']
 # (table, column) -> config key: these enums come from the config, checked in Python at write time
 CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources',
-                ('approvals', 'type'): 'approval_types'}
+                ('approvals', 'type'): 'approval_types', ('messages', 'channel'): 'channels',
+                ('deploys', 'method'): 'deploy_methods'}
 # abstract category marks (drawn in ui/icons.js): the app picks one by the category's position; a stored choice
 # (notes key 'category_icons', set with PATCH /api/category-icons) overrides it. No mark carries a meaning.
 CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'diamond', 'hexagon', 'pentagon', 'octagon', 'ring',
@@ -219,14 +220,15 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
+             'channels', 'deploy_methods',             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
     cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
-           'approval_types': list(DEFAULT_APPROVAL_TYPES),
+           'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
+           'deploy_methods': list(DEFAULT_DEPLOY_METHODS),
            'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0}
     for k, v in data.items():
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
@@ -481,9 +483,9 @@ END;
         ws_conf=c('workstreams', 'confidence'), ws_pri=c('workstreams', 'priority'),
         ws_dc=c('workstreams', 'data_class'),
         it_kind=c('items', 'kind'), it_pri=c('items', 'priority'), it_status=c('items', 'status'),
-        m_chan=c('messages', 'channel'), m_status=c('messages', 'status'),
+        m_chan='', m_status=c('messages', 'status'),
         sh_role=c('stakeholders', 'role'), ap_status=c('approvals', 'status'),
-        de_status=c('decisions', 'status'), dp_type=c('dependencies', 'type'), dy_method=c('deploys', 'method'),
+        de_status=c('decisions', 'status'), dp_type=c('dependencies', 'type'), dy_method='',
         rk_l=c('risks', 'likelihood'), rk_i=c('risks', 'impact'), rk_status=c('risks', 'status'),
         cm_status=c('commitments', 'status'), ev_kind=c('events', 'kind'))
 
@@ -633,7 +635,39 @@ def ddl_v6(db):
     rebuild_suggestions(db, 'over_limit')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6}
+def drop_check(db, table, col):
+    """Rebuild table without the CHECK on col (SQLite cannot drop one), keeping columns, rows, indexes and triggers.
+    No-op when the table has no such CHECK. Runs inside the migration's transaction; foreign keys are checked at commit."""
+    import re
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    if row is None or not row[0]:
+        return
+    pat = r'\s*CHECK\(%s IS NULL OR %s IN \([^)]*\)\)' % (col, col)
+    new_sql = re.sub(pat, '', row[0], count=1)
+    if new_sql == row[0]:
+        return
+    new_sql = re.sub(r'^CREATE TABLE (IF NOT EXISTS )?"?%s"?' % table, 'CREATE TABLE %s_new' % table, new_sql, count=1)
+    attached = [r[0] for r in db.execute("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') "
+                                         'AND sql IS NOT NULL', (table,)).fetchall()]
+    names = ','.join(r[1] for r in db.execute('PRAGMA table_info(%s)' % table))
+    db.execute('PRAGMA defer_foreign_keys=ON')
+    db.execute('DROP TABLE IF EXISTS %s_new' % table)
+    db.execute(new_sql)
+    db.execute('INSERT INTO %s_new(%s) SELECT %s FROM %s' % (table, names, names, table))
+    db.execute('DROP TABLE %s' % table)
+    db.execute('ALTER TABLE %s_new RENAME TO %s' % (table, table))
+    for sql in attached:
+        db.execute(sql)
+
+
+def ddl_v7(db):
+    """v7: messages.channel and deploys.method come from the config (keys channels and deploy_methods), like categories
+    and sources, so their CHECKs go. The write path checks them. Idempotent."""
+    drop_check(db, 'messages', 'channel')
+    drop_check(db, 'deploys', 'method')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7}
 
 
 def migrate(db):
@@ -3644,6 +3678,7 @@ def fill_demo(db):
     who = me(db)
     cats = cfg['categories']
     src, apt = cfg['sources'], cfg['approval_types']
+    chn, dym = cfg['channels'], cfg['deploy_methods']
     C = lambda i: cats[i % len(cats)]
     A = 'demo'
     mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1')
@@ -3741,7 +3776,7 @@ def fill_demo(db):
         (6, 'Riley', 'chat', 'Which dashboards do you still use?', None, 'parked', None),
     ]
     for wi, to, chan, subj, body, status, sent in msgs:
-        f = dict(ws_id=w(wi), to_person=to, channel=chan, subject=subj, status=status)
+        f = dict(ws_id=w(wi), to_person=to, channel=_pick(chn, chan), subject=subj, status=status)
         if subj == 'CI cache budget question':
             f['nudge_count'] = 3  # nudged three times already: autopilot says chase another way
         if body:
@@ -3780,9 +3815,9 @@ def fill_demo(db):
     late = mk('commitments', ws_id=w(5), who='Taylor', what='Share the CI profiling notes', to_whom='Alex', by_date=D(-3))
     update_row(db, 'commitments', late, {'status': 'late'}, A)
 
-    mk('deploys', ws_id=w(5), app='ci-config', env='ci', sha='a1b2c3d', method='merge', at=_ts_ago(2), verified=1, check_text='Build time fell from 14 to 9 minutes')
-    mk('deploys', ws_id=w(13), app='docs-site', env='prod', sha='9f8e7d6', method='pipeline', at=_ts_ago(4), verified=1, check_text='All pages return 200')
-    mk('deploys', ws_id=w(1), app='mobile-app', env='staging', sha='c0ffee1', method='manual', at=_ts_ago(1), verified=0)
+    mk('deploys', ws_id=w(5), app='ci-config', env='ci', sha='a1b2c3d', method=_pick(dym, 'merge'), at=_ts_ago(2), verified=1, check_text='Build time fell from 14 to 9 minutes')
+    mk('deploys', ws_id=w(13), app='docs-site', env='prod', sha='9f8e7d6', method=_pick(dym, 'pipeline'), at=_ts_ago(4), verified=1, check_text='All pages return 200')
+    mk('deploys', ws_id=w(1), app='mobile-app', env='staging', sha='c0ffee1', method=_pick(dym, 'manual'), at=_ts_ago(1), verified=0)
 
     # synthetic sessions with their token and cost numbers. They have no uuid, so `trk usage-sync` never reads a real
     # transcript for them and never overwrites these numbers.
