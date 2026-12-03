@@ -159,6 +159,15 @@ class TestHookInstall(Base):
         for c in cmds.values():
             self.assertTrue(c.startswith('TRK_DB=') and c.endswith(' hook'), c)
 
+    def test_absolute_form_when_TRK_DB_names_another_board(self):
+        db = os.path.join(self.mkdir(self.tmp, 'a'), 'tracker.db')
+        os.environ['TRK_DB'] = db
+        self.cli('init')
+        os.environ['TRK_DB'] = os.path.join(self.tmp, 'other.db')
+        with mock.patch('shutil.which', return_value='/usr/bin/trk'):
+            cmds, err = self.snippet_commands()
+        self.assertTrue(all(c.startswith('TRK_DB=') and 'other.db' in c for c in cmds.values()), cmds)
+
     def test_absolute_form_without_a_default_and_the_missing_warning_stays(self):
         os.environ['TRK_DB'] = os.path.join(self.tmp, 'nope.db')
         with mock.patch('shutil.which', return_value='/usr/bin/trk'):

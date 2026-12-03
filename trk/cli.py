@@ -1877,7 +1877,10 @@ def bare_hook_ok():
     """True when `trk hook` with no paths will find the tracker: a default is recorded, it exists, and trk is on the PATH."""
     import shutil
     d = read_default()
-    return bool(d and os.path.isfile(d) and shutil.which('trk'))
+    if not d or not os.path.isfile(d) or not shutil.which('trk'):
+        return False
+    chosen = DB or os.environ.get('TRK_DB')  # an explicit choice that is not the default must stay in the snippet
+    return not chosen or os.path.normpath(os.path.abspath(chosen)) == d
 
 
 def hook_snippet():

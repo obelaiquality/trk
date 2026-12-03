@@ -53,7 +53,7 @@ What the hook does, on each event:
 - Looks for evidence. A single key links the item and tells Claude which item it is on (`additionalContext`). A folder match links the workstream only if the session has none, and tells Claude the workstream. Anything else prints nothing.
 - Does nothing more once the session has an item, or once you unlinked it by hand.
 
-What it never does: store the prompt (only the matched key and ids are written), print an error to Claude, take more than about one second on a busy database (it skips), start a process, or exit non-zero. If there is no database it exits quietly. Typical run time is about 30 ms.
+What it never does: store the prompt (only the matched key and ids are written), print an error to Claude, take more than about one second on a busy database (it skips), start a process, or exit non-zero. If there is no database it exits quietly. Typical run time is about 30 ms with Python bytecode cached (about 65 ms when PYTHONDONTWRITEBYTECODE is set).
 
 ## Look and fix
 
