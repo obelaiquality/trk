@@ -15,6 +15,7 @@ Connectors are optional. With none connected, trk still works; say so and stop. 
 5. Merge the results into one file in the scratchpad or `./.sweep/ingest.json` (keys allowed: events, items, workstreams, messages, sessions, runs, deploys). Drop duplicates of items already on the board. Drop anything about a parked workstream except an event.
 6. Show the user a summary of what will change (counts and the top items). Then apply: `./bin/trk ingest <file.json>`. On a validation error, fix the offending field and rerun; do not hand-edit the database.
 7. List unlinked sessions with their suggestions (`./bin/trk sessions --unlinked`). Never link on a guess; a person links with `trk link`.
-8. Output the status table (use the `status` skill).
+8. Once a week, run `./bin/trk learn --json`. If it lists a proposal, mention it once in the status (the sentence and the question). Never accept or dismiss it for the user; the Portfolio page has the buttons.
+9. Output the status table (use the `status` skill).
 
 Rules: each fact must carry its source (put it in the event text or the item `source`). If two sources disagree, record both and ask. Never turn a sweep finding into a sent message; replies go through the `draft` skill and need approval.

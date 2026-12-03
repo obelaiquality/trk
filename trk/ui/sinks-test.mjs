@@ -10,6 +10,8 @@ globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const here = dirname(fileURLToPath(import.meta.url));
 const { rowInner } = await import('./js/rows.js');
 const { approvalGroups } = await import('./js/panel.js');
+const { portfolioHtml, scoreSection, scoreButton } = await import('./js/roa.js');
+const { S } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
 
@@ -49,10 +51,20 @@ t('approval groups escape titles', () => {
   clean(approvalGroups(rows, (id, title) => `<a href="#/ws/${Number(id)}">${title ? '' : ''}</a>`), 'approvals');
 });
 
+t('portfolio and score section escape stored text', () => {
+  const row = { id: 1, title: X, ws_id: 2, ws_title: X, category: X, score: 5.3, call: 'Fund', hours: 1.2, worth: 10, chance: X, hours_est: 1, factor: 1, tokens_usd: 20, actual_hours: 2, over_limit: true };
+  S.roa = { rows: [row, { ...row, id: 2, call: 'Cut', score: -0.6 }], budget: { used: 1.2, limit: 20, hurdle: 1 }, unscored: 2, learn: [{ category: X, text: X, ask: X, factor: 1.4, n: 5 }] };
+  clean(portfolioHtml(), 'portfolio');
+  S.roaMore = true;
+  clean(scoreSection({ id: 1, title: X, roa_worth: 10, roa_chance: 'likely', roa_hours: 3 }), 'score');
+  clean(scoreButton({ id: 1, title: X }), 'score button');
+  assert.ok(portfolioHtml().includes('\u22120.6'), 'true minus sign for a negative score');
+});
+
 // a crafted database can hold text in an INTEGER column (no STRICT tables): a foreign id in an href must go through Number()
 t('no raw id in an href (review ui-3)', () => {
   const allowed = new Set(['w.id', 'href', 'Number(id)', 'Number(r.ws_id)', 'Number(e.ws_id)', 'escape(url)']);
-  for (const f of ['js/list.js', 'js/rows.js', 'js/panel.js', 'js/md.js', 'js/ui.js', 'js/sidebar.js', 'app.js']) {
+  for (const f of ['js/list.js', 'js/rows.js', 'js/panel.js', 'js/roa.js', 'js/md.js', 'js/ui.js', 'js/sidebar.js', 'app.js']) {
     let src = '';
     try { src = readFileSync(join(here, f), 'utf8'); } catch { continue; }
     for (const mm of src.matchAll(/href="[^"]*\$\{([^}]*)\}/g)) {

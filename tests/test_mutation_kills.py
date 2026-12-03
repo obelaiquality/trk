@@ -318,7 +318,7 @@ class TestCoerce(Base):
         db = cli.connect()
         try:
             self.assertEqual(cli.clean_fields(db, 'items', {'title': 'x', 'priority': 'P1'}), {'title': 'x', 'priority': 'P1'})
-            with self.assertRaisesRegex(TrkError, r"^unknown field 'nope' for items \(fields: closed_at, .*, ws_id\)$"):
+            with self.assertRaisesRegex(TrkError, r"^unknown field 'nope' for items \(fields: actual_hours, closed_at, .*, ws_id\)$"):
                 cli.clean_fields(db, 'items', {'nope': 1})
             with self.assertRaisesRegex(TrkError, "^field 'id' cannot be set$"):
                 cli.clean_fields(db, 'items', {'id': 3})
