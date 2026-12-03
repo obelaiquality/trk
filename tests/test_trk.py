@@ -1053,6 +1053,21 @@ class TestRowCheck(Base):
         self.assertEqual(self.ok('add', 'ws', 'Old idea 2', 'status=closed', 'status_reason=Dropped')[1], '')
         self.assertEqual(self.ok('add', 'item', str(w), 'an item', 'status=done')[1], '')
 
+    # ---- one set, one event (a duplicate field event was reported on a live board; the write path has one)
+    def test_one_set_logs_one_event_and_one_search_row(self):
+        w = self.mkws('Row', next_step='A')
+        before = self.q('SELECT max(id) m FROM events')[0]['m']
+        self.ok('set', str(w), 'next_step=B', 'status=waiting', 'waiting_on=Sam', 'health=amber')
+        self.ok('set', str(w), 'next_step=C')
+        ev = self.q('SELECT id, kind, text FROM events WHERE id > ? ORDER BY id', before)
+        self.assertEqual([e['kind'] for e in ev], ['status', 'field'])
+        self.assertEqual([e['text'].count('next_step: ') for e in ev], [1, 1])
+        self.assertTrue(ev[0]['text'].startswith('next_step: A -> B; status: in_progress -> waiting'))
+        for e in ev:
+            self.assertEqual(self.q("SELECT count(*) n FROM search WHERE kind='event' AND ref=?", str(e['id']))[0]['n'], 1)
+        shown = [l for l in self.ok('show', str(w))[0].splitlines() if '/field ' in l or '/status ' in l]
+        self.assertEqual(len(shown), 2)
+
     # ---- review_rows
     def test_review_rows_reasons(self):
         idle = self.mkws('Idle row')
