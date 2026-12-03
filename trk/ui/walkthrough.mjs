@@ -5,7 +5,7 @@
 // Checks: drag a board card Waiting -> Blocked then Undo in the toast; right-click a row -> Priority -> P1;
 // drag a list row onto a sidebar category; add an item through + New; pan the board by dragging empty space (wide and stacked);
 // the title field in edit mode is not clipped at 375px; the next step keeps a Shift+Enter line break and shows dates as chips
-// and a dated list in view mode. Exits 1 if a check failed.
+// and a dated list in view mode; the timeline tab, its field-change toggle and an event reference link. Exits 1 if a check failed.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 
@@ -148,6 +148,27 @@ try {
   check(!!dl && dl.rows.join() === '2026-12-02T14:00,2026-11-30', `next step: two dated clauses show as a dated list, newest first (${JSON.stringify(dl)})`);
   check((await wsOf(tws)).next_step === '30 Nov: sample kickoff.\n2 Dec 14:00 SAST: sample review booked', 'next step: the formatting never changes the stored text');
   check(!!dl && /^Wednesday 2 December 2026, 14:00 SAST/.test(dl.title) && /ago|today/.test(dl.title), 'next step: the chip title has the full date, time and relative age');
+
+  // 8. timeline: facts newest first with references; field changes behind the toggle; e<id> in another row's next step links here
+  const post = (path, method, body) => ev(`fetch(${JSON.stringify(path)}, { method: ${JSON.stringify(method)}, headers: { 'Content-Type': 'application/json', 'X-Trk': '1' }, body: ${JSON.stringify(JSON.stringify(body))} }).then((r) => r.json())`);
+  const other = Number(await ev(`[...window.__orch.S.ws.keys()].find((k) => k !== ${tws})`));
+  const evNew = await post('/api/events', 'POST', { ws_id: tws, kind: 'decision', text: 'Walkthrough sample decision' });
+  await post('/api/ws/' + other, 'PATCH', { next_step: `Follow up on e${evNew.id} with the sample team` });
+  await nav(`&mode=list#/view/all?peek=${tws}`);
+  await ev(`document.querySelector('[data-act="tab"][data-i="8"]').scrollIntoView({ block: 'nearest', inline: 'nearest' })`); await sleep(150);
+  await click(...Object.values(await need('[data-act="tab"][data-i="8"]')).slice(0, 2)); await sleep(400);
+  check(await ev('window.__orch.S.tab') === 8, 'timeline: a click on the Timeline tab opens it');
+  const tl0 = await ev(`({ n: document.querySelectorAll('#panel .tl-e').length, first: document.querySelector('#panel .tl-e')?.dataset.ev, ref: document.querySelector('#panel .tl-e .evid')?.dataset.text, field: [...document.querySelectorAll('#panel .tl-e .sub')].some((x) => x.textContent.startsWith('field')) })`);
+  check(tl0.n > 0 && Number(tl0.first) === evNew.id && tl0.ref === 'e' + evNew.id && !tl0.field, `timeline: newest event first with its reference, no field changes by default (${JSON.stringify(tl0)})`);
+  if (await ev(`!!document.querySelector('[data-act="tl-fields"]')`)) {
+    await click(...Object.values(await need('[data-act="tl-fields"]')).slice(0, 2)); await sleep(300);
+    check(await ev(`document.querySelectorAll('#panel .tl-e').length`) > tl0.n, 'timeline: "Show field changes" adds the field changes');
+    await click(...Object.values(await need('[data-act="tl-fields"]')).slice(0, 2)); await sleep(200);
+  }
+  await nav(`&mode=list#/view/all?peek=${other}`);
+  await click(...Object.values(await need('#panel .nextview .evref')).slice(0, 2)); await sleep(800);
+  const jump = await ev(`({ peek: window.__orch.S.peek, tab: window.__orch.S.tab, hl: document.querySelector('#panel .tl-e.ev-hl')?.dataset.ev, editing: window.__orch.S.nextEdit })`);
+  check(jump.peek === tws && jump.tab === 8 && Number(jump.hl) === evNew.id && !jump.editing, `reference: e${evNew.id} in another row opens this row's timeline at the event (${JSON.stringify(jump)})`);
 
   check(errors.length === 0, 'no console errors during the walkthrough' + (errors.length ? ': ' + errors[0] : ''));
 

@@ -2515,10 +2515,62 @@ def cmd_event(args):
             if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (rid,)).fetchone():
                 raise TrkError('workstream %s not found' % rid)
             ws_id, item_id = rid, None
-        add_event(db, ws_id, item_id, actor, session, kind, ' '.join(pos[1:]))
+        eid = add_event(db, ws_id, item_id, actor, session, kind, ' '.join(pos[1:]))
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
-    print('ok')
+    print('ok %s' % event_ref(eid))
+
+
+# ---- timeline: one workstream's events as a dated list, newest first; each event has a stable reference e<id>
+TIMELINE_HIDDEN_KINDS = ('field',)  # field changes are bookkeeping: shown only with --all (and in the UI behind a toggle)
+
+
+def event_ref(eid):
+    return 'e%d' % eid
+
+
+def timeline_rows(db, wid, all_kinds=False):
+    """The events of workstream wid (its items' events included), newest first. Facts only unless all_kinds."""
+    sql = 'SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=?'
+    par = [wid]
+    if not all_kinds:
+        sql += ' AND kind NOT IN (%s)' % ','.join('?' * len(TIMELINE_HIDDEN_KINDS))
+        par += list(TIMELINE_HIDDEN_KINDS)
+    return [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY ts DESC, id DESC', par)]
+
+
+def timeline_when(ts, this_year=None):
+    """'2026-12-03T17:20:00Z' -> 'Thu 3 Dec 19:20' in local time; the year shows when it is not this year."""
+    import calendar
+    try:
+        t = time.localtime(calendar.timegm(time.strptime(ts, '%Y-%m-%dT%H:%M:%SZ')))
+    except (TypeError, ValueError):
+        return str(ts or '')
+    year = '' if time.strftime('%Y', t) == (this_year or today()[:4]) else ' ' + time.strftime('%Y', t)
+    return '%s %d %s%s %s' % (time.strftime('%a', t), t.tm_mday, time.strftime('%b', t), year, time.strftime('%H:%M', t))
+
+
+def cmd_timeline(args):
+    pos, opts = parse(args, bools=('all', 'json'))
+    if len(pos) != 1:
+        raise UsageError('usage: trk timeline <ws-id> [--all] [--json]')
+    t, wid = target(pos[0])
+    if t != 'workstreams':
+        raise UsageError('usage: trk timeline <ws-id> [--all] [--json]')
+    db = connect()
+    if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (wid,)).fetchone():
+        raise TrkError('workstream %s not found' % wid)
+    rows = timeline_rows(db, wid, bool(opts.get('all')))
+    if opts.get('json'):
+        return jprint(rows)
+    hidden = 0 if opts.get('all') else len(timeline_rows(db, wid, True)) - len(rows)
+    if not rows:
+        print('(no events)')
+    w = max((len(r['ref']) for r in rows), default=0)
+    for r in rows:
+        print('%-*s  %s  %s  %s' % (w, r['ref'], timeline_when(r['ts']), plain(r['actor'] or '-'), plain(r['text'] or '')))
+    if hidden:
+        print('(%d field change%s hidden: trk timeline %d --all)' % (hidden, '' if hidden == 1 else 's', wid))
 
 
 DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
@@ -3930,7 +3982,7 @@ USAGE = """usage: trk <command> [args]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
-  roa [--json] | learn [--json]
+  roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
 
@@ -3939,7 +3991,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline}
 
 
 def main(argv=None):

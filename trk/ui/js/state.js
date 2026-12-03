@@ -56,7 +56,7 @@ export const S = {
   rowsOrder: [], tab: 1, undo: [], redo: [], layer: null, lastSync: 0, loaded: false, first: true,
   today: q.get('today') || localToday(),
   theme: q.get('theme') || tryGet('theme') || '', density: tryGet('density') || '36', collapsedSb: sbStored(),
-  draftEdit: null, nextEdit: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
+  draftEdit: null, nextEdit: null, tl: new Map(), tlAll: false, tlActor: '', tlKind: '', tlFocus: null, tlHl: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
   lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, files: new Map(),
 };
 function sbStored() { try { const v = localStorage.getItem('trk.sidebarCollapsed'); return v == null ? localStorage.getItem('orch.sb') === '1' : v === '1'; } catch { return false; } }

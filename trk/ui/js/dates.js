@@ -148,13 +148,13 @@ export function datedEntries(text, today) {
       // a date at the start of the clause moves to the date column with its separator ("30 Nov: X", "- 1 Dec - Y");
       // a date inside the clause stays in the words (at: where it is), and the row shows it as plain text, not a second chip
       if (tok.start === pre) { body = c.slice(tok.end).replace(/^\s*[:\u2013\u2014,-]?\s*/, ''); at = -1; }
-      entries.push({ tok, at, key: tok.iso + (tok.time ? `T${pad(tok.time.hh)}:${pad(tok.time.mm)}` : ''), parts: [body], i: entries.length });
-    } else if (entries.length) entries[entries.length - 1].parts.push(c);
+      entries.push({ tok, at, key: tok.iso + (tok.time ? `T${pad(tok.time.hh)}:${pad(tok.time.mm)}` : ''), parts: [body], src: [c], i: entries.length });
+    } else if (entries.length) { entries[entries.length - 1].parts.push(c); entries[entries.length - 1].src.push(c); }
     else lead.push(c);
   }
   if (entries.length < 2) return null;
   entries.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : a.i - b.i));
-  return { lead: lead.join(' '), entries: entries.map((e) => ({ tok: e.tok, at: e.at, key: e.key, text: e.parts.filter(Boolean).join(' ').replace(/\s*[;,]$/, '') })) };
+  return { lead: lead.join(' '), entries: entries.map((e) => ({ tok: e.tok, at: e.at, key: e.key, src: e.src.join(' '), text: e.parts.filter(Boolean).join(' ').replace(/\s*[;,]$/, '') })) };
 }
 
 // the next step in view mode: a dated list when the text has two or more dated clauses, else the text with date chips
