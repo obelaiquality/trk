@@ -8,6 +8,9 @@ import contextlib, http.client, io, json, os, shutil, socket, sys, tempfile, thr
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REAL)
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli  # noqa: E402
 
 TrkError, UsageError = cli.TrkError, cli.UsageError

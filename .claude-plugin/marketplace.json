@@ -1,0 +1,12 @@
+{
+  "name": "trk",
+  "description": "trk: a work tracker that Claude Code sessions share",
+  "owner": { "name": "obelaiquality" },
+  "plugins": [
+    {
+      "name": "trk",
+      "source": "./",
+      "description": "Work tracker for Claude Code sessions: skills and a hook that links sessions to backlog items."
+    }
+  ]
+}

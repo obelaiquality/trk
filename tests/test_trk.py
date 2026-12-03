@@ -4,6 +4,9 @@ import contextlib, http.client, io, json, os, re, shutil, subprocess, sys, tempf
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REAL)
 TRK = os.path.join(REAL, 'bin', 'trk')
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli as trk_cli  # noqa: E402
 
 
@@ -461,6 +464,8 @@ class TestPaths(Base):
         self.m.DB = None
         os.chdir(d)
         try:
+            if os.path.exists(self.m.default_file()):
+                os.remove(self.m.default_file())  # no default recorded: the old ./tracker.db fallback
             self.assertEqual(os.path.realpath(self.m.db_path()), os.path.realpath(os.path.join(d, 'tracker.db')))
             self.assertEqual(self.run_cli('init')[0], 0)
             self.assertTrue(os.path.exists(os.path.join(d, 'tracker.db')))

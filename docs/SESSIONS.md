@@ -25,13 +25,26 @@ It makes a session row (linked, source `work`), logs an event on the item, chang
 
 ## The hook (optional)
 
-The hook links sessions you did not start with `trk work`. It is off until you add it.
+The hook links sessions you did not start with `trk work`. It is off until you add it. Two ways, plugin first.
+
+**Plugin (recommended).** Install trk once, create the board, then add the plugin in Claude Code:
+
+```
+pipx install git+https://github.com/obelaiquality/trk
+trk init
+/plugin marketplace add obelaiquality/trk
+/plugin install trk@trk
+```
+
+The plugin runs `bin/trk hook` from its own folder on `SessionStart` and `UserPromptSubmit` (timeout 5 s), and it also brings the trk skills. You never type a path. The hook finds your board the same way every command does: `$TRK_DB`, the nearest `tracker.db` in the session's folder or a parent, then the default recorded by `trk init`. Run `trk doctor` to see which board it found, and why, and whether the hook is installed.
+
+**Manual (settings file).** If you would rather not use the plugin:
 
 ```
 trk hook --install
 ```
 
-This prints a JSON snippet for `.claude/settings.json` and edits nothing. The snippet runs `TRK_DB=<abs path to the database> <abs path to bin/trk> hook` on `SessionStart` and `UserPromptSubmit`, with absolute paths so it works from any folder. Paste it into the project's `.claude/settings.json`, or `~/.claude/settings.json` for every project, and merge it with any `hooks` key already there.
+This prints a JSON snippet for `.claude/settings.json` and edits nothing. When `trk` is on the PATH and a default board exists, the snippet runs just `trk hook`. Otherwise it runs `TRK_DB=<abs path to the database> <abs path to bin/trk> hook`, with absolute paths so it works from any folder. Paste it into the project's `.claude/settings.json`, or `~/.claude/settings.json` for every project, and merge it with any `hooks` key already there. Do not use both ways at once: the hook would run twice (harmless, but wasteful).
 
 What the hook does, on each event:
 
@@ -40,7 +53,7 @@ What the hook does, on each event:
 - Looks for evidence. A single key links the item and tells Claude which item it is on (`additionalContext`). A folder match links the workstream only if the session has none, and tells Claude the workstream. Anything else prints nothing.
 - Does nothing more once the session has an item, or once you unlinked it by hand.
 
-What it never does: store the prompt (only the matched key and ids are written), print an error to Claude, take more than about one second on a busy database (it skips), start a process, or exit non-zero. If there is no database it exits quietly. Typical run time is about 40 ms.
+What it never does: store the prompt (only the matched key and ids are written), print an error to Claude, take more than about one second on a busy database (it skips), start a process, or exit non-zero. If there is no database it exits quietly. Typical run time is about 30 ms.
 
 ## Look and fix
 

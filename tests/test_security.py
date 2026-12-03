@@ -3,6 +3,9 @@ Run: python3 -m unittest tests.test_security"""
 import contextlib, http.client, io, json, os, re, shutil, socket, sqlite3, stat, sys, tempfile, threading, time, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='trk-xdg-')  # trk init records a default tracker: never the real one
+__import__('atexit').register(shutil.rmtree, os.environ['XDG_CONFIG_HOME'], True)
+os.environ.pop('TRK_DB', None)
 from trk import cli  # noqa: E402
 
 

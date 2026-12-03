@@ -52,31 +52,28 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 
 ## Quick start
 
-1. Clone the repo.
+1. Install the command.
 
    ```
-   git clone https://github.com/obelaiquality/trk.git && cd trk
+   pipx install git+https://github.com/obelaiquality/trk
    ```
 
-2. Create the database in the current folder.
+2. Create your board. This also records it as your default tracker, so every folder finds it.
 
    ```
-   ./bin/trk init
+   trk init
    ```
 
-3. Fill it with invented sample work (skip this to start empty).
+3. In Claude Code, add the plugin. It brings the skills and the hook that links sessions to your items.
 
    ```
-   ./bin/trk demo
+   /plugin marketplace add obelaiquality/trk
+   /plugin install trk@trk
    ```
 
-4. Open the app. It prints a sign-in link (`?t=<token>`) and your browser remembers it.
+Then run `trk doctor` to check the setup, `trk demo` to fill the board with invented sample work, and `trk ui --open` to open the app (it prints a sign-in link, `?t=<token>`, and your browser remembers it). `trk ui --url` prints the link again. For your own board, run `trk add ws "My first workstream"`.
 
-   ```
-   ./bin/trk ui --open
-   ```
-
-`./bin/trk ui --url` prints the link again. For your own board, run `./bin/trk add ws "My first workstream"`.
+trk finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded in `~/.config/trk/default`. To work from a clone without installing, use `./bin/trk` in place of `trk`.
 
 ## Use with Claude Code
 

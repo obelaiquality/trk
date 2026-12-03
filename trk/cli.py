@@ -17,6 +17,10 @@ class UsageError(Exception):
     pass
 
 
+class CheckFailed(Exception):
+    """A check failed and its report is already printed: exit 1 without a message."""
+
+
 # ---------------------------------------------------------------- enums, tables
 
 ENUMS = {
@@ -96,8 +100,76 @@ HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 
 # ---------------------------------------------------------------- paths and config
 
+DISCOVERY_MAX_LEVELS = 25
+
+
+def default_file():
+    """Where `trk init` records the default tracker: $XDG_CONFIG_HOME/trk/default, else ~/.config/trk/default."""
+    base = os.environ.get('XDG_CONFIG_HOME')
+    if not base or not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, 'trk', 'default')
+
+
+def read_default():
+    """The absolute database path recorded in the default file, or None (missing, empty or not absolute)."""
+    try:
+        with open(default_file(), encoding='utf-8') as f:
+            p = f.readline().strip()
+    except (OSError, ValueError):
+        return None
+    return os.path.normpath(p) if p and '\0' not in p and os.path.isabs(p) else None
+
+
+def find_nearest(start=None):
+    """The nearest tracker.db in start (default: the current folder) or a parent. Stops after the home folder, at
+    the filesystem root, or after 25 levels."""
+    try:
+        d = os.path.abspath(start or os.getcwd())
+    except OSError:
+        return None
+    home = os.path.expanduser('~')
+    for _ in range(DISCOVERY_MAX_LEVELS):
+        p = os.path.join(d, 'tracker.db')
+        if os.path.isfile(p):
+            return p
+        up = os.path.dirname(d)
+        if d == home or up == d:
+            return None
+        d = up
+    return None
+
+
+def db_resolve():
+    """(path, why): why is 'override', 'env', 'nearest', 'default' or 'cwd' (nothing found: ./tracker.db)."""
+    if DB:
+        return os.path.abspath(DB), 'override'
+    if os.environ.get('TRK_DB'):
+        return os.path.abspath(os.environ['TRK_DB']), 'env'
+    p = find_nearest()
+    if p:
+        return p, 'nearest'
+    p = read_default()
+    if p:
+        return p, 'default'
+    return os.path.abspath('tracker.db'), 'cwd'
+
+
 def db_path():
-    return os.path.abspath(DB or os.environ.get('TRK_DB') or 'tracker.db')
+    return db_resolve()[0]
+
+
+def set_default(path, force=False):
+    """Record path as the default tracker unless one is already set (or force). Returns True when written."""
+    if not force and read_default():
+        return False
+    f = default_file()
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as h:
+        h.write(os.path.abspath(path) + '\n')
+    os.chmod(f, 0o600)
+    return True
 
 
 def root_dir():
@@ -1801,12 +1873,24 @@ def hook_context(db, ev, sid, source, item_id, ws_id):
     return {'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': msg}}
 
 
+def bare_hook_ok():
+    """True when `trk hook` with no paths will find the tracker: a default is recorded, it exists, and trk is on the PATH."""
+    import shutil
+    d = read_default()
+    return bool(d and os.path.isfile(d) and shutil.which('trk'))
+
+
 def hook_snippet():
-    """The .claude/settings.json hooks block, with absolute paths so it works from any folder."""
+    """The .claude/settings.json hooks block. `trk hook` when the default tracker resolves and trk is on the PATH,
+    else absolute paths so it works from any folder."""
     import shlex
-    exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
-    run = shlex.quote(exe) if os.path.isfile(exe) else ('%s -m trk' % shlex.quote(sys.executable))
-    entry = [{'hooks': [{'type': 'command', 'command': 'TRK_DB=%s %s hook' % (shlex.quote(db_path()), run), 'timeout': 5}]}]
+    if bare_hook_ok():
+        command = 'trk hook'
+    else:
+        exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'trk')
+        run = shlex.quote(exe) if os.path.isfile(exe) else ('%s -m trk' % shlex.quote(sys.executable))
+        command = 'TRK_DB=%s %s hook' % (shlex.quote(db_path()), run)
+    entry = [{'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]}]
     return {'hooks': {'SessionStart': entry, 'UserPromptSubmit': entry}}
 
 
@@ -1816,6 +1900,9 @@ def cmd_hook(args):
         print(json.dumps(hook_snippet(), indent=2))
         if not os.path.exists(db_path()):
             sys.stderr.write('warning: %s does not exist; set TRK_DB or run trk init first\n' % db_path())
+        if not bare_hook_ok():
+            sys.stderr.write('note: with trk on the PATH and a default tracker (trk init), the snippet is just "trk hook"; '
+                             'or install the plugin instead (see docs/SESSIONS.md)\n')
         sys.stderr.write('Paste this into .claude/settings.json (this project) or ~/.claude/settings.json (every project); '
                          'merge it with any existing "hooks" key. trk does not edit that file.\n')
         return
@@ -1847,6 +1934,94 @@ def cmd_hook(args):
                 db.close()
             except Exception:
                 pass
+
+
+def _hook_in_settings(path):
+    """(has_trk_hook, enabled_trk_plugin) for one Claude Code settings file; (False, False) when unreadable."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False, False
+    if not isinstance(data, dict):
+        return False, False
+    found = False
+    hooks = data.get('hooks')
+    for groups in (hooks.values() if isinstance(hooks, dict) else ()):
+        for g in (groups if isinstance(groups, list) else ()):
+            for h in (g.get('hooks') if isinstance(g, dict) and isinstance(g.get('hooks'), list) else ()):
+                c = h.get('command') if isinstance(h, dict) else None
+                if isinstance(c, str) and c.rstrip().endswith(' hook') and 'trk' in c:
+                    found = True
+    ep = data.get('enabledPlugins')
+    plug = isinstance(ep, dict) and any(k.startswith('trk@') and v for k, v in ep.items())
+    return found, plug
+
+
+def doctor_report():
+    """Read-only health checks. Returns a dict with ok, version, path, tracker and checks[{name, ok, detail}]."""
+    import shutil
+    from trk import __version__
+    checks = []
+
+    def add(name, ok, detail):
+        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+
+    me = os.path.abspath(__file__)
+    on_path = shutil.which('trk')
+    add('trk', True, 'version %s, code at %s, %s' % (__version__, os.path.dirname(me), 'on the PATH at %s' % on_path if on_path else 'not on the PATH'))
+    path, why = db_resolve()
+    reason = {'override': 'set in code', 'env': 'TRK_DB is set', 'nearest': 'nearest tracker.db in this folder or a parent',
+              'default': 'the default recorded by trk init (%s)' % default_file(),
+              'cwd': 'nothing found; the default would be ./tracker.db'}[why]
+    exists = os.path.isfile(path)
+    add('tracker', exists, '%s (%s)%s' % (path, reason, '' if exists else ': file does not exist, run trk init'))
+    last = None
+    if exists:
+        try:
+            db = sqlite3.connect('file:%s?mode=ro' % path.replace('?', '%3f').replace('#', '%23'), uri=True, timeout=1)
+            try:
+                ver = db.execute('PRAGMA user_version').fetchone()[0]
+                add('schema', ver == SCHEMA_VERSION, 'v%d%s' % (ver, ' (current)' if ver == SCHEMA_VERSION else ', trk expects v%d: run trk init' % SCHEMA_VERSION))
+                if ver >= 5:
+                    last = db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions '
+                                      'ORDER BY last_active DESC, rowid DESC LIMIT 1').fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error as e:
+            add('schema', False, 'cannot read the database (%s)' % e.__class__.__name__)
+    else:
+        add('schema', False, 'no database to check')
+    home = os.path.expanduser('~')
+    files = [('user settings', os.path.join(home, '.claude', 'settings.json')),
+             ('project settings', os.path.join('.claude', 'settings.json')),
+             ('project local settings', os.path.join('.claude', 'settings.local.json'))]
+    where = []
+    for label, f in files:
+        h, p = _hook_in_settings(f)
+        if h:
+            where.append('hook in %s' % label)
+        if p:
+            where.append('plugin enabled in %s' % label)
+    add('hook', bool(where), ', '.join(where) if where else 'not found: install the plugin or run trk hook --install (docs/SESSIONS.md)')
+    add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
+        str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
+    return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
+            'checks': checks}
+
+
+def cmd_doctor(args):
+    pos, opts = parse(args, bools=('json',))
+    if pos:
+        raise UsageError('usage: trk doctor [--json]')
+    rep = doctor_report()
+    if opts.get('json'):
+        print(json.dumps(rep, indent=2))
+    else:
+        for c in rep['checks']:
+            print('%-4s %s: %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
+    if not rep['ok']:
+        raise CheckFailed()
 
 
 def work_prompt(item_id, title, sid):
@@ -2129,11 +2304,16 @@ def table_print(rows, colnames, widths=None):
 # ---------------------------------------------------------------- commands
 
 def cmd_init(args):
-    pos, opts = parse(args)
+    pos, opts = parse(args, bools=('default',))
     db = connect(create=True)
     old = migrate(db)
     db.close()
     print('ok: schema v%d at %s%s' % (SCHEMA_VERSION, db_path(), '' if old == 0 else ' (was v%d)' % old))
+    try:
+        if set_default(db_path(), force=bool(opts.get('default'))):
+            sys.stderr.write('default tracker: %s (recorded in %s)\n' % (db_path(), default_file()))
+    except OSError as e:
+        sys.stderr.write('trk: could not record the default tracker (%s)\n' % e.__class__.__name__)
 
 
 def get_actor(opts):
@@ -3673,7 +3853,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
@@ -3688,7 +3868,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor}
 
 
 def main(argv=None):
@@ -3704,6 +3884,8 @@ def main(argv=None):
     os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
     try:
         fn(argv[1:])
+    except CheckFailed:
+        return 1
     except UsageError as e:
         sys.stderr.write('trk: %s\n' % e)
         return 64

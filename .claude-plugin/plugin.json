@@ -1,0 +1,10 @@
+{
+  "name": "trk",
+  "description": "Work tracker for Claude Code sessions: one SQLite board that you and your sessions share, with session links by hook.",
+  "author": { "name": "obelaiquality" },
+  "homepage": "https://github.com/obelaiquality/trk",
+  "repository": "https://github.com/obelaiquality/trk",
+  "license": "MIT",
+  "keywords": ["tracker", "sqlite", "orchestration"],
+  "skills": ["./.claude/skills/"]
+}
