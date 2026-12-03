@@ -257,7 +257,7 @@ class TestDoctor(Base):
         self.assertEqual(code, 1)  # no hook in this temp HOME
         self.assertEqual(set(rep), {'ok', 'version', 'code', 'tracker', 'hook_tracker', 'checks'})
         self.assertEqual(rep['tracker'], {'path': self.db, 'why': 'env'})
-        self.assertEqual([c['name'] for c in rep['checks']], ['trk', 'tracker', 'schema', 'hook', 'last session'])
+        self.assertEqual([c['name'] for c in rep['checks']], ['trk', 'tracker', 'schema', 'hook', 'roles', 'last session'])
         for c in rep['checks']:
             self.assertEqual(set(c), {'name', 'ok', 'detail'})
         self.assertFalse(rep['ok'])

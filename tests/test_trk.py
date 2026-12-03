@@ -1000,6 +1000,7 @@ class TestRowCheck(Base):
         db = self.m.connect(create=True)
         self.m.migrate(db)
         db.close()
+        self.config(me=self.ME)
 
     def sql(self, q, *p):
         db = self.m.connect()
@@ -1125,6 +1126,163 @@ class TestRowCheck(Base):
         self.assertIn('Old row', out)
         self.assertEqual(json.loads(self.ok('q', 'review_rows', '--json')[0])[0]['reason'], 'idle')
         self.assertIn('review_rows', self.run_cli()[2])
+
+
+class TestRowCheckRefs(TestRowCheck):
+    """Generic refs, configured sources (roles, ref patterns, state maps) and evidence. No tool is named in core."""
+    SOURCES = ['chat', 'me', {'name': 'tracker_a', 'roles': ['work_items'], 'ref_patterns': ['[A-Z]+-[0-9]+'],
+                              'state_map': {'In Progress': 'open', 'Closed': 'done', "Won't do": 'cancelled'}},
+               {'name': 'code_host', 'roles': ['changes', 'work_items'], 'ref_patterns': ['#[0-9]+', 'code.example.org'],
+                'state_map': {'merged': 'done', 'draft': 'in_review'}},
+               {'name': 'mail', 'roles': ['outbound', 'calendar']}]
+
+    def setUp(self):
+        super().setUp()
+        self.config(me=self.ME, sources=self.SOURCES)
+
+    # these come from the parent class and are not about refs: run them there only
+    test_set_closed_without_reason_warns_and_still_writes = test_closed_with_reason_or_done_does_not_warn = None
+    test_blank_reason_or_old_reason_still_warns = test_add_closed_without_reason_warns = None
+    test_review_rows_reasons = test_review_rows_next_step_unchanged = None
+    test_review_rows_skips_finished_parked_and_snoozed = test_review_rows_cli_output = None
+
+    def ingest(self, data, code=0):
+        path = os.path.join(self.root, 'ev.json')
+        jdump(data, path)
+        r = self.run_cli('ingest', path)
+        self.assertEqual(r[0], code, r[2])
+        return r
+
+    def refs(self, w):
+        return self.q('SELECT * FROM refs WHERE ws_id=? ORDER BY id', w)
+
+    # ---- config
+    def test_sources_config_names_and_roles(self):
+        cfg = self.m.config()
+        self.assertEqual(cfg['sources'], ['chat', 'me', 'tracker_a', 'code_host', 'mail'])
+        self.assertEqual(self.m.role_sources(), {'outbound': ['mail'], 'work_items': ['tracker_a', 'code_host'],
+                                                 'changes': ['code_host'], 'docs': [], 'calendar': ['mail']})
+        self.assertEqual([d['hosts'] for d in cfg['source_defs']], [[], ['code.example.org'], []])
+        w = self.mkws('Row')
+        self.ok('add', 'item', str(w), 'from a source object', 'source=tracker_a')  # object names are item sources too
+        self.assertEqual(self.run_cli('add', 'item', str(w), 'x', 'source=nowhere')[0], 1)
+
+    def test_sources_config_errors(self):
+        for bad, words in ((['x', {'name': 'x'}], 'listed twice'), ([{'roles': []}], 'needs a name'),
+                           ([{'name': 'a', 'roles': ['nope']}], 'roles must be'),
+                           ([{'name': 'a', 'ref_patterns': ['(']}], 'not a valid regex'),
+                           ([{'name': 'a', 'state_map': {'Shipped': 'finished'}}], 'state_map must map'),
+                           ([{'name': 'a', 'colour': 'red'}], 'unknown key'), ([], 'non-empty list'), ([3], 'non-empty list')):
+            self.config(me=self.ME, sources=bad)
+            code, _, err = self.run_cli('q', 'needs_me')
+            self.assertEqual(code, 1, bad)
+            self.assertIn(words, err, bad)
+
+    def test_normalise_state(self):
+        n = self.m.normalise_state
+        self.assertEqual(n('tracker_a', 'done'), 'done')            # a normalised state passes through
+        self.assertEqual(n('tracker_a', 'in progress'), 'open')     # case ignored
+        self.assertEqual(n('tracker_a', "Won't do"), 'cancelled')
+        self.assertEqual(n('tracker_a', 'Triage'), 'unknown')       # not in the map
+        self.assertEqual(n('chat', 'Closed'), 'unknown')            # a plain source has no map
+        self.assertIsNone(n('tracker_a', '  '))
+
+    def test_doctor_lists_roles(self):
+        rep = self.m.doctor_report()
+        roles = [c for c in rep['checks'] if c['name'] == 'roles'][0]
+        self.assertTrue(roles['ok'])
+        self.assertIn('work_items: tracker_a, code_host', roles['detail'])
+        self.assertIn('docs: no source', roles['detail'])
+
+    # ---- refs by hand (no connector needed)
+    def test_add_and_set_ref_by_hand(self):
+        w = self.mkws('Row')
+        out = self.ok('add', 'ref', str(w), 'ref=ABC-1', 'kind=work_item', 'state=open', 'source=me')[0]
+        rid = int(out.split()[-1])
+        r = self.refs(w)[0]
+        self.assertRegex(r['checked_at'], r'^\d{4}-\d\d-\d\dT')
+        self.sql("UPDATE refs SET checked_at='2026-01-01T00:00:00Z' WHERE id=?", rid)
+        self.ok('set', 'ref:%d' % rid, 'state=done')
+        r = self.refs(w)[0]
+        self.assertEqual(r['state'], 'done')
+        self.assertNotEqual(r['checked_at'], '2026-01-01T00:00:00Z')  # a state given is a state checked
+        self.assertIn('ref:%d work_item ABC-1 [done]' % rid, self.ok('show', str(w))[0])
+        self.assertEqual(self.run_cli('add', 'ref', str(w), 'ref=X', 'state=finished')[0], 1)
+        self.assertEqual(self.run_cli('add', 'ref', str(w), 'state=open')[0], 1)  # no ref
+        self.assertEqual(self.run_cli('add', 'ref', str(w), 'ref=ABC-1')[0], 1)   # one ref per row
+
+    # ---- evidence
+    def test_evidence_with_a_ref_sets_the_ref_and_never_the_row(self):
+        w = self.mkws('Row')
+        self.ingest({'evidence': [
+            {'ws': w, 'role': 'changes', 'source': 'code_host', 'ref': '#12', 'url': 'https://code.example.org/x/12',
+             'summary': 'The change is merged', 'proposed_state': 'Merged'},
+            {'ws': w, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-3', 'summary': 'Ticket in triage',
+             'proposed_state': 'Triage'}]})
+        r = {x['ref']: x for x in self.refs(w)}
+        self.assertEqual((r['#12']['kind'], r['#12']['state'], r['#12']['raw_state'], r['#12']['source']),
+                         ('change', 'done', 'Merged', 'code_host'))
+        self.assertEqual((r['ABC-3']['kind'], r['ABC-3']['state'], r['ABC-3']['raw_state']), ('work_item', 'unknown', 'Triage'))
+        self.assertEqual(self.q('SELECT status FROM workstreams WHERE id=?', w)[0]['status'], 'in_progress')
+        notes = [e['text'] for e in self.q("SELECT text FROM events WHERE ws_id=? AND kind='note' ORDER BY id", w)]
+        self.assertEqual(notes[0], 'evidence (changes, code_host) #12: The change is merged [done]')
+        self.ingest({'evidence': [{'ws': w, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-3',
+                                   'summary': 'Closed now', 'proposed_state': 'closed'}]})
+        self.assertEqual([(x['ref'], x['state']) for x in self.refs(w)], [('#12', 'done'), ('ABC-3', 'done')])  # updated, not added
+
+    def test_evidence_without_a_ref_only_proposes(self):
+        w = self.mkws('Write-up')
+        self.ingest({'evidence': [{'ws': w, 'role': 'outbound', 'source': 'mail', 'summary': 'The user sent the write-up',
+                                   'proposed_state': 'done'}]})
+        self.assertEqual(self.q('SELECT status FROM workstreams WHERE id=?', w)[0]['status'], 'in_progress')
+        self.assertEqual(self.refs(w), [])
+        self.assertEqual(self.q("SELECT text FROM events WHERE ws_id=? AND kind='note'", w)[0]['text'],
+                         'evidence (outbound, mail): The user sent the write-up; proposed: done')
+
+    def test_evidence_errors_reject_the_whole_file(self):
+        w = self.mkws('Row')
+        good = {'ws': w, 'role': 'changes', 'source': 'code_host', 'ref': '#1', 'summary': 's', 'proposed_state': 'open'}
+        for bad, words in (({'ws': 999}, 'not a workstream id'), ({'ws': '1'}, 'not a workstream id'),
+                           ({'role': 'mailbox'}, 'role must be'), ({'source': 'elsewhere'}, 'not in the config sources'),
+                           ({'summary': ''}, 'needs summary'), ({'ref': None, 'proposed_state': 'open'}, 'may only propose'),
+                           ({'colour': 'red'}, 'unknown evidence field'), ({'ref': 7}, 'must be text')):
+            e = dict(good, **bad)
+            if e.get('ref') is None:
+                e.pop('ref')
+            err = self.ingest({'evidence': [good, e]}, code=1)[2]
+            self.assertIn(words, err, bad)
+        self.assertEqual(self.refs(w), [])
+
+    # ---- review_rows on refs
+    def test_review_rows_refs(self):
+        closed = self.mkws('Every ref closed')
+        mixed = self.mkws('One ref still open')
+        stale = self.mkws('Evidence not checked')
+        fine = self.mkws('Open ref, checked')
+        ev = [{'ws': closed, 'role': 'changes', 'source': 'code_host', 'ref': '#1', 'summary': 's', 'proposed_state': 'merged'},
+              {'ws': closed, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-1', 'summary': 's', 'proposed_state': "won't do"},
+              {'ws': mixed, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-2', 'summary': 's', 'proposed_state': 'Closed'},
+              {'ws': mixed, 'role': 'changes', 'source': 'code_host', 'ref': '#2', 'summary': 's', 'proposed_state': 'draft'},
+              {'ws': stale, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-4', 'summary': 's', 'proposed_state': 'In Progress'},
+              {'ws': stale, 'role': 'changes', 'source': 'code_host', 'ref': '#4', 'summary': 's', 'proposed_state': 'merged'},
+              {'ws': fine, 'role': 'work_items', 'source': 'tracker_a', 'ref': 'ABC-5', 'summary': 's', 'proposed_state': 'In Progress'}]
+        self.ingest({'evidence': ev})
+        self.sql("UPDATE refs SET checked_at='2026-01-01T00:00:00Z' WHERE ws_id=?", stale)  # the done ref is old too: not stale
+        r = self.review()
+        self.assertEqual(r[closed]['reason'], 'refs all closed')
+        self.assertIsNone(r[closed]['open_refs'])
+        self.assertEqual((r[mixed]['reason'], r[mixed]['open_refs']), ('refs partly closed', '#2 (in_review)'))
+        self.assertEqual((r[stale]['reason'], r[stale]['open_refs']), ('refs partly closed, ref not checked', 'ABC-4 (open)'))
+        self.assertEqual(r[closed]['refs'], 2)
+        self.assertNotIn(fine, r)
+
+    def test_export_redact_drops_ref_urls(self):
+        w = self.mkws('Row')
+        self.ok('add', 'ref', str(w), 'ref=D-1', 'kind=doc', 'url=https://docs.example.org/d1', 'source=me')
+        full = json.loads(self.ok('export', '--json')[0])
+        red = json.loads(self.ok('export', '--json', '--redact')[0])
+        self.assertEqual(full['refs'][0]['url'], 'https://docs.example.org/d1')
+        self.assertNotIn('url', red['refs'][0])
 
 
 class TestAutopilot(Base):
