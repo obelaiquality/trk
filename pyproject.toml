@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trk"
+version = "0.1.0"
+description = "A personal work orchestrator for Claude Code: a SQLite tracker CLI plus a local web UI."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["hypothesis>=6.100", "mutmut>=3.0", "pytest>=8", "coverage>=7"]
+
+[project.scripts]
+trk = "trk.cli:main"
+
+[tool.setuptools]
+packages = ["trk"]
+
+[tool.setuptools.package-data]
+trk = ["ui/app.css", "ui/app.js", "ui/icons.js", "ui/index.html", "ui/js/*.js"]
+
+[tool.mutmut]
+source_paths = ["trk/cli.py"]
+pytest_add_cli_args_test_selection = ["tests/test_trk.py", "tests/test_mutation_kills.py"]
+also_copy = ["bin/", "trk/ui/", "trk/__init__.py", "trk/__main__.py", "pyproject.toml"]
+pytest_add_cli_args = ["-p", "no:cacheprovider", "-q"]

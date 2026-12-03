@@ -1,0 +1,19 @@
+---
+name: setup
+description: First-run setup. Creates the database, asks the user's name, writes trk.config.json, optionally loads demo data, and starts the local UI. Use in a fresh clone, when no tracker.db exists, or when the user says "set up", "get started" or "install".
+allowed-tools: Bash(./bin/trk:*), Bash(trk:*), Bash(python3 --version), Bash(make demo), Read, Edit(./trk.config.json)
+---
+
+# Setup
+
+1. Check Python: `python3 --version` must be 3.9 or newer. Nothing else is needed (no packages, no accounts).
+2. Check for an existing database: `ls tracker.db trk.config.json` (or `$TRK_DB` / `$TRK_CONFIG` if set). If one exists, do not overwrite it: run `./bin/trk stats` and ask what the user wants.
+3. Create it: `./bin/trk init`.
+4. Ask the user two things in one message: their name (used as "me" for the `needs_me` view and as the default owner), and optionally their own category names (default: Product, Engineering, Operations, People, Admin).
+5. Write `trk.config.json` next to the database, valid JSON, only keys the user changed plus `me`:
+   `{"me": "<name>", "product_name": "Orchestrator"}` (add `"categories": [...]` if given).
+6. Ask once: load the demo board (synthetic sample data) to look around? If yes: `./bin/trk demo` (use `--force` only if the user confirms replacing existing rows). If no, offer to add their first workstream: `./bin/trk add ws "<title>" category=<one of the categories>`.
+7. Start the UI in the background: `./bin/trk ui --port 7317` and tell the user to open the sign-in link it prints on its first stdout line (`http://127.0.0.1:7317/?t=...`; `./bin/trk ui --url` prints it again). If the port is busy, use `--port 0` and read the first stdout line.
+8. Show the five commands to remember: `trk ls`, `trk q needs_me`, `trk add ws`, `trk event`, `trk ui`. Mention the `status`, `sweep` and `draft` skills, and that connectors are optional (see `integrations/README.md`).
+
+Never put credentials in `trk.config.json`. The UI binds to 127.0.0.1 only.

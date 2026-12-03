@@ -1,0 +1,332 @@
+# User guide
+
+- [Concepts](#concepts)
+- [The app](#the-app)
+- [Command reference](#command-reference)
+- [Config file](#config-file)
+- [Autopilot](#autopilot)
+- [Model routing and cost](#model-routing-and-cost)
+- [Working with Claude Code](#working-with-claude-code)
+- [Optional connectors](#optional-connectors)
+- [Data and privacy](#data-and-privacy)
+- [FAQ and troubleshooting](#faq-and-troubleshooting)
+
+trk runs on its own. It needs Python 3.9 or newer and nothing else: no issue tracker, no hosted service, no account. Tools like Linear, Jira, Slack or Notion are optional sources that a Claude Code session can read for you. See [Optional connectors](#optional-connectors).
+
+## Concepts
+
+**Workstream.** One thing you are driving: a project, a topic, a recurring duty. It has a title, category, status, priority, health, who it is waiting on, a next step and dates. Workstream ids are plain numbers (`1`, `2`, ...).
+
+**Item.** A small to-do, ask or follow-up that belongs to a workstream. Written `item:<id>`. Kinds: `ask`, `todo`, `followup`, `approval`, `decision`, `review`. Status: `open`, `waiting`, `done`, `dropped`.
+
+**Draft (message).** Text you may send to someone. trk never sends. A draft is a row in `messages` that points at a text file in `drafts/`. Status goes `draft`, `approved`, `sent`, `replied`. Approval stores the exact words you used (`approved_by_quote`). Written `msg:<id>`.
+
+**Approval.** A sign-off you need from someone (legal, privacy, security, a manager, finance and so on) before a workstream can move. Status: `pending`, `approved`, `declined`, `withdrawn`. Written `approval:<id>`.
+
+**Waiting.** A workstream can wait on one or more people (`waiting_on`, for example `Priya, Sam`) and carry a short reason (`waiting_reason`, for example `estimate`). The app shows each person as a chip, with your own chip marked, and the reason on a line below.
+
+**Suggestion.** A prompt from autopilot: "this has gone quiet", "nudge Priya", "approved but not sent". Suggestions are rows in their own table, made by `trk tick`. See [Autopilot](#autopilot).
+
+**Event.** An entry in an append-only log. Every write by the CLI, the app or ingest adds one, with who did it (`actor`), when, and what changed. You can add a dated note with `trk event`.
+
+Also stored: stakeholders, decisions, dependencies, risks, commitments, deploys, sessions and runs (Claude Code sessions and agent runs, with tokens, cost and, for runs, the model, work class, attempt and outcome). Add them with `trk add <table>`.
+
+**Status.** `in_progress`, `blocked`, `waiting`, `stale`, `parked`, `done`, `closed`.
+**Priority.** `P1`, `P2`, `P3` (default `P3`).
+**Health.** `green`, `amber`, `red`.
+
+**Parked.** You decided to leave it alone for now. A parked workstream is hidden from the lists and views, and Claude must not raise or chase it until you unpark it.
+
+**Snooze.** Set `next_review` to a future date. The workstream drops out of `needs_me` until then.
+
+### Views
+
+A view is a saved query. Run one with `trk q <name>`. The app shows the same views in its sidebar.
+
+| View | What it shows |
+|---|---|
+| `needs_me` | What only you can move: your open items, drafts waiting for you, approvals addressed to you, and workstreams waiting on you that are urgent (P1 or P2, or a date inside two working days). Parked, finished and snoozed rows are left out. |
+| `my_backlog` | Workstreams waiting on you that are not urgent. Together with `needs_me` this covers everything waiting on you. |
+| `due_soon` | Items, targets and reviews dated within the next two working days (or already late). |
+| `stale` | Live workstreams with no activity for more than 3 days, and items open for more than 3 days with no event. |
+| `waiting_on_others` | Waiting or blocked workstreams where someone else holds the next move. |
+| `drafts_pending` | Drafts that are not sent yet (`draft` or `approved`). |
+| `sent_no_reply` | Sent messages with no reply, with age in days. |
+| `parked` | Parked workstreams and messages. |
+| `approvals_pending` | Approvals still open. |
+| `commitments_open` | Promises made that are still open. |
+| `decisions_open` | Decisions not made yet. |
+| `cost_by_ws` | Tokens, AI cost and days per workstream. |
+| `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
+
+"Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
+
+## The app
+
+Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in link (`http://127.0.0.1:7317/?t=<token>`); the browser keeps a cookie, so later visits to `http://127.0.0.1:7317/` work. `trk ui --url` prints the link again. The token lives in `.trk-ui-token` next to the database (owner-only); delete that file to sign every browser out. The page title shows the count of things that need you. Everything is done with the mouse; the only keys that do anything are Esc (close the open menu, panel or dialog), Enter (confirm a text field), Tab, and Left and Right on the sidebar's drag handle while it has focus.
+
+![Board view](screenshots/board-light.png)
+
+**Sidebar.** A search box at the top. Below it the views with live counts (including Autopilot), then your categories (count, a mark and the worst health dot), then Drafts, Approvals, Decisions, Risks, Log and Cost. Click the search box to search everything and to quick-add: type text, then choose "Add item", "Add note" or "New workstream". On a wide window, drag the right edge of the sidebar to resize it (double-click the edge to reset). Use the sidebar button in the header to hide it fully and bring it back. The browser remembers both.
+
+**Category icons.** Each category has a small abstract mark (24 to choose from; none carries a meaning). Right-click a category in the sidebar and choose "Change icon..." to pick another. The choice is stored in the database, so it is the same in every browser.
+
+**List view.** One row per workstream. Group by category, status or priority from the header. Click a row to open its panel. In the Needs me view, rows are grouped by the reason they need you.
+
+**Board view.** Switch with the List / Board toggle in the header. One column per status: In progress, Waiting, Blocked, Stale, Done. Cards show title, priority, health, who it waits on and the due date.
+
+**Waiting chips.** A row that waits on people shows one chip per person, and your own chip is marked. The reason (`waiting_reason`) sits on a line under the title. Each list view has its own columns and captions, so Needs me shows why a row needs you and Waiting shows who holds it and for how long.
+
+**Autopilot page.** Open Autopilot in the sidebar. Suggestions are grouped by what they ask of you: Blocked, Ready to send, Nudges due, Stuck approvals, Due soon, Gone quiet and No reply yet. Each row has a main button (for example "Draft nudge" or "Mark sent"), a snooze menu (tomorrow, 3 days, next Monday) and a dismiss button. Every action has an Undo toast. The header shows when the last check ran and a button to run one now. The check is the same as `trk tick`.
+
+**Drag and drop.**
+- On the board, drag a card to another column to set its status. A toast offers Undo.
+- In a grouped list, drag a row to another group to set that field.
+- Drop a row on a sidebar category to change its category.
+- Drop a row on Parked to park it. You are asked for a reason.
+
+**Right-click menu.** Right-click any row or card (or press the "..." button on hover; on a phone, long-press). Open, Open full page, Status, Priority, Waiting on, Due date, Snooze, Add item, Add note, Copy link, Park or Unpark, Mark done. Right-click an item in the panel for Mark done, Edit, Set owner, Set due. Right-click a draft for Mark approved, Mark sent, Log reply, Copy text. Right-click a sidebar category for Open or New workstream here.
+
+**Select several.** Tick the checkbox that appears on hover. A bar at the bottom lets you change status, priority, waiting on, snooze or park them all at once.
+
+**Detail panel.** Opens beside the list. Tabs: Overview, Items, Drafts, People, Approvals and decisions, Deps and risks, Deploys, Log. Edit the title, next step and every property in place. Add an item or a note. Mark an item done. For a draft, the panel shows "Approved is not sent": the app records approval (it asks for your exact words) and "Mark sent" and "Log reply", but it never sends anything. Draft text, notes and the long `details` history are shown as markdown (headings, lists, bold, code, tables and links). The renderer is built in, escapes everything and opens only http, https and mailto links. Text boxes grow as you type. Drafts are grouped by workstream, and so are approvals.
+
+**Undo.** Every change shows a toast with Undo. The app updates at once and rolls back if the write fails.
+
+**Side pane.** The layout follows the width of the window, so it works in a narrow browser pane next to Claude Code. Below about 560 px it switches to a phone layout with a bottom tab bar, and the board stacks its columns.
+
+**Themes and density.** Follows your OS light or dark setting. Choose a theme and a row height (30, 36 or 44 px) from the search popover; the browser remembers it.
+
+**Live refresh.** The app listens to the server. When the CLI, ingest or Claude writes to the database, the page updates within a second without losing your place.
+
+## Command reference
+
+Every command reads `$TRK_DB` (default `./tracker.db`). Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
+
+Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `approval:2`, `decision:1`, `risk:4`, `commitment:2`, `deploy:1`, `dep:1`, `stakeholder:1`, `session:<id>`, `run:<id>`.
+
+| Command | What it does |
+|---|---|
+| `trk init` | Create or upgrade the database in place. Safe to repeat. |
+| `trk demo [--force]` | Create the database if needed and fill it with invented sample work (13 workstreams, items, drafts, approvals, events, costs). Also writes three sample files to `drafts/`. Refused if the board already has workstreams, unless `--force`, which adds the sample rows again. |
+| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. |
+| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals and last 10 events. |
+| `trk q <view> [--json]` | Run a view (see Views above). |
+| `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
+| `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
+| `trk add item <ws> "<title>" [field=value ...]` | New item on a workstream. |
+| `trk add msg <ws> to=<person> channel=<c> subject=<s> body_path=drafts/<file>.md` | Register a draft. Channels: `chat`, `email`, `docs`, `tracker`, `other`. |
+| `trk add <table> [<ws>] field=value ...` | Other tables: `stakeholder`, `approval`, `decision`, `dep`, `deploy`, `risk`, `commitment`, `session`, `run`. For `session` and `run` give `session_id=` or `run_id=`. |
+| `trk set <id or table:id> field=value ...` | Change fields. Unknown fields and bad values fail. Bumps `updated_at`, and `last_activity` for workstreams. `to=` works for messages. An empty value clears a field. The word `today` works in date fields. |
+| `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). |
+| `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
+| `trk unpark <id>` | Unpark it. |
+| `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. |
+| `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
+| `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
+| `trk export --json [--redact]` | The whole board as JSON on stdout. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, and draft file paths. |
+| `trk ui [--port 7317] [--open] [--url]` | Serve the app on 127.0.0.1. `--url` prints the sign-in link and exits. |
+| `trk tick [--dry-run] [--json] [--record]` | Check the board and refresh the suggestions (see [Autopilot](#autopilot)). `--dry-run` shows what it would do and writes nothing. `--record` also stores the current UTC time in the note `autopilot.last_run`; `--json` includes `last_run` (that note, or null) and `sources_enabled` (from the config, or null). |
+| `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
+| `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
+| `trk stats [--json]` | Row count per table and the database size. |
+
+Options `--actor` and `--session` on write commands set who is recorded in the log. Defaults: `$TRK_ACTOR` (else `orchestrator`) and `$TRK_SESSION`.
+
+### Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `TRK_DB` | Database path. Default `./tracker.db`. |
+| `TRK_CONFIG` | Config file path. Default `trk.config.json` next to the database, if it exists. |
+| `TRK_ME` | Your name. It wins over the config file. Default: see "Who is me" below. |
+| `TRK_ACTOR` | Default actor name in the log. Default `orchestrator`. |
+| `TRK_SESSION` | Default session label recorded on events. |
+
+### Common fields
+
+Workstream: `title`, `category`, `status`, `priority`, `health`, `confidence`, `owner`, `waiting_on`, `waiting_reason`, `next_step`, `status_reason`, `target_date`, `next_review`, `started_on`, `last_activity`, `problem`, `outcome`, `benefit`, `quarter`, `estimate_days`, `actual_days`, `tokens_used`, `ai_cost_usd`, `human_hours`, `data_class` (`public`, `internal`, `customer_pii`, `hr`, `finance`), `repo`, `environment`, `comms_rules`, `details` (long markdown history). Dates are `YYYY-MM-DD`.
+
+Item: `title`, `kind`, `priority`, `owner` (default: you), `due`, `status`, `source`, `source_link`, `closed_reason`.
+
+Message: `to_person` (or `to`), `channel`, `subject`, `body_path`, `status`, `approved_by_quote`, `approved_in`, `thread_link`, `reply_summary`, `nudge_count`. An approval covers the exact text: changing `to_person`, `subject`, `channel` or `body_path` of an approved message, or editing its draft file (checked by `trk tick`), sends it back to `draft`.
+
+Ingest files are written by agents that read other people's text, so `trk ingest` refuses: message `status` `approved` or `sent`, `approved_by_quote`, `approved_in` and `sent_at`; workstream `parked`, `parked_on`, `parked_reason`, `comms_rules` and `data_class`; and events of kind `decision`, `sent`, `status`, `field`, `created` or `closed`. An event's `actor` is recorded as `ingest/<actor>`. Set those with `trk set`, `trk park`/`unpark` or the UI.
+
+Run: `run_id`, `ws_id`, `kind`, `name`, `agents`, `tokens`, `duration_s`, `result_path`, `started_at`, `status`, `model`, `work_class`, `attempt`, `outcome` (`pass`, `fail` or `partial`).
+
+Approval: `item`, `approver`, `type`, `asked_on`, `status`, `evidence_link`, `decided_on`, `notes`.
+
+For the full column list see [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Ingest file
+
+```json
+{
+  "events":      [{"ws_id": 1, "actor": "sweep", "kind": "note", "text": "Priya confirmed the spec"}],
+  "items":       [{"ws_id": 1, "title": "Send estimate", "priority": "P2", "due": "2026-12-04"}],
+  "workstreams": [{"id": 1, "set": {"health": "amber", "waiting_on": "Priya"}}],
+  "messages":    [{"ws_id": 1, "to": "Priya", "channel": "chat", "subject": "Estimate", "body_path": "drafts/1-estimate.md"}],
+  "sessions":    [],
+  "runs":        [],
+  "deploys":     []
+}
+```
+
+All keys are optional. Anything unknown fails the whole file and nothing is applied. Items are matched by `id`, or by workstream plus title, and updated; otherwise they are inserted. Messages match by `id` or by `body_path` plus subject. A workstream id that does not exist is created only if `set` has a `title`.
+
+## Config file
+
+Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at it. A `trk.config.json` in the folder you run `trk` from is not read (unless the database is there too). All keys are optional:
+
+```json
+{
+  "me": "Alex",
+  "product_name": "Alex's board",
+  "categories": ["Product", "Engineering", "Operations", "People", "Admin"],
+  "sources": ["chat", "email", "docs", "tracker", "code", "meeting", "session", "me", "other"],
+  "approval_types": ["legal", "privacy", "security", "manager", "owner", "finance", "other"],
+  "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]}
+}
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `me` | Your name. Drives `needs_me`, the default owner and the "me" in the app. | See "Who is me" below |
+| `product_name` | Shown in the app's title and sidebar. | `Orchestrator` |
+| `categories` | Allowed values for a workstream's `category`. They become the sidebar groups. | Product, Engineering, Operations, People, Admin |
+| `sources` | Allowed values for an item's `source`. | chat, email, docs, tracker, code, meeting, session, me, other |
+| `approval_types` | Allowed values for an approval's `type`. | legal, privacy, security, manager, owner, finance, other |
+| `work_classes` | Which work classes go to which model for `trk route`. Keys are `haiku`, `sonnet`, `opus` and `fable`; each is a list of class names. A tier's list replaces the default list for that tier. | See the class table below |
+| `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
+
+**Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
+
+Values are checked when you write, so a typo in `category=` fails with the list of allowed values. Existing rows are not rewritten if you change the lists. An unknown key, a wrong type or an unreadable file stops the command with a clear error.
+
+## Autopilot
+
+`trk tick` is the free half of autopilot. It uses fixed rules, no model and no network, and it is safe to run every 15 minutes. It writes suggestions to the `suggestions` table, which the Autopilot view and the Autopilot page show.
+
+| Kind | Raised when |
+|---|---|
+| `stale` | A live workstream has had no activity for more than 5 working days |
+| `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed |
+| `blocker` | A workstream is blocked |
+| `waiting_too_long` | Waiting on someone else for 2 working days or more (this and the nudge kinds draft a message) |
+| `nudge_due` | A sent message has had no reply for 2 working days or more, fewer than 3 nudges went out, and the last one was 3 working days ago or more |
+| `no_reply` | A sent message has had no reply for 2 working days or more, and no nudge is due (all 3 are used, or one went out recently) |
+| `approval_stuck` | An approval has been pending for 3 working days |
+| `approved_not_sent` | A draft is approved and not sent. The action is "Send it (needs you)" |
+
+How it behaves:
+
+- One suggestion per cause (a `dedupe_key`), so running it twice adds nothing.
+- A suggestion whose cause is gone expires. If the cause comes back, it reopens.
+- Accepting a suggestion marks it `accepted`; when the cause is fixed it becomes `done`.
+- A dismissed suggestion stays quiet for 7 days. Snoozing hides it until the date you pick.
+- Parked, done and closed workstreams get no suggestions. A workstream with `comms_rules` gets none that need a message.
+- Each suggestion carries `route_model`, the model autopilot should use for it.
+
+Change the limits with a JSON object in the database note `autopilot`, for example `{"stale_days": 7, "wait_days": 3}`. Keys: `stale_days`, `wait_days`, `nudge_gap_days`, `max_nudges`, `due_soon_days`, `approval_days`. An unknown key or a bad value stops the command with an error. `trk tick` records the time in the note `last_tick`, and the app shows it. The note `tick_schedule` is free text, such as `weekdays at 08:30`, that the app shows as "next scheduled".
+
+The model half is the `autopilot` skill. It reads your sources, writes drafts for the nudges that are due and leaves a digest. It never sends anything. How to run it, schedule it and lock it down: [AUTOPILOT.md](AUTOPILOT.md).
+
+## Model routing and cost
+
+**`trk route`** answers "which model should do this job?". Give it a work class or a few words:
+
+```
+trk route triage                      # opus   (class triage)
+trk route "why did the build fail"    # opus   (root-cause words go to opus)
+trk route docs --attempt 2            # opus   (one tier up after a failed attempt)
+```
+
+The default table follows one rule: the orchestrator decides and reviews, and each class of work goes to the cheapest tier that does it well.
+
+| Model | Default classes |
+|---|---|
+| `haiku` | read, inventory, log, status, list, sweep-read, evidence |
+| `sonnet` | draft, message, docs, python, data, tracker, refactor, tests, small-merge |
+| `opus` | triage, cpp, design, review, research, synthesis, multi-system, security |
+| `fable` | gate, mechanism, root-cause-cross-system, guard-review, spend, release-review |
+
+Text that is not a class is matched on keywords; the highest tier that matches wins, and the default is `sonnet`. After a failed attempt (`--attempt 2`) the answer moves up a tier, but only to `opus`. `fable` is for the third attempt on a P1 (`--pri P1 --attempt 3`). At most 2 `fable` runs can be running at once; a third gets `opus`. When the last 3 runs of a class at a tier all passed (the `outcome` column of `runs`), the answer steps one tier down. Add `--json` for a machine-readable answer. Change the table with `work_classes` in the config file.
+
+**`trk usage-sync`** records what Claude Code spent. For each session in the `sessions` table that has a `uuid`, it reads the transcript under `~/.claude/projects` (and the subagent transcripts), counts each message once, prices it and writes `tokens` and `cost_usd` on the session. The `cost_by_ws` view, the cost page and the board then show tokens and cost per workstream. It remembers file sizes and times, so a second run is fast. Use `--since` to skip older sessions and `--dry-run` to preview. Models it does not know are counted in tokens only.
+
+Prices are a built-in table of list prices per million tokens, with the date it was checked (2026-12-02). They go out of date. Override or add a model with a JSON object in the note `prices`, for example `{"claude-opus-5-5": {"out": 20}}`, with the fields `in`, `out`, `w5` (5-minute cache write), `w1` (1-hour cache write) and `cr` (cache read). The cost is an estimate, not an invoice.
+
+## Working with Claude Code
+
+The repo is set up for Claude Code. Open Claude Code in the folder and it picks up `CLAUDE.md`, `.claude/settings.json`, the agents and the skills.
+
+**The orchestrator session.** Your main Claude Code session is the orchestrator. It reads the board, decides what matters, delegates the legwork and keeps the database current. You decide and approve. If you run several sessions on different workstreams, point them all at the same `TRK_DB` so they share one board, and give each a name with `TRK_ACTOR` so the log shows who did what.
+
+**Subagents** (`.claude/agents/`):
+
+| Agent | Job |
+|---|---|
+| `triager` | Read-only analyst for triage, review and design calls. Returns findings and a recommendation; changes nothing. |
+| `sweep-reader` | Reads one source (chat, mail, tickets, code host) with read-only tools and returns ingest JSON. Never writes to the board. |
+| `tracker-clerk` | Applies changes with `./bin/trk` only. |
+| `drafter` | Writes draft text to `drafts/` and registers it. Never sends. |
+
+**Skills** (`.claude/skills/`):
+
+| Skill | Use it to |
+|---|---|
+| `setup` | First run: create the database, write your config, optionally load the demo, start the UI. |
+| `status` | Build a short prioritised table from `needs_me`, `due_soon`, `waiting_on_others` and `drafts_pending`. |
+| `draft` | Write a message in your voice and register it as a draft, then wait for your approval. |
+| `sweep` | Read your connected tools for news and to-dos, merge them into one ingest file and apply it. |
+| `connect` | Choose which sources the sweep may read. Lists the servers in your session, shows how to add a missing one, tests each with one harmless read, and saves `sources_enabled` in the config. |
+| `autopilot` | One unattended pass: `trk usage-sync` and `trk tick`, read the enabled sources, write drafts for the nudges that are due, leave a digest. Modes: `tick`, `brief`, `wrap`, `weekly`. |
+
+**The approvals rule.** Claude never sends, posts, replies, merges, publishes or deletes for you without your approval of the exact text or action, given in the same session. The flow for a message is: Claude writes `drafts/<file>.md`, registers it with `trk add msg` (status `draft`), shows you the text. When you approve the wording, Claude records it with `trk set msg:<id> status=approved approved_by_quote="<your words>"`. You send it, or tell Claude to. A message from another session counts as your approval only if it quotes your exact words and names the scope. Parked topics stay untouched until you unpark them.
+
+**Permissions.** `.claude/settings.json` lets `./bin/trk`, `trk`, the test commands and read-only git run without a prompt. `git push`, `gh repo create` and `gh pr merge` always ask. Reading `.env` files and `secrets/` folders is denied.
+
+## Optional connectors
+
+None is required. With none connected, the `sweep` skill says so and stops; everything else works. To let a sweep read your tools, add the connector in Claude Code (`/mcp`) and sign in, or ask Claude to run the `connect` skill. Covered: Gmail, Google Calendar, Google Drive, Microsoft 365, Slack, Notion, Linear, Jira and Confluence, GitHub, GitLab, Azure DevOps, Asana, ClickUp, Monday.com and Zoom. Sweeps read only. Each source's URL, read-only tools and checks are in [CONNECTORS.md](CONNECTORS.md); the ingest format is in [integrations/README.md](../integrations/README.md). You can also feed the board from any script with `trk ingest`.
+
+## Data and privacy
+
+- Everything is in one SQLite file (`tracker.db`, plus `tracker.db-wal` and `tracker.db-shm` while it is open) and the files under `drafts/`. Nothing leaves your machine. trk makes no network calls, and the app serves only to 127.0.0.1.
+- Claude Code itself sends what it reads to the model, as usual. Keep that in mind for what you put on the board.
+- Back up by copying `tracker.db` (stop the app first, or run `sqlite3 tracker.db ".backup backup.db"`). Also keep `drafts/` and `trk.config.json`. Both are in `.gitignore` here, along with the database, so a personal board is never committed by mistake.
+- To share a snapshot, use `trk export --json --redact`, and check the output before you share it.
+- To start over, delete `tracker.db*`.
+
+## FAQ and troubleshooting
+
+**Does it need Linear, Jira or any other service?** No. It is a stand-alone tool. Connectors only help a sweep gather news so you do not type it in.
+
+**`trk: no database at ...; run: trk init (or: trk demo)`.** There is no `tracker.db` in the current folder. Run `trk init`, or set `TRK_DB` to the right file, or `cd` to the folder that holds it.
+
+**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to schema version 3. The upgrade adds the suggestions table, the new `runs` columns and `waiting_reason`, and splits an old `Name (reason)` waiting-on value into the name and the reason.
+
+**`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
+
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `work_classes` and `sources_enabled` (a list of source names the autopilot reads).
+
+**My config is ignored.** It is read from the current folder or `$TRK_CONFIG`, not from the database folder.
+
+**`needs_me` is empty.** It matches your name. Check `me` in the config (or `TRK_ME`) against the owner and waiting-on text. The demo uses your configured name.
+
+**The Autopilot page is empty.** Run `trk tick`, or press the check button on the page. With no suggestions it says "Nothing to chase".
+
+**Cost shows zero.** Run `trk usage-sync`. It needs sessions with a `uuid` and transcripts under `~/.claude/projects`. Demo sessions have no `uuid` on purpose, so the demo shows sample numbers only.
+
+**The server fails with "Address already in use".** Another `trk ui` is running on that port. Stop it, or choose another port with `--port`.
+
+**The app shows "bad Host header" or a blank page.** Open it at `http://127.0.0.1:<port>/` or `http://localhost:<port>/`. Other host names are refused on purpose.
+
+**The app asks for a sign-in link, or the API answers "not signed in".** Run `trk ui --url` and open the link it prints. The cookie is per port, so a new `--port` needs the link once.
+
+**The page does not update when I run a command.** Both must use the same database. Check `trk stats` in the shell where you started the app.
+
+**Can several people use one board?** It is built for one person. Two people editing one file over a shared drive is not supported.
+
+**Can I use it on Windows?** The code is plain Python with no platform-specific parts, but it is only tested on macOS so far. Try it as `python bin\trk` or `python -m trk` from the repo folder.

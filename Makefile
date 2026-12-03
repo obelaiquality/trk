@@ -1,0 +1,50 @@
+# trk developer targets (venv uses python3 -m venv and pip; needs network once). `make test` needs only the system python3; fuzz and mutate use .venv (made by `make venv`).
+PY ?= python3
+VENV = .venv
+VPY = $(VENV)/bin/python
+
+.PHONY: test fuzz mutate ui-check ci demo run venv coverage badges
+
+test:
+	$(PY) -m unittest discover -s tests -p 'test_trk.py'
+	$(PY) -m unittest discover -s tests -p 'test_mutation_kills.py'
+	$(PY) -m unittest discover -s tests -p 'test_security.py'
+
+$(VPY):
+	$(PY) -m venv $(VENV)
+	$(VPY) -m pip install hypothesis mutmut pytest coverage
+
+venv: $(VPY)
+
+fuzz: $(VPY)
+	$(VPY) -m unittest tests.test_fuzz tests.test_api_fuzz
+
+mutate: $(VPY)
+	rm -rf mutants
+	env -u PYTHONDONTWRITEBYTECODE $(VENV)/bin/mutmut run
+	$(VENV)/bin/mutmut results
+
+ui-check:
+	node trk/ui/contrast-check.mjs
+	node trk/ui/token-audit.mjs
+	node trk/ui/md-test.mjs
+	node trk/ui/sinks-test.mjs
+
+ci: test fuzz ui-check
+
+demo:
+	TRK_DB=./tracker.db ./bin/trk demo
+
+run:
+	TRK_DB=./tracker.db ./bin/trk ui --open
+
+# Unit-test coverage of trk/ (coverage.py in the venv). Writes coverage.json for `make badges`.
+coverage: $(VPY)
+	$(VPY) -m coverage erase
+	$(VPY) -m coverage run --source=trk -m unittest discover -s tests -p 'test_trk.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_mutation_kills.py'
+	$(VPY) -m coverage report
+	$(VPY) -m coverage json -o coverage.json -q
+
+badges: coverage
+	$(VPY) scripts/update_badges.py

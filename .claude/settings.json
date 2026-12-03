@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./bin/trk:*)",
+      "Bash(trk:*)",
+      "Bash(make test)",
+      "Bash(make fuzz)",
+      "Bash(make ci)",
+      "Bash(make demo)",
+      "Bash(make run)",
+      "Bash(git status)",
+      "Bash(git diff)",
+      "Bash(git log --oneline -20)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh repo create:*)",
+      "Bash(gh pr merge:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/secrets/**)"
+    ]
+  }
+}

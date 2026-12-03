@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" data-density="36">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="" id="theme-color">
+<title>Needs me · Orchestrator</title>
+<link rel="icon" href="data:," id="favicon">
+<style id="tokens">
+/* Token block: the only place hex colours may appear. */
+:root {
+  color-scheme: light dark;
+  --bg: #F7F8FA; --surface: #FFFFFF; --surface-2: #EFF1F4; --selected: #E6EAF6;
+  --border: rgba(20,28,45,0.10); --border-strong: rgba(20,28,45,0.18);
+  --scrim: rgba(20,28,45,0.40);
+  --text: #1A1D23; --text-2: #5A616D; --text-3: #626977;
+  --accent: #3F5BD8; --accent-ink: #FFFFFF;
+  --ok: #166A3D; --warn: #8F5B00; --warn-fill: #B27300; --bad: #B42B2B; --info: #2A62A3; --muted: #7C8290;
+  --shadow-1: 0 1px 2px rgba(20,28,45,0.10); --shadow-2: 0 8px 24px rgba(20,28,45,0.14);
+}
+:root[data-theme="light"] { color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0E1013; --surface: #15181C; --surface-2: #1C2025; --selected: #232A3D;
+    --border: rgba(220,230,255,0.09); --border-strong: rgba(220,230,255,0.17);
+    --scrim: rgba(0,0,0,0.50);
+    --text: #E8EAEE; --text-2: #A3AAB5; --text-3: #8C94A1;
+    --accent: #8EA2FF; --accent-ink: #0E1013;
+    --ok: #4CC38A; --warn: #E0A93B; --warn-fill: #E0A93B; --bad: #F0716B; --info: #6AA8F0; --muted: #7B8290;
+    --shadow-1: 0 1px 2px rgba(0,0,0,0.40); --shadow-2: 0 8px 24px rgba(0,0,0,0.50);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0E1013; --surface: #15181C; --surface-2: #1C2025; --selected: #232A3D;
+  --border: rgba(220,230,255,0.09); --border-strong: rgba(220,230,255,0.17);
+  --scrim: rgba(0,0,0,0.50);
+  --text: #E8EAEE; --text-2: #A3AAB5; --text-3: #8C94A1;
+  --accent: #8EA2FF; --accent-ink: #0E1013;
+  --ok: #4CC38A; --warn: #E0A93B; --warn-fill: #E0A93B; --bad: #F0716B; --info: #6AA8F0; --muted: #7B8290;
+  --shadow-1: 0 1px 2px rgba(0,0,0,0.40); --shadow-2: 0 8px 24px rgba(0,0,0,0.50);
+}
+</style>
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<a class="skip" href="#list">Skip to list</a>
+<div id="app" class="app">
+  <aside id="sidebar" class="sidebar" aria-label="Navigation"></aside>
+  <div id="sb-handle" class="sb-handle" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" title="Drag to resize, double-click to reset"></div>
+  <main id="main" class="main">
+    <section id="listpane" class="listpane" aria-label="List"></section>
+    <aside id="panel" class="panel" aria-label="Workstream detail" hidden></aside>
+  </main>
+  <nav id="tabbar" class="tabbar" aria-label="Primary"></nav>
+</div>
+<div id="scrim" class="scrim" hidden></div>
+<div id="layer"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>

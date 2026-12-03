@@ -1,0 +1,21 @@
+tracker.db*
+trk.config.json
+drafts/
+.venv/
+mutants/
+__pycache__/
+.hypothesis/
+.pytest_cache/
+TRACKER.md
+*.bak
+.DS_Store
+coverage.json
+.coverage
+# private work content written next to the database: autopilot digests and logs, sweep ingest files, the UI sign-in token
+notes/
+.sweep/
+.mcp.json
+*.log
+.trk-ui-token
+.trk-ui-token.*
+.trk-*.tmp

@@ -1,0 +1,3038 @@
+# trk: a personal work orchestrator for Claude Code. SQLite is the source of truth; the markdown file is a rendered view.
+# Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
+import sqlite3, sys, json, os, time
+
+SCHEMA_VERSION = 3
+DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
+CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
+UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
+FILE_DIRS = ('drafts', 'notes', 'docs')  # folders (next to the database) that /api/file may read
+
+
+class TrkError(Exception):
+    pass
+
+
+class UsageError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- enums, tables
+
+ENUMS = {
+    ('workstreams', 'status'): ['in_progress', 'blocked', 'waiting', 'stale', 'parked', 'done', 'closed'],
+    ('workstreams', 'health'): ['green', 'amber', 'red'],
+    ('workstreams', 'confidence'): ['high', 'medium', 'low'],
+    ('workstreams', 'priority'): ['P1', 'P2', 'P3'],
+    ('workstreams', 'data_class'): ['public', 'internal', 'customer_pii', 'hr', 'finance'],
+    ('items', 'kind'): ['ask', 'todo', 'followup', 'approval', 'decision', 'review'],
+    ('items', 'priority'): ['P1', 'P2', 'P3'],
+    ('items', 'status'): ['open', 'waiting', 'done', 'dropped'],
+    ('messages', 'channel'): ['chat', 'email', 'docs', 'tracker', 'other'],
+    ('messages', 'status'): ['draft', 'approved', 'sent', 'replied', 'superseded', 'parked'],
+    ('stakeholders', 'role'): ['owner', 'sponsor', 'approver', 'contributor', 'informed'],
+    ('approvals', 'status'): ['pending', 'approved', 'declined', 'withdrawn'],
+    ('decisions', 'status'): ['open', 'decided', 'reversed'],
+    ('dependencies', 'type'): ['person', 'system', 'approval', 'other'],
+    ('deploys', 'method'): ['merge', 'pipeline', 'manual', 'other'],
+    ('risks', 'likelihood'): ['low', 'medium', 'high'],
+    ('risks', 'impact'): ['low', 'medium', 'high'],
+    ('risks', 'status'): ['open', 'closed'],
+    ('commitments', 'status'): ['open', 'kept', 'late', 'dropped'],
+    ('runs', 'outcome'): ['pass', 'fail', 'partial'],
+    ('suggestions', 'kind'): ['stale', 'due_soon', 'overdue', 'waiting_too_long', 'nudge_due', 'approved_not_sent',
+                              'no_reply', 'blocker', 'approval_stuck'],
+    ('suggestions', 'route_model'): ['haiku', 'sonnet', 'opus', 'fable'],
+    ('suggestions', 'status'): ['open', 'accepted', 'dismissed', 'done', 'expired'],
+    ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
+}
+
+# alias -> (table, pk column)
+TABLES = {
+    'ws': ('workstreams', 'id'), 'workstream': ('workstreams', 'id'), 'workstreams': ('workstreams', 'id'),
+    'item': ('items', 'id'), 'items': ('items', 'id'),
+    'msg': ('messages', 'id'), 'message': ('messages', 'id'), 'messages': ('messages', 'id'),
+    'stakeholder': ('stakeholders', 'id'), 'stakeholders': ('stakeholders', 'id'),
+    'approval': ('approvals', 'id'), 'approvals': ('approvals', 'id'),
+    'decision': ('decisions', 'id'), 'decisions': ('decisions', 'id'),
+    'dep': ('dependencies', 'id'), 'dependency': ('dependencies', 'id'), 'dependencies': ('dependencies', 'id'),
+    'session': ('sessions', 'session_id'), 'sessions': ('sessions', 'session_id'),
+    'run': ('runs', 'run_id'), 'runs': ('runs', 'run_id'),
+    'deploy': ('deploys', 'id'), 'deploys': ('deploys', 'id'),
+    'risk': ('risks', 'id'), 'risks': ('risks', 'id'),
+    'commitment': ('commitments', 'id'), 'commitments': ('commitments', 'id'),
+    'suggestion': ('suggestions', 'id'), 'suggestions': ('suggestions', 'id'),
+}
+ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', 'decisions', 'dependencies',
+              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'events', 'notes']
+DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
+             'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
+             'snooze_until'}
+TS_COLS = {'sent_at', 'reply_at', 'closed_at'}  # timestamps: must start with a real YYYY-MM-DD date
+READONLY = {'created_at', 'updated_at'}
+MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+DEFAULT_CATEGORIES = ['Product', 'Engineering', 'Operations', 'People', 'Admin']
+DEFAULT_SOURCES = ['chat', 'email', 'docs', 'tracker', 'code', 'meeting', 'session', 'me', 'other']
+DEFAULT_APPROVAL_TYPES = ['legal', 'privacy', 'security', 'manager', 'owner', 'finance', 'other']
+# (table, column) -> config key: these enums come from the config, checked in Python at write time
+CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources',
+                ('approvals', 'type'): 'approval_types'}
+# abstract category marks (drawn in ui/icons.js): the app picks one by the category's position; a stored choice
+# (notes key 'category_icons', set with PATCH /api/category-icons) overrides it. No mark carries a meaning.
+CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'diamond', 'hexagon', 'pentagon', 'octagon', 'ring',
+                  'half', 'quarter', 'dots2', 'dots3', 'grid4', 'bars', 'cross', 'plus_circle', 'chevron', 'lines', 'concentric',
+                  'split', 'dotted', 'star']
+# notes keys that hold settings or caches, not prose: render skips them
+SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run')
+HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
+
+
+# ---------------------------------------------------------------- paths and config
+
+def db_path():
+    return os.path.abspath(DB or os.environ.get('TRK_DB') or 'tracker.db')
+
+
+def root_dir():
+    """Folder of the database: drafts and notes files resolve against it."""
+    return os.path.dirname(db_path())
+
+
+def config_path():
+    p = CONFIG_FILE or os.environ.get('TRK_CONFIG')
+    if p:
+        return os.path.abspath(p)
+    p = os.path.join(root_dir(), 'trk.config.json')  # next to the database, never the current folder
+    return p if os.path.isfile(p) else None
+
+
+def os_user():
+    for k in ('USER', 'LOGNAME', 'USERNAME'):
+        if os.environ.get(k):
+            return os.environ[k]
+    try:
+        import getpass
+        return getpass.getuser()
+    except Exception:
+        return 'me'
+
+
+_config_cache = {}
+
+
+def config():
+    """Merged config: defaults, then the optional JSON file. Cached per (path, mtime)."""
+    path = config_path()
+    data, key = {}, None
+    if path:
+        try:
+            st = os.stat(path)
+            key = (path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            raise TrkError('config file not found: %s' % path)
+        if _config_cache.get('key') == key and _config_cache.get('env') == os.environ.get('TRK_ME'):
+            return _config_cache['cfg']
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise TrkError('config: cannot read %s: %s' % (path, e))
+        if not isinstance(data, dict):
+            raise TrkError('config: %s must hold a JSON object' % path)
+    known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled'}
+    bad = set(data) - known
+    if bad:
+        raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
+    cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
+           'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
+           'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
+           'approval_types': list(DEFAULT_APPROVAL_TYPES)}
+    for k, v in data.items():
+        if k in ('me', 'product_name'):
+            if not isinstance(v, str) or not v.strip() or '\0' in v:
+                raise TrkError('config: %s must be a non-empty string' % k)
+            cfg[k] = v.strip()
+        elif k == 'sources_enabled':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+                raise TrkError('config: sources_enabled must be a list of strings')
+            cfg[k] = [x.strip() for x in v]
+        elif k == 'work_classes':
+            tiers = ('haiku', 'sonnet', 'opus', 'fable')
+            if not isinstance(v, dict) or not v or any(m not in tiers for m in v) or not all(
+                    isinstance(cs, list) and all(isinstance(c, str) and c.strip() for c in cs) for cs in v.values()):
+                raise TrkError('config: work_classes must map %s to lists of class names' % '/'.join(tiers))
+            cfg[k] = {m: [c.strip() for c in cs] for m, cs in v.items()}
+        else:
+            if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
+                raise TrkError('config: %s must be a non-empty list of strings' % k)
+            cfg[k] = [x.strip() for x in v]
+    if os.environ.get('TRK_ME'):  # precedence for "me": $TRK_ME, config "me", notes key 'me' (see me()), OS user
+        cfg['me'] = os.environ['TRK_ME']
+    _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
+    return cfg
+
+
+def notes_me(db=None):
+    """The name stored in notes key 'me' (trk demo writes one), or None. Opens the database read-only when no
+    connection is given; a missing or old database reads as None."""
+    own = db is None
+    try:
+        if own:
+            if not os.path.exists(db_path()):
+                return None
+            import urllib.parse
+            db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=3)
+        r = db.execute("SELECT body FROM notes WHERE key='me'").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        if own and db is not None:
+            db.close()
+    v = (r[0] or '').strip() if r and r[0] else ''
+    return v or None
+
+
+def me(db=None):
+    """Who "me" is. Precedence: $TRK_ME, then config "me", then notes key 'me', then the OS login name."""
+    cfg = config()
+    if cfg.get('me_set'):
+        return cfg['me']
+    return notes_me(db) or cfg['me']
+
+
+def enum_values(table, col):
+    k = CONFIG_ENUMS.get((table, col))
+    return config()[k] if k else ENUMS.get((table, col))
+
+
+def like_escape(s):
+    return s.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+# ---------------------------------------------------------------- time helpers
+
+def today():
+    return time.strftime('%Y-%m-%d', time.localtime())
+
+
+def add_days(n):
+    return time.strftime('%Y-%m-%d', time.localtime(time.time() + n * 86400))
+
+
+def add_workdays(n):
+    t = time.time()
+    while n > 0:
+        t += 86400
+        if time.localtime(t).tm_wday < 5:
+            n -= 1
+    return time.strftime('%Y-%m-%d', time.localtime(t))
+
+
+def now_ts():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def short_date(d):
+    if not d or len(d) < 10:
+        return ''
+    try:
+        return '%d %s' % (int(d[8:10]), MON[int(d[5:7]) - 1])
+    except Exception:
+        return d
+
+
+# ---------------------------------------------------------------- schema
+
+def chk(table, col):
+    vals = ','.join("'%s'" % v for v in ENUMS[(table, col)])
+    return "CHECK(%s IS NULL OR %s IN (%s))" % (col, col, vals)
+
+
+def ddl_v1():
+    c = chk
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    return """
+CREATE TABLE IF NOT EXISTS workstreams(
+ id INTEGER PRIMARY KEY, title TEXT NOT NULL, section TEXT, category TEXT,
+ status TEXT NOT NULL DEFAULT 'in_progress' %(ws_status)s, status_text TEXT, status_reason TEXT,
+ health TEXT %(ws_health)s, confidence TEXT %(ws_conf)s, priority TEXT DEFAULT 'P3' %(ws_pri)s,
+ waiting_on TEXT, next_step TEXT, owner TEXT, session_label TEXT, session_id TEXT,
+ started_on TEXT, target_date TEXT, last_activity TEXT, next_review TEXT, closed_on TEXT,
+ problem TEXT, outcome TEXT, benefit TEXT, plan_area TEXT, quarter TEXT,
+ estimate_days REAL, actual_days REAL, tokens_used INTEGER, ai_cost_usd REAL, human_hours REAL,
+ data_class TEXT %(ws_dc)s, boundary_ok INTEGER, security_review TEXT, audit_relevant INTEGER,
+ repo TEXT, environment TEXT, deploy_state TEXT, last_deploy_sha TEXT, monthly_run_cost REAL,
+ comms_rules TEXT, parked INTEGER NOT NULL DEFAULT 0, parked_reason TEXT, parked_by TEXT, parked_on TEXT,
+ details TEXT, created_at %(ts)s, updated_at %(ts)s);
+CREATE INDEX IF NOT EXISTS ix_ws_status ON workstreams(status);
+CREATE INDEX IF NOT EXISTS ix_ws_priority ON workstreams(priority);
+CREATE INDEX IF NOT EXISTS ix_ws_last ON workstreams(last_activity);
+CREATE INDEX IF NOT EXISTS ix_ws_cat ON workstreams(category);
+CREATE INDEX IF NOT EXISTS ix_ws_review ON workstreams(next_review);
+CREATE INDEX IF NOT EXISTS ix_ws_target ON workstreams(target_date);
+CREATE INDEX IF NOT EXISTS ix_ws_session ON workstreams(session_id);
+
+CREATE TABLE IF NOT EXISTS items(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), title TEXT NOT NULL,
+ kind TEXT DEFAULT 'todo' %(it_kind)s, priority TEXT %(it_pri)s, owner TEXT, due TEXT,
+ status TEXT NOT NULL DEFAULT 'open' %(it_status)s, source TEXT, source_link TEXT, created_by TEXT,
+ effort TEXT, tokens INTEGER, closed_reason TEXT, created_at %(ts)s, updated_at %(ts)s, closed_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_items_ws ON items(ws_id);
+CREATE INDEX IF NOT EXISTS ix_items_status ON items(status);
+CREATE INDEX IF NOT EXISTS ix_items_pri ON items(priority);
+CREATE INDEX IF NOT EXISTS ix_items_due ON items(due);
+
+CREATE TABLE IF NOT EXISTS messages(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), to_person TEXT, channel TEXT %(m_chan)s,
+ subject TEXT, body_path TEXT, status TEXT NOT NULL DEFAULT 'draft' %(m_status)s, approved_by_quote TEXT,
+ approved_in TEXT, sent_at TEXT, thread_link TEXT, reply_summary TEXT, reply_at TEXT,
+ nudge_count INTEGER NOT NULL DEFAULT 0, created_at %(ts)s, updated_at %(ts)s);
+CREATE INDEX IF NOT EXISTS ix_msg_ws ON messages(ws_id);
+CREATE INDEX IF NOT EXISTS ix_msg_status ON messages(status);
+
+CREATE TABLE IF NOT EXISTS stakeholders(
+ id INTEGER PRIMARY KEY, ws_id INTEGER NOT NULL REFERENCES workstreams(id), person TEXT NOT NULL,
+ role TEXT NOT NULL %(sh_role)s, last_contact TEXT, contact_channel TEXT, notes TEXT, UNIQUE(ws_id, person, role));
+CREATE INDEX IF NOT EXISTS ix_sh_ws ON stakeholders(ws_id);
+
+CREATE TABLE IF NOT EXISTS approvals(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), item TEXT, approver TEXT,
+ type TEXT, asked_on TEXT, status TEXT NOT NULL DEFAULT 'pending' %(ap_status)s,
+ evidence_link TEXT, decided_on TEXT, notes TEXT);
+CREATE INDEX IF NOT EXISTS ix_ap_ws ON approvals(ws_id);
+CREATE INDEX IF NOT EXISTS ix_ap_status ON approvals(status);
+
+CREATE TABLE IF NOT EXISTS decisions(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), question TEXT NOT NULL, options TEXT,
+ recommendation TEXT, decided_by TEXT, decided_on TEXT, quote TEXT, status TEXT NOT NULL DEFAULT 'open' %(de_status)s);
+CREATE INDEX IF NOT EXISTS ix_de_ws ON decisions(ws_id);
+CREATE INDEX IF NOT EXISTS ix_de_status ON decisions(status);
+
+CREATE TABLE IF NOT EXISTS dependencies(
+ id INTEGER PRIMARY KEY, ws_id INTEGER NOT NULL REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id),
+ blocked_by_ws INTEGER REFERENCES workstreams(id), blocked_by_person TEXT, blocked_by_text TEXT, since TEXT,
+ type TEXT %(dp_type)s, resolved_on TEXT);
+CREATE INDEX IF NOT EXISTS ix_dp_ws ON dependencies(ws_id);
+CREATE INDEX IF NOT EXISTS ix_dp_item ON dependencies(item_id);
+CREATE INDEX IF NOT EXISTS ix_dp_by ON dependencies(blocked_by_ws);
+
+CREATE TABLE IF NOT EXISTS sessions(
+ session_id TEXT PRIMARY KEY, uuid TEXT, account TEXT, title TEXT, ws_id INTEGER REFERENCES workstreams(id),
+ model TEXT, started TEXT, last_active TEXT, state TEXT, tokens INTEGER, cost_usd REAL);
+CREATE INDEX IF NOT EXISTS ix_ses_ws ON sessions(ws_id);
+CREATE INDEX IF NOT EXISTS ix_ses_uuid ON sessions(uuid);
+
+CREATE TABLE IF NOT EXISTS runs(
+ run_id TEXT PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), kind TEXT CHECK(kind IS NULL OR kind IN ('workflow','agent')),
+ name TEXT, agents INTEGER, tokens INTEGER, duration_s INTEGER, result_path TEXT, started_at TEXT, status TEXT);
+CREATE INDEX IF NOT EXISTS ix_runs_ws ON runs(ws_id);
+
+CREATE TABLE IF NOT EXISTS deploys(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), app TEXT, env TEXT, sha TEXT,
+ method TEXT %(dy_method)s, at TEXT, verified INTEGER, check_text TEXT);
+CREATE INDEX IF NOT EXISTS ix_dy_ws ON deploys(ws_id);
+
+CREATE TABLE IF NOT EXISTS risks(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), risk TEXT NOT NULL,
+ likelihood TEXT %(rk_l)s, impact TEXT %(rk_i)s, mitigation TEXT, owner TEXT,
+ status TEXT NOT NULL DEFAULT 'open' %(rk_status)s);
+CREATE INDEX IF NOT EXISTS ix_rk_ws ON risks(ws_id);
+
+CREATE TABLE IF NOT EXISTS commitments(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), who TEXT, what TEXT NOT NULL, to_whom TEXT,
+ by_date TEXT, status TEXT NOT NULL DEFAULT 'open' %(cm_status)s, source_link TEXT);
+CREATE INDEX IF NOT EXISTS ix_cm_ws ON commitments(ws_id);
+CREATE INDEX IF NOT EXISTS ix_cm_by ON commitments(by_date);
+
+CREATE TABLE IF NOT EXISTS events(
+ id INTEGER PRIMARY KEY, ts TEXT NOT NULL DEFAULT (strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ','now')),
+ ws_id INTEGER REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id), actor TEXT, session_id TEXT,
+ kind TEXT NOT NULL DEFAULT 'note' %(ev_kind)s, text TEXT);
+CREATE INDEX IF NOT EXISTS ix_ev_ws ON events(ws_id);
+CREATE INDEX IF NOT EXISTS ix_ev_item ON events(item_id);
+CREATE INDEX IF NOT EXISTS ix_ev_ts ON events(ts);
+
+CREATE TABLE IF NOT EXISTS notes(key TEXT PRIMARY KEY, body TEXT, ord INTEGER);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(kind, ref, title, body, tokenize='porter unicode61');
+
+CREATE TRIGGER IF NOT EXISTS tg_ws_ai AFTER INSERT ON workstreams BEGIN
+ INSERT INTO search(kind,ref,title,body) VALUES('ws',CAST(new.id AS TEXT),new.title,
+  coalesce(new.next_step,'')||' '||coalesce(new.status_reason,'')||' '||coalesce(new.details,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_ws_au AFTER UPDATE OF title,next_step,status_reason,details ON workstreams BEGIN
+ DELETE FROM search WHERE kind='ws' AND ref=CAST(old.id AS TEXT);
+ INSERT INTO search(kind,ref,title,body) VALUES('ws',CAST(new.id AS TEXT),new.title,
+  coalesce(new.next_step,'')||' '||coalesce(new.status_reason,'')||' '||coalesce(new.details,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_it_ai AFTER INSERT ON items BEGIN
+ INSERT INTO search(kind,ref,title,body) VALUES('item',CAST(new.id AS TEXT),new.title,coalesce('ws '||new.ws_id,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_it_au AFTER UPDATE OF title ON items BEGIN
+ DELETE FROM search WHERE kind='item' AND ref=CAST(old.id AS TEXT);
+ INSERT INTO search(kind,ref,title,body) VALUES('item',CAST(new.id AS TEXT),new.title,coalesce('ws '||new.ws_id,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_msg_ai AFTER INSERT ON messages BEGIN
+ INSERT INTO search(kind,ref,title,body) VALUES('msg',CAST(new.id AS TEXT),coalesce(new.subject,''),coalesce(new.to_person,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_msg_au AFTER UPDATE OF to_person,subject ON messages BEGIN
+ DELETE FROM search WHERE kind='msg' AND ref=CAST(old.id AS TEXT);
+ INSERT INTO search(kind,ref,title,body) VALUES('msg',CAST(new.id AS TEXT),coalesce(new.subject,''),coalesce(new.to_person,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_de_ai AFTER INSERT ON decisions BEGIN
+ INSERT INTO search(kind,ref,title,body) VALUES('decision',CAST(new.id AS TEXT),new.question,coalesce(new.quote,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_de_au AFTER UPDATE OF question,quote ON decisions BEGIN
+ DELETE FROM search WHERE kind='decision' AND ref=CAST(old.id AS TEXT);
+ INSERT INTO search(kind,ref,title,body) VALUES('decision',CAST(new.id AS TEXT),new.question,coalesce(new.quote,''));
+END;
+CREATE TRIGGER IF NOT EXISTS tg_ev_ai AFTER INSERT ON events BEGIN
+ INSERT INTO search(kind,ref,title,body) VALUES('event',CAST(new.id AS TEXT),coalesce('ws '||new.ws_id,'event'),coalesce(new.text,''));
+END;
+""" % dict(
+        ts=ts,
+        ws_status=c('workstreams', 'status'), ws_health=c('workstreams', 'health'),
+        ws_conf=c('workstreams', 'confidence'), ws_pri=c('workstreams', 'priority'),
+        ws_dc=c('workstreams', 'data_class'),
+        it_kind=c('items', 'kind'), it_pri=c('items', 'priority'), it_status=c('items', 'status'),
+        m_chan=c('messages', 'channel'), m_status=c('messages', 'status'),
+        sh_role=c('stakeholders', 'role'), ap_status=c('approvals', 'status'),
+        de_status=c('decisions', 'status'), dp_type=c('dependencies', 'type'), dy_method=c('deploys', 'method'),
+        rk_l=c('risks', 'likelihood'), rk_i=c('risks', 'impact'), rk_status=c('risks', 'status'),
+        cm_status=c('commitments', 'status'), ev_kind=c('events', 'kind'))
+
+
+def ddl_v2(db):
+    """v2: the suggestions table (autopilot) and the model-routing columns on runs. Idempotent; one statement at a time so
+    the caller's transaction holds."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS suggestions(
+ id INTEGER PRIMARY KEY, ws_id INTEGER REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id),
+ msg_id INTEGER REFERENCES messages(id), approval_id INTEGER REFERENCES approvals(id),
+ kind TEXT NOT NULL %s, title TEXT NOT NULL, detail TEXT, action TEXT,
+ route_model TEXT %s, comms INTEGER NOT NULL DEFAULT 0 CHECK(comms IN (0,1)),
+ dedupe_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'open' %s, snooze_until TEXT,
+ source TEXT DEFAULT 'tick', created_at %s, updated_at %s)""" % (
+        chk('suggestions', 'kind'), chk('suggestions', 'route_model'), chk('suggestions', 'status'), ts, ts))
+    for ix, col in (('ix_sg_ws', 'ws_id'), ('ix_sg_item', 'item_id'), ('ix_sg_msg', 'msg_id'),
+                    ('ix_sg_appr', 'approval_id'), ('ix_sg_status', 'status')):
+        db.execute('CREATE INDEX IF NOT EXISTS %s ON suggestions(%s)' % (ix, col))
+    have = {r[1] for r in db.execute('PRAGMA table_info(runs)')}
+    for col, ddl in (('model', 'TEXT'), ('work_class', 'TEXT'), ('attempt', 'INTEGER'), ('outcome', 'TEXT ' + chk('runs', 'outcome'))):
+        if col not in have:
+            db.execute('ALTER TABLE runs ADD COLUMN %s %s' % (col, ddl))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_runs_route ON runs(work_class, model)')
+
+
+def split_top(s):
+    """Split on , or ; outside brackets -> [(segment, separator_before)]. Used for waiting_on."""
+    out, depth, cur, sep = [], 0, '', ''
+    for ch in s:
+        if ch == '(':
+            depth += 1
+        elif ch == ')' and depth:
+            depth -= 1
+        if depth == 0 and ch in ',;':
+            if cur.strip():
+                out.append((cur.strip(), sep))
+            cur, sep = '', ch
+        else:
+            cur += ch
+    if cur.strip():
+        out.append((cur.strip(), sep))
+    return out
+
+
+def split_name(seg):
+    import re
+    return re.sub(r'\s*\([^()]*\)\s*$', '', seg).strip()
+
+
+def split_waiting(val):
+    """'Priya (check the numbers), Sam' -> ('Priya, Sam', 'check the numbers'). None when there is no bracket to split off.
+    Several bracketed reasons become 'Who: reason; Who: reason'."""
+    import re
+    if not val or '(' not in val:
+        return None
+    segs = split_top(val)
+    names, reasons, group = [], [], []
+    semi = ';' in val
+    for seg, sep in segs:
+        if sep == ';':
+            group = []
+        m = re.match(r'^(.*?)\s*\(([^()]*)\)\s*$', seg)
+        if m and m.group(1).strip():
+            nm, why = re.sub(r'^then\s+', '', m.group(1).strip()), m.group(2).strip()
+            names.append(nm)
+            who = ', '.join(group + [nm]) if semi else nm
+            group = []
+            if why:
+                reasons.append((who, why))
+        else:
+            seg = re.sub(r'^then\s+', '', seg)
+            names.append(seg)
+            group.append(seg)
+    if not reasons:
+        return None
+    reason = reasons[0][1] if len(reasons) == 1 else '; '.join('%s: %s' % r for r in reasons)
+    return ', '.join(names), reason
+
+
+def ddl_v3(db):
+    """v3: workstreams.waiting_reason; every 'Name (reason)' waiting_on is split into waiting_on (people) + waiting_reason."""
+    have = {r[1] for r in db.execute('PRAGMA table_info(workstreams)')}
+    if 'waiting_reason' not in have:
+        db.execute('ALTER TABLE workstreams ADD COLUMN waiting_reason TEXT')
+    for r in db.execute("SELECT id, waiting_on FROM workstreams WHERE waiting_on LIKE '%(%' AND waiting_reason IS NULL").fetchall():
+        sp = split_waiting(r[1])
+        if sp:
+            db.execute('UPDATE workstreams SET waiting_on=?, waiting_reason=? WHERE id=?', (sp[0], sp[1], r[0]))
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3}
+
+
+def migrate(db):
+    cur = db.execute('PRAGMA user_version').fetchone()[0]
+    for v in range(cur + 1, SCHEMA_VERSION + 1):
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            MIGRATIONS[v](db)  # executescript commits first in py3.9; the DDL is idempotent
+        except Exception:
+            raise
+        db.execute('PRAGMA user_version=%d' % v)
+        try:
+            db.execute('COMMIT')
+        except sqlite3.OperationalError:
+            pass
+    _cols_cache.clear()  # new columns: re-read the table info
+    return cur
+
+
+def connect(create=False):
+    if not create and not os.path.exists(db_path()):
+        raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
+    db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+    db.row_factory = sqlite3.Row
+    db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
+                     'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
+    if not create:
+        if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+            raise TrkError('schema is old; run: trk init')
+    return db
+
+
+class Tx:
+    def __init__(self, db):
+        self.db = db
+
+    def __enter__(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        return self.db
+
+    def __exit__(self, et, ev, tb):
+        if et is None:
+            self.db.execute('COMMIT')
+        else:
+            try:
+                self.db.execute('ROLLBACK')
+            except sqlite3.Error:
+                pass
+        return False
+
+
+# ---------------------------------------------------------------- core write logic (shared by CLI, ingest, API)
+
+_cols_cache = {}
+
+
+def cols(db, table):
+    r = _cols_cache.get(table)
+    if r is None:
+        r = {x[1]: (x[2] or 'TEXT').upper() for x in db.execute('PRAGMA table_info(%s)' % table)}
+        _cols_cache[table] = r
+    return r
+
+
+def resolve(alias):
+    t = TABLES.get(alias)
+    if not t:
+        raise UsageError('unknown table %r (try: ws item msg stakeholder approval decision dep session run deploy risk commitment)' % alias)
+    return t
+
+
+def is_id(v):
+    """True for a plain ASCII number (str.isdigit alone also accepts digits like '\u00b2' that int() rejects)."""
+    return v.isascii() and v.isdigit()
+
+
+def is_uuid(v):
+    """A session uuid safe to put in a file name: ASCII letters, digits, '-' and '_' only (no '/', '..' or glob characters)."""
+    import re
+    return isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', v) is not None
+
+
+def is_date(v):
+    """A real calendar date written YYYY-MM-DD with ASCII digits."""
+    if not (len(v) == 10 and v[4] == '-' and v[7] == '-' and is_id(v[:4]) and is_id(v[5:7]) and is_id(v[8:])):
+        return False
+    try:
+        import datetime
+        datetime.date(int(v[:4]), int(v[5:7]), int(v[8:]))
+    except ValueError:
+        return False
+    return True
+
+
+def coerce(table, col, typ, val):
+    if val is None:
+        return None
+    if isinstance(val, str) and val == '':
+        return None
+    if typ == 'INTEGER':
+        if isinstance(val, bool):
+            return int(val)
+        try:
+            if isinstance(val, str) and val.lower() in ('true', 'false'):
+                return 1 if val.lower() == 'true' else 0
+            if isinstance(val, str) and val.strip().lstrip('+-').isascii() and val.strip().lstrip('+-').isdigit():
+                val = int(val)
+            elif not isinstance(val, int):
+                f = float(val)
+                if f != int(f):
+                    raise ValueError
+                val = int(f)
+            if not -2**63 <= val < 2**63:
+                raise ValueError
+        except (ValueError, TypeError, OverflowError):
+            raise TrkError('%s: %r is not an integer' % (col, val))
+    elif typ == 'REAL':
+        try:
+            val = float(val)
+            if val != val or val in (float('inf'), float('-inf')):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError):
+            raise TrkError('%s: %r is not a number' % (col, val))
+    else:
+        if isinstance(val, (dict, list)):
+            raise TrkError('%s: must be a string' % col)
+        if not isinstance(val, str):
+            val = str(val)
+        if col in DATE_COLS:
+            if val == 'today':
+                val = today()
+            elif not is_date(val):
+                raise TrkError('%s: %r is not a date (YYYY-MM-DD)' % (col, val))
+        elif col in TS_COLS and not (len(val) <= 40 and is_date(val[:10])):
+            raise TrkError('%s: %r is not a timestamp (YYYY-MM-DD...)' % (col, val))
+        elif table == 'sessions' and col == 'uuid' and not is_uuid(val):
+            raise TrkError('uuid: %r is not a session uuid' % val)
+    en = enum_values(table, col)
+    if en and val not in en:
+        raise TrkError('%s: %r is not one of %s' % (col, val, ', '.join(en)))
+    return val
+
+
+def clean_fields(db, table, fields, allow=()):
+    cs = cols(db, table)
+    out = {}
+    for k, v in fields.items():
+        if k not in cs:
+            raise TrkError('unknown field %r for %s' % (k, table))
+        if k in READONLY or (k in ('id',) and k not in allow):
+            raise TrkError('field %r cannot be set' % k)
+        out[k] = coerce(table, k, cs[k], v)
+    return out
+
+
+_CTRL = None
+
+
+def plain(s):
+    """Text safe for a terminal: line breaks become spaces; other C0/C1 control characters (ESC, BEL, ...) are dropped."""
+    global _CTRL
+    if _CTRL is None:
+        import re
+        _CTRL = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f]')
+    s = '' if s is None else str(s)
+    return _CTRL.sub('', s.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' '))
+
+
+def trunc(s, n=60):
+    s = plain(s)
+    return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def add_event(db, ws_id, item_id, actor, session_id, kind, text):
+    cur = db.execute('INSERT INTO events(ts,ws_id,item_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?,?)',
+                     (now_ts(), ws_id, item_id, actor, session_id, kind, text))
+    return cur.lastrowid
+
+
+def default_actor():
+    return os.environ.get('TRK_ACTOR') or 'orchestrator'
+
+
+def default_session():
+    return os.environ.get('TRK_SESSION') or None
+
+
+def create_row(db, table, fields, actor=None, session=None, event=True):
+    """Insert one row; caller owns the transaction. Returns the new pk."""
+    actor = actor or default_actor()
+    session = session or default_session()
+    fields = clean_fields(db, table, fields, allow=('id',) if table == 'workstreams' else ())
+    pk = TABLES_PK[table]
+    if table == 'workstreams':
+        if not fields.get('title'):
+            raise TrkError('title is required')
+        fields.setdefault('last_activity', today())
+        fields.setdefault('owner', me(db))
+        if fields.get('status') in ('done', 'closed') and not fields.get('closed_on'):
+            fields['closed_on'] = today()
+    elif table == 'items':
+        if not fields.get('title'):
+            raise TrkError('title is required')
+        fields.setdefault('created_by', actor)
+        fields.setdefault('owner', me(db))
+    elif table in ('sessions', 'runs') and not fields.get(pk):
+        raise TrkError('%s is required' % pk)
+    if table == 'messages' and fields.get('status') == 'sent':
+        fields.setdefault('sent_at', now_ts())
+    names = list(fields)
+    if not names:
+        raise TrkError('%s: no fields to set' % table)
+    try:
+        cur = db.execute('INSERT INTO %s(%s) VALUES(%s)' % (table, ','.join(names), ','.join('?' * len(names))),
+                         [fields[n] for n in names])
+    except sqlite3.IntegrityError as e:
+        raise TrkError('%s: %s' % (table, e))
+    new = fields.get(pk) if pk in ('session_id', 'run_id') else cur.lastrowid
+    if event:
+        ws_id = new if table == 'workstreams' else fields.get('ws_id')
+        item_id = new if table == 'items' else None
+        label = fields.get('title') or fields.get('subject') or fields.get('question') or fields.get('what') \
+            or fields.get('risk') or fields.get('person') or fields.get('item') or fields.get('app') or fields.get('name') or ''
+        kind = 'deploy' if table == 'deploys' else ('decision' if table == 'decisions' else 'created')
+        add_event(db, ws_id, item_id, actor, session, kind, 'created %s %s: %s' % (table, new, trunc(label, 120)))
+    return new
+
+
+TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders': 'id', 'approvals': 'id',
+             'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
+             'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
+
+
+def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
+    """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
+    actor = actor or default_actor()
+    session = session or default_session()
+    pk = TABLES_PK[table]
+    fields = clean_fields(db, table, fields)
+    if pk in fields:
+        raise TrkError('%s cannot be changed' % pk)
+    old = db.execute('SELECT * FROM %s WHERE %s=?' % (table, pk), (rid,)).fetchone()
+    if old is None:
+        raise TrkError('%s %s not found' % (table, rid))
+    cs = cols(db, table)
+    ev_kind = kind or 'field'
+    if table == 'workstreams':
+        fields.setdefault('last_activity', today())
+        if 'status' in fields and fields['status'] != old['status']:
+            ev_kind = kind or 'status'
+            if fields['status'] in ('done', 'closed'):
+                fields.setdefault('closed_on', today())
+    elif table == 'items' and 'status' in fields and fields['status'] != old['status']:
+        if fields['status'] in ('done', 'dropped'):
+            fields.setdefault('closed_at', now_ts())
+            ev_kind = kind or 'closed'
+        else:
+            ev_kind = kind or 'status'
+    elif table == 'messages':
+        if old['status'] == 'approved' and 'status' not in fields and \
+                any(k in fields and fields[k] != old[k] for k in APPROVAL_BOUND):
+            # an approval covers the exact text and recipient: a change sends the message back to draft
+            fields.update(status='draft', approved_by_quote=None, approved_in=None)
+            ev_kind = kind or 'status'
+        if fields.get('status') == 'sent' and old['status'] != 'sent':
+            fields.setdefault('sent_at', now_ts())
+            ev_kind = kind or 'sent'
+        elif fields.get('status') == 'replied' and old['status'] != 'replied':
+            fields.setdefault('reply_at', now_ts())
+            ev_kind = kind or 'reply'
+    if 'updated_at' in cs:
+        fields['updated_at'] = now_ts()
+    names = list(fields)
+    if not names:
+        raise TrkError('%s: no fields to set' % table)
+    try:
+        db.execute('UPDATE %s SET %s WHERE %s=?' % (table, ','.join(n + '=?' for n in names), pk),
+                   [fields[n] for n in names] + [rid])
+    except sqlite3.IntegrityError as e:
+        raise TrkError('%s: %s' % (table, e))
+    if event:
+        parts = []
+        for n in names:
+            if n in ('updated_at',) or (n == 'last_activity' and n not in fields):
+                continue
+            if n in ('last_activity', 'closed_on', 'closed_at', 'sent_at', 'reply_at') and old[n] != fields[n] and len(names) > 2:
+                continue
+            parts.append('%s: %s -> %s' % (n, trunc(old[n] if n in old.keys() else None, 40), trunc(fields[n], 80)))
+        ws_id = rid if table == 'workstreams' else (old['ws_id'] if 'ws_id' in old.keys() else None)
+        item_id = rid if table == 'items' else None
+        who = ('%s %s: ' % (table, rid)) if table != 'workstreams' else ''
+        text = who + '; '.join(parts)
+        if table == 'messages' and fields.get('status') == 'approved' and old['status'] != 'approved':
+            text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
+        add_event(db, ws_id, item_id, actor, session, ev_kind, text)
+    return rid
+
+
+APPROVAL_BOUND = ('to_person', 'subject', 'body_path', 'channel', 'ws_id')
+APPROVAL_MARK = 'text sha256 '
+
+
+def body_digest(body_path):
+    """sha256 (first 32 hex) of a message's draft file, read under the database folder; 'none' when there is no file."""
+    import hashlib
+    if not body_path or '\0' in str(body_path) or os.path.isabs(str(body_path)):
+        return 'none'
+    root = os.path.realpath(root_dir())
+    real = os.path.realpath(os.path.join(root, str(body_path)))
+    if not real.startswith(root + os.sep) or not os.path.isfile(real):
+        return 'none'
+    h = hashlib.sha256()
+    with open(real, 'rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()[:32]
+
+
+def recheck_approvals(db):
+    """Approved, unsent messages whose draft file changed since the approval go back to draft. Caller owns the transaction.
+    Approvals recorded before this check existed (no digest in their event) are left alone."""
+    import re
+    n = 0
+    for m in db.execute("SELECT id, body_path FROM messages WHERE status='approved' AND sent_at IS NULL").fetchall():
+        ev = db.execute('SELECT text FROM events WHERE text LIKE ? AND text LIKE ? ORDER BY id DESC LIMIT 1',
+                        ('messages %d: %%' % m['id'], '%' + APPROVAL_MARK + '%')).fetchone()
+        got = re.search(re.escape(APPROVAL_MARK) + r'([0-9a-f]{32}|none)\)', ev['text']) if ev else None
+        if not got or got.group(1) == body_digest(m['body_path']):
+            continue
+        update_row(db, 'messages', m['id'], {'status': 'draft', 'approved_by_quote': None, 'approved_in': None}, 'tick', None, 'status')
+        add_event(db, None, None, 'tick', None, 'note', 'messages %d: approval reset: the draft text changed after it was approved' % m['id'])
+        n += 1
+    return n
+
+
+# ---------------------------------------------------------------- views
+
+def views(db=None):
+    cut = add_workdays(2)
+    stale_cut = add_days(-3)
+    stale_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3 * 86400))
+    mine = like_escape(me(db) if db is not False else '')  # view_names() passes False: names only, no lookup
+    p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts,
+         'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
+    V = {}
+    # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
+    # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, or a date inside the window) vs the rest.
+    live = "w.parked=0 AND w.status NOT IN ('done','closed','parked') AND NOT (w.next_review IS NOT NULL AND w.next_review > :cut)"
+    wait_me = "w.waiting_on LIKE :me_like ESCAPE '\\' AND " + live
+    urgent = "(w.priority IN ('P1','P2') OR (w.target_date IS NOT NULL AND w.target_date<=:cut) OR (w.next_review IS NOT NULL AND w.next_review<=:cut))"
+    V['needs_me'] = ("""
+SELECT * FROM (
+ SELECT 'item' AS kind, i.id AS id, i.ws_id AS ws_id, i.title AS title, COALESCE(i.priority,'P3') AS priority, i.due AS due, i.kind AS detail
+ FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id
+ WHERE i.status='open' AND i.owner LIKE :me_prefix ESCAPE '\\' AND (w.id IS NULL OR %(live)s)
+ UNION ALL
+ SELECT 'msg', m.id, m.ws_id, COALESCE(m.subject, m.to_person, ''), COALESCE(w.priority,'P3'), NULL, m.status || ' to ' || COALESCE(m.to_person,'')
+ FROM messages m LEFT JOIN workstreams w ON w.id=m.ws_id
+ WHERE m.status IN ('draft','approved') AND (w.id IS NULL OR %(live)s)
+ UNION ALL
+ SELECT 'approval', a.id, a.ws_id, a.item, COALESCE(w.priority,'P3'), NULL, COALESCE(a.type,'')
+ FROM approvals a LEFT JOIN workstreams w ON w.id=a.ws_id
+ WHERE a.status='pending' AND a.approver LIKE :me_prefix ESCAPE '\\' AND (w.id IS NULL OR %(live)s)
+ UNION ALL
+ SELECT 'ws', w.id, w.id, w.title, COALESCE(w.priority,'P3'), COALESCE(w.next_review, w.target_date), w.next_step
+ FROM workstreams w WHERE %(wait)s AND %(urgent)s
+) ORDER BY priority, due IS NULL, due, kind, id""" % {'live': live, 'wait': wait_me, 'urgent': urgent}, {})
+    V['my_backlog'] = ("""
+SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, COALESCE(w.priority,'P3') AS priority,
+ COALESCE(w.next_review, w.target_date) AS due, w.next_step AS detail, w.waiting_on AS waiting_on, w.status AS status
+FROM workstreams w WHERE w.waiting_on LIKE :me_like ESCAPE '\\' AND w.parked=0 AND w.status NOT IN ('done','closed','parked')
+ AND NOT (%s AND %s)
+ORDER BY priority, due IS NULL, due, id""" % (live, urgent), {})
+    V['due_soon'] = ("""
+SELECT * FROM (
+ SELECT 'item' AS kind, i.id AS id, i.ws_id AS ws_id, i.title AS title, 'due' AS field, i.due AS due, COALESCE(i.priority,'P3') AS priority
+ FROM items i WHERE i.status IN ('open','waiting') AND i.due IS NOT NULL AND i.due<=:cut
+ UNION ALL
+ SELECT 'ws', w.id, w.id, w.title, 'target_date', w.target_date, COALESCE(w.priority,'P3')
+ FROM workstreams w WHERE w.target_date IS NOT NULL AND w.target_date<=:cut AND NOT %s
+ UNION ALL
+ SELECT 'ws', w.id, w.id, w.title, 'next_review', w.next_review, COALESCE(w.priority,'P3')
+ FROM workstreams w WHERE w.next_review IS NOT NULL AND w.next_review<=:cut AND NOT %s
+) ORDER BY due, priority, id""" % (HIDDEN_SQL, HIDDEN_SQL), {'cut': cut})
+    V['stale'] = ("""
+SELECT * FROM (
+ SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.last_activity AS last_activity, COALESCE(w.priority,'P3') AS priority
+ FROM workstreams w WHERE NOT %s AND (w.last_activity IS NULL OR w.last_activity < :stale)
+ UNION ALL
+ SELECT 'item', i.id, i.ws_id, i.title, substr(i.created_at,1,10), COALESCE(i.priority,'P3')
+ FROM items i WHERE i.status='open' AND i.created_at < :stale_ts
+  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.item_id=i.id AND e.ts >= :stale_ts)
+) ORDER BY priority, last_activity, id""" % HIDDEN_SQL, {'stale': stale_cut, 'stale_ts': stale_ts})
+    V['waiting_on_others'] = ("""
+SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
+FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
+ORDER BY priority, w.id""", {})
+    V['drafts_pending'] = ("""
+SELECT m.id AS id, m.ws_id AS ws_id, m.to_person AS to_person, m.channel AS channel, m.subject AS subject, m.status AS status, m.body_path AS body_path,
+ m.created_at AS created_at, m.approved_in AS approved_in, m.thread_link AS thread_link
+FROM messages m WHERE m.status IN ('draft','approved') ORDER BY m.created_at, m.id""", {})
+    V['sent_no_reply'] = ("""
+SELECT m.id AS id, m.ws_id AS ws_id, m.to_person AS to_person, m.channel AS channel, m.subject AS subject, m.sent_at AS sent_at,
+ m.nudge_count AS nudge_count, m.thread_link AS thread_link, m.body_path AS body_path,
+ CAST(julianday('now') - julianday(m.sent_at) AS INTEGER) AS age_days
+FROM messages m WHERE m.status='sent' AND m.reply_at IS NULL ORDER BY m.sent_at""", {})
+    V['parked'] = ("""
+SELECT * FROM (
+ SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.parked_reason AS reason, w.parked_on AS parked_on
+ FROM workstreams w WHERE w.parked=1 OR w.status='parked'
+ UNION ALL
+ SELECT 'msg', m.id, m.ws_id, COALESCE(m.subject,''), m.to_person, substr(m.updated_at,1,10) FROM messages m WHERE m.status='parked'
+) ORDER BY kind DESC, id""", {})
+    V['approvals_pending'] = ("""
+SELECT a.id AS id, a.ws_id AS ws_id, a.item AS item, a.approver AS approver, a.type AS type, a.asked_on AS asked_on
+FROM approvals a WHERE a.status='pending' ORDER BY a.asked_on, a.id""", {})
+    V['commitments_open'] = ("""
+SELECT c.id AS id, c.ws_id AS ws_id, c.who AS who, c.what AS what, c.to_whom AS to_whom, c.by_date AS by_date
+FROM commitments c WHERE c.status='open' ORDER BY c.by_date IS NULL, c.by_date, c.id""", {})
+    V['decisions_open'] = ("""
+SELECT d.id AS id, d.ws_id AS ws_id, d.question AS question, d.recommendation AS recommendation
+FROM decisions d WHERE d.status='open' ORDER BY d.id""", {})
+    V['autopilot'] = (SUG_SELECT + " WHERE s.status='open' AND (s.snooze_until IS NULL OR s.snooze_until<=:today) "
+                      "ORDER BY priority, s.ws_id IS NULL, s.ws_id, s.id", {})
+    V['cost_by_ws'] = ("""
+SELECT w.id AS id, w.id AS ws_id, w.title AS title,
+ CASE WHEN w.actual_days IS NOT NULL THEN w.actual_days WHEN w.started_on IS NOT NULL AND w.last_activity IS NOT NULL
+  THEN MAX(0, CAST(julianday(w.last_activity) - julianday(w.started_on) AS INTEGER)) END AS days,
+ COALESCE(w.tokens_used,0) + COALESCE((SELECT SUM(tokens) FROM sessions s WHERE s.ws_id=w.id),0) + COALESCE((SELECT SUM(tokens) FROM runs r WHERE r.ws_id=w.id),0) AS tokens,
+ COALESCE(w.ai_cost_usd,0) + COALESCE((SELECT SUM(cost_usd) FROM sessions s WHERE s.ws_id=w.id),0) AS cost_usd
+FROM workstreams w ORDER BY cost_usd DESC, tokens DESC, w.id""", {})
+    return V, p
+
+
+def run_view(db, name):
+    V, p = views(db)
+    if name not in V:
+        raise UsageError('unknown view %r; views: %s' % (name, ' '.join(sorted(V))))
+    sql, _ = V[name]
+    params = {k: v for k, v in p.items() if (':' + k) in sql}
+    return [dict(r) for r in db.execute(sql, params)]
+
+
+def view_names():
+    return list(views(False)[0])
+
+
+# ---------------------------------------------------------------- autopilot: deterministic suggestions and model routing
+
+AUTOPILOT_DEFAULTS = {'stale_days': 5, 'wait_days': 2, 'nudge_gap_days': 3, 'max_nudges': 3, 'due_soon_days': 2, 'approval_days': 3}
+DISMISS_HOLD_DAYS = 7
+
+
+def parse_date(s):
+    import datetime
+    return datetime.date(int(s[:4]), int(s[5:7]), int(s[8:10]))
+
+
+def workdays_between(a, b):
+    """Working days (Mon-Fri) after date a up to and including date b; 0 when b <= a. Dates are ISO strings."""
+    import datetime
+    da, db_ = parse_date(a), parse_date(b)
+    n = (db_ - da).days
+    if n <= 0:
+        return 0
+    full, rem = divmod(n, 7)
+    cnt = full * 5
+    d = da + datetime.timedelta(days=full * 7)
+    for _ in range(rem):
+        d += datetime.timedelta(days=1)
+        if d.weekday() < 5:
+            cnt += 1
+    return cnt
+
+
+def workday_after(a, n):
+    """The date n working days after date a."""
+    import datetime
+    d = parse_date(a)
+    while n > 0:
+        d += datetime.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d.isoformat()
+
+
+def autopilot_cfg(db):
+    """Tick thresholds: the defaults, overridden by the JSON object in notes key 'autopilot'."""
+    cfg = dict(AUTOPILOT_DEFAULTS)
+    r = db.execute("SELECT body FROM notes WHERE key='autopilot'").fetchone()
+    if r and r['body']:
+        try:
+            over = json.loads(r['body'])
+        except ValueError:
+            raise TrkError("notes key 'autopilot' is not valid JSON")
+        if not isinstance(over, dict):
+            raise TrkError("notes key 'autopilot' must be a JSON object")
+        for k, v in over.items():
+            if k not in cfg:
+                raise TrkError("notes key 'autopilot': unknown threshold %r (known: %s)" % (k, ', '.join(sorted(cfg))))
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise TrkError("notes key 'autopilot': %s must be a non-negative integer" % k)
+            cfg[k] = v
+    return cfg
+
+
+def wdays(n):
+    return '%d working day%s' % (n, '' if n == 1 else 's')
+
+
+def collect_suggestions(db, today_s, cfg):
+    """Every suggestion whose condition holds today: {dedupe_key: dict}. No writes."""
+    out = {}
+    mine = (me(db) or '').strip().lower()
+    wsr = {r['id']: r for r in db.execute('SELECT * FROM workstreams')}
+
+    def hidden(w):  # parked, done, closed: no suggestions at all
+        return w is not None and (w['parked'] == 1 or w['status'] in ('parked', 'done', 'closed'))
+
+    def no_comms(w):  # comms_rules forbids a message to a person
+        return w is not None and bool(w['comms_rules'])
+
+    def add(kind, table, rid, ws_id, title, detail, action, route, comms=0, item_id=None, msg_id=None, approval_id=None):
+        w = wsr.get(ws_id)
+        if hidden(w) or (comms and no_comms(w)):
+            return
+        key = '%s:%s:%s' % (kind, table, rid)
+        out[key] = dict(dedupe_key=key, kind=kind, ws_id=ws_id, item_id=item_id, msg_id=msg_id, approval_id=approval_id,
+                        title=title, detail=detail, action=action, route_model=route, comms=comms)
+
+    cut = workday_after(today_s, cfg['due_soon_days'])
+    for w in wsr.values():
+        try:  # one bad row (a crafted or legacy date) must not stop the whole tick
+            if hidden(w):
+                continue
+            snoozed = bool(w['next_review']) and w['next_review'] > today_s
+            base = (w['last_activity'] or w['created_at'] or today_s)[:10]
+            idle = workdays_between(base, today_s)
+            if not snoozed and idle > cfg['stale_days']:
+                add('stale', 'workstreams', w['id'], w['id'], w['title'], 'No activity for %s (last %s)' % (wdays(idle), base),
+                    'Check the latest state; update the row or park it', 'haiku')
+            td = w['target_date']
+            if td:
+                if td < today_s:
+                    add('overdue', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s has passed' % td,
+                        'Re-plan or close it; set a new target date', 'sonnet')
+                elif td <= cut:
+                    add('due_soon', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s (%s)' % (td, 'today' if td == today_s else wdays(workdays_between(today_s, td))),
+                        'Confirm it lands, or move the date', 'sonnet')
+            if w['status'] == 'blocked' and not snoozed:
+                add('blocker', 'workstreams', w['id'], w['id'], w['title'], w['status_reason'] or w['next_step'] or 'Blocked',
+                    'Name who unblocks it and what we ask of them', 'opus' if w['priority'] == 'P1' else 'sonnet')
+            wo = (w['waiting_on'] or '').strip()
+            on_me = bool(mine) and mine in wo.lower()  # same test as the needs_me view (a LIKE match on the name)
+            if w['status'] in ('waiting', 'blocked') and wo and not on_me and not snoozed and idle >= cfg['wait_days']:
+                add('waiting_too_long', 'workstreams', w['id'], w['id'], w['title'], 'Waiting on %s for %s' % (wo, wdays(idle)),
+                    'Draft a nudge to %s' % wo, 'sonnet', comms=1)
+        except (ValueError, TypeError, IndexError):
+            continue
+
+    for i in db.execute("SELECT * FROM items WHERE status IN ('open','waiting') AND due IS NOT NULL"):
+        try:  # one bad row (a crafted or legacy date) must not stop the whole tick
+            w = wsr.get(i['ws_id'])
+            if i['ws_id'] is not None and w is None:
+                continue
+            d = i['due']
+            if d < today_s:
+                add('overdue', 'items', i['id'], i['ws_id'], i['title'], 'Due %s, %s late' % (d, wdays(workdays_between(d, today_s))),
+                    'Do it, re-date it or drop it', 'sonnet', item_id=i['id'])
+            elif d <= cut:
+                add('due_soon', 'items', i['id'], i['ws_id'], i['title'], 'Due %s (%s)' % (d, 'today' if d == today_s else wdays(workdays_between(today_s, d))),
+                    'Finish it or move the date', 'sonnet', item_id=i['id'])
+        except (ValueError, TypeError, IndexError):
+            continue
+
+    for m in db.execute("SELECT * FROM messages WHERE status IN ('sent','approved')"):
+        try:  # one bad row (a crafted or legacy date) must not stop the whole tick
+            title = m['subject'] or ('Message to %s' % (m['to_person'] or 'someone'))
+            if m['status'] == 'approved':
+                if m['sent_at'] is None:
+                    add('approved_not_sent', 'messages', m['id'], m['ws_id'], title, 'Approved, not sent (to %s)' % (m['to_person'] or '?'),
+                        'Send it (needs you)', None, comms=1, msg_id=m['id'])
+                continue
+            if m['reply_at'] is not None or not m['sent_at']:
+                continue
+            sent = m['sent_at'][:10]
+            if workdays_between(sent, today_s) < cfg['wait_days']:
+                continue
+            nudges = m['nudge_count'] or 0
+            last = (m['updated_at'] or m['sent_at'])[:10] if nudges else sent
+            gap = workdays_between(last, today_s)
+            age = workdays_between(sent, today_s)
+            if nudges < cfg['max_nudges'] and gap >= cfg['nudge_gap_days']:
+                add('nudge_due', 'messages', m['id'], m['ws_id'], title, 'Sent %s to %s, no reply after %s (%d nudge%s so far)' % (sent, m['to_person'] or '?', wdays(age), nudges, '' if nudges == 1 else 's'),
+                    'Draft a nudge to %s' % (m['to_person'] or 'them'), 'sonnet', comms=1, msg_id=m['id'])
+            else:
+                add('no_reply', 'messages', m['id'], m['ws_id'], title, 'Sent %s to %s, no reply after %s (%d nudge%s)' % (sent, m['to_person'] or '?', wdays(age), nudges, '' if nudges == 1 else 's'),
+                    'Chase another way, escalate or let it go', 'sonnet', comms=1, msg_id=m['id'])
+        except (ValueError, TypeError, IndexError):
+            continue
+
+    for a in db.execute("SELECT * FROM approvals WHERE status='pending' AND asked_on IS NOT NULL"):
+        try:  # one bad row (a crafted or legacy date) must not stop the whole tick
+            if mine and (a['approver'] or '').lower().startswith(mine):
+                continue  # your own approvals are in Needs me, not a message to someone else
+            age = workdays_between(a['asked_on'], today_s)
+            if age >= cfg['approval_days']:
+                add('approval_stuck', 'approvals', a['id'], a['ws_id'], a['item'] or 'Approval', 'Asked %s of %s, pending %s' % (a['asked_on'], a['approver'] or '?', wdays(age)),
+                    'Draft a nudge to %s' % (a['approver'] or 'the approver'), 'sonnet', comms=1, approval_id=a['id'])
+        except (ValueError, TypeError, IndexError):
+            continue
+    return out
+
+
+SUG_SELECT = ("SELECT s.*, w.title AS ws_title, COALESCE(i.priority, w.priority, 'P3') AS priority FROM suggestions s "
+              "LEFT JOIN workstreams w ON w.id=s.ws_id LEFT JOIN items i ON i.id=s.item_id")
+SUG_FIELDS = ('ws_id', 'item_id', 'msg_id', 'approval_id', 'kind', 'title', 'detail', 'action', 'route_model', 'comms')
+
+
+def tick(db, today_s=None, dry=False):
+    """Run the rules and upsert suggestions. Returns {new, reopened, still_open, expired, done, rows}. dry=True rolls back."""
+    today_s = today_s or today()
+    cfg = autopilot_cfg(db)
+    stats = {'new': 0, 'reopened': 0, 'expired': 0, 'done': 0}
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        stats['approvals_reset'] = recheck_approvals(db)
+        cands = collect_suggestions(db, today_s, cfg)
+        ts = now_ts()
+        existing = {r['dedupe_key']: r for r in db.execute('SELECT * FROM suggestions')}
+        for key, c in cands.items():
+            old = existing.get(key)
+            if old is None:
+                names = list(c)
+                db.execute('INSERT INTO suggestions(%s,created_at,updated_at) VALUES(%s,?,?)' % (','.join(names), ','.join('?' * len(names))),
+                           [c[n] for n in names] + [ts, ts])
+                stats['new'] += 1
+                continue
+            st = old['status']
+            if st == 'dismissed':
+                import datetime
+                try:
+                    until = (parse_date(old['updated_at'][:10]) + datetime.timedelta(days=DISMISS_HOLD_DAYS)).isoformat()
+                except (ValueError, TypeError):
+                    until = ''
+                if today_s < until:
+                    continue
+            elif st == 'accepted':
+                continue
+            if st in ('dismissed', 'done', 'expired'):
+                sets = ['status', 'snooze_until', 'updated_at'] + list(SUG_FIELDS)
+                db.execute('UPDATE suggestions SET %s WHERE id=?' % ','.join(n + '=?' for n in sets),
+                           ['open', None, ts] + [c[n] for n in SUG_FIELDS] + [old['id']])
+                stats['reopened'] += 1
+            elif any(old[n] != c[n] for n in SUG_FIELDS):  # still open: refresh the wording quietly
+                db.execute('UPDATE suggestions SET %s,updated_at=? WHERE id=?' % ','.join(n + '=?' for n in SUG_FIELDS),
+                           [c[n] for n in SUG_FIELDS] + [ts, old['id']])
+        for key, old in existing.items():
+            if key in cands:
+                continue
+            if old['status'] == 'open' and not (old['snooze_until'] and old['snooze_until'] > today_s):
+                db.execute("UPDATE suggestions SET status='expired', updated_at=? WHERE id=?", (ts, old['id']))
+                stats['expired'] += 1
+            elif old['status'] == 'accepted':
+                db.execute("UPDATE suggestions SET status='done', updated_at=? WHERE id=?", (ts, old['id']))
+                stats['done'] += 1
+        rows = [dict(r) for r in db.execute(SUG_SELECT + " WHERE s.status='open' AND (s.snooze_until IS NULL OR s.snooze_until<=?) "
+                                            "ORDER BY priority, s.ws_id, s.id", (today_s,))]
+        stats['still_open'] = db.execute("SELECT count(*) FROM suggestions WHERE status='open'").fetchone()[0] - stats['new'] - stats['reopened']
+        if stats['new'] or stats['reopened'] or stats['expired'] or stats['done']:
+            add_event(db, None, None, 'tick', None, 'note', 'tick: %d new, %d reopened, %d expired, %d done, %d open'
+                      % (stats['new'], stats['reopened'], stats['expired'], stats['done'], stats['still_open'] + stats['new'] + stats['reopened']))
+        if not dry:
+            db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('last_tick', ?, 96)", (ts,))
+        db.execute('ROLLBACK' if dry else 'COMMIT')
+    except BaseException:
+        try:
+            db.execute('ROLLBACK')
+        except sqlite3.Error:
+            pass
+        raise
+    stats['rows'] = rows
+    return stats
+
+
+def cmd_tick(args):
+    pos, opts = parse(args, bools=('dry-run', 'json', 'record'))
+    if pos or (opts.get('record') and opts.get('dry-run')):
+        raise UsageError('usage: trk tick [--dry-run] [--json] [--record]')
+    db = connect()
+    r = tick(db, today(), bool(opts.get('dry-run')))
+    if opts.get('record'):
+        db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('autopilot.last_run', ?, 97)",
+                   (now_ts(),))
+    prev = db.execute("SELECT body FROM notes WHERE key='autopilot.last_run'").fetchone()
+    last_run = prev['body'] if prev else None
+    if opts.get('json'):
+        return jprint({'last_run': last_run, 'sources_enabled': config().get('sources_enabled'), 'dry_run': bool(opts.get('dry-run')), 'new': r['new'], 'reopened': r['reopened'], 'still_open': r['still_open'],
+                       'expired': r['expired'], 'done': r['done'], 'suggestions': r['rows']})
+    print('tick%s: %d new, %d still open, %d expired' % (' (dry run)' if opts.get('dry-run') else '', r['new'] + r['reopened'], r['still_open'], r['expired']))
+    for s in r['rows']:
+        print('%-2s %-17s #%-3s %-52s %-6s %s' % (s['priority'], s['kind'], s['ws_id'] if s['ws_id'] is not None else '-', trunc(s['title'], 52),
+                                                   s['route_model'] or '-', ('[msg] ' if s['comms'] else '') + trunc(s['action'], 60)))
+
+
+# Model for each work class. This default table follows a "one tier down from the orchestrator" rule: the orchestrator
+# session decides and reviews, and each class of delegated work goes to the cheapest tier that does it well. Override any
+# tier's class list with the config key "work_classes", e.g. {"work_classes": {"opus": ["triage", "design"]}}.
+TIERS = ['haiku', 'sonnet', 'opus', 'fable']
+DEFAULT_WORK_CLASSES = {
+    'haiku': ['read', 'inventory', 'log', 'status', 'list', 'sweep-read', 'evidence'],
+    'sonnet': ['draft', 'message', 'docs', 'python', 'data', 'tracker', 'refactor', 'tests', 'small-merge'],
+    'opus': ['triage', 'cpp', 'design', 'review', 'research', 'synthesis', 'multi-system', 'security'],
+    'fable': ['gate', 'mechanism', 'root-cause-cross-system', 'guard-review', 'spend', 'release-review'],
+}
+FABLE_CAP = 2  # at most this many fable runs at one time
+# free text -> tier: keyword regexes per tier; the highest tier that matches wins, default sonnet. Root-cause words
+# (why, fail, broken, across, between, regression, flaky) mean cross-system triage, so they go to opus.
+CLASS_WORDS = {
+    'fable': r'\bgate\b|mechanism|\bguard|\bspend|release.?review',
+    'opus': r'triage|c\+\+|\bcpp\b|design|review|research|synthes|multi.?system|security|architect|investigat'
+            r'|\bwhy\b|root.?cause|\bfail|broken|\bacross\b|\bbetween\b|regression|flak(y|iness)|cross.?system',
+    'sonnet': r'draft|message|nudge|\bdocs?\b|documentation|python|script|\bdata\b|tracker|refactor|\btests?\b|merge|write',
+    'haiku': r'\bread|inventor|\blogs?\b|status|\blist|sweep|evidence|collect|\bcount',
+}
+
+
+def class_table():
+    """{class: model} from the defaults with the config's work_classes applied (a tier's list replaces the default)."""
+    table = {m: list(cs) for m, cs in DEFAULT_WORK_CLASSES.items()}
+    table.update(config().get('work_classes') or {})
+    out = {}
+    for m in TIERS:
+        for c in table.get(m, []):
+            out[c.strip().lower().replace('_', '-').replace(' ', '-')] = m
+    return out
+
+
+def classify(text):
+    """-> (class name, model). An exact class name wins; else keywords; else sonnet."""
+    import re
+    t = (text or '').strip().lower().replace('_', '-').replace(' ', '-')
+    class_of = class_table()
+    if t in class_of:
+        return t, class_of[t]
+    low = (text or '').lower()
+    for model in ('fable', 'opus', 'sonnet', 'haiku'):
+        if re.search(CLASS_WORDS[model], low):
+            return None, model
+    return None, 'sonnet'
+
+
+def route(db, text, pri=None, attempt=1):
+    """-> (model, reason, work_class). db may be None (no fable cap, no de-escalation)."""
+    cls, base = classify(text)
+    reason = 'class %s -> %s' % (cls, base) if cls else 'free text -> %s' % base
+    model = base
+    if attempt >= 2:
+        i = TIERS.index(base)
+        if pri == 'P1' and attempt >= 3:
+            model, reason = 'fable', 'attempt %d on a P1: fable' % attempt
+        else:
+            up = min(i + attempt - 1, TIERS.index('opus'))  # fable only for the third attempt at a P1
+            if up > i:
+                model, reason = TIERS[up], 'attempt %d: up from %s (%s)' % (attempt, base, reason)
+            else:
+                reason += '; attempt %d, already at the top working tier (fable is for attempt 3 on a P1)' % attempt
+    elif db is not None and cls and pri != 'P1' and TIERS.index(base) > 0:
+        rows = db.execute('SELECT outcome FROM runs WHERE work_class=? AND model=? ORDER BY started_at DESC, rowid DESC LIMIT 3',
+                          (cls, base)).fetchall()
+        if len(rows) == 3 and all(r['outcome'] == 'pass' for r in rows):
+            model = TIERS[TIERS.index(base) - 1]
+            reason = 'last 3 %s runs at %s all passed: one tier down to %s (%s)' % (cls, base, model, reason)
+    if model == 'fable' and db is not None:
+        n = db.execute("SELECT count(*) FROM runs WHERE model='fable' AND status='running'").fetchone()[0]
+        if n >= FABLE_CAP:
+            return 'opus', 'fable cap: %d fable runs already running' % n, cls
+    return model, reason, cls
+
+
+def cmd_route(args):
+    pos, opts = parse(args, vals=('pri', 'attempt'), bools=('json',))
+    if not pos:
+        raise UsageError('usage: trk route <class-or-free-text> [--pri P1|P2|P3] [--attempt N] [--json]')
+    pri = opts.get('pri')
+    if pri is not None and pri not in ENUMS[('workstreams', 'priority')]:
+        raise UsageError('--pri must be P1, P2 or P3')
+    try:
+        attempt = int(opts.get('attempt', 1))
+        if attempt < 1:
+            raise ValueError
+    except ValueError:
+        raise UsageError('--attempt must be a positive integer')
+    db = connect()
+    model, reason, cls = route(db, ' '.join(pos), pri, attempt)
+    if opts.get('json'):
+        return jprint({'model': model, 'reason': reason, 'work_class': cls, 'attempt': attempt, 'pri': pri})
+    print('%s  %s' % (model, reason))
+
+
+# ---------------------------------------------------------------- usage-sync: tokens and cost from Claude Code transcripts
+
+PRICES_CHECKED = '2026-12-02'  # per-million-token USD list prices, checked on this date
+# keys: in, out, w5 (5-minute cache write), w1 (1-hour cache write), cr (cache read). Writes are 1.25x / 2x input and reads
+# 0.1x input unless the price table names a cache-read price. Haiku 5.5 is the rate for prompts of 100K tokens or less.
+# Prices change: override or add models with a JSON object in notes key 'prices', e.g. {"claude-opus-5-5": {"out": 20}}.
+
+
+def _p(i, o, cr=None):
+    return {'in': i, 'out': o, 'w5': round(i * 1.25, 4), 'w1': round(i * 2.0, 4), 'cr': cr if cr is not None else round(i * 0.1, 4)}
+
+
+DEFAULT_PRICES = {
+    'claude-fable-5-2': _p(8, 40, 0.20), 'claude-fable-5-1': _p(10, 50, 0.25), 'claude-fable-5': _p(10, 50, 1.0),
+    'claude-opus-5-5': _p(4, 20, 0.20), 'claude-opus-5': _p(5, 25), 'claude-opus-4-8': _p(5, 25), 'claude-opus-4-7': _p(5, 25),
+    'claude-opus-4-6': _p(5, 25), 'claude-opus-4-5': _p(5, 25),
+    'claude-sonnet-5-5': _p(2, 10, 0.10), 'claude-sonnet-5': _p(2, 10), 'claude-sonnet-4-6': _p(3, 15), 'claude-sonnet-4-5': _p(3, 15),
+    'claude-haiku-5-5': _p(0.10, 0.50), 'claude-haiku-4-5': _p(1, 5),
+}
+USAGE_FIELDS = ('in', 'out', 'w5', 'w1', 'cr')
+
+
+def load_prices(db):
+    import math
+    prices = {k: dict(v) for k, v in DEFAULT_PRICES.items()}
+    r = db.execute("SELECT body FROM notes WHERE key='prices'").fetchone()
+    if r and r['body']:
+        try:
+            over = json.loads(r['body'])
+        except ValueError:
+            raise TrkError("notes key 'prices' is not valid JSON")
+        if not isinstance(over, dict):
+            raise TrkError("notes key 'prices' must be a JSON object")
+        for model, pr in over.items():
+            if not isinstance(pr, dict) or any(k not in USAGE_FIELDS or isinstance(v, bool) or not isinstance(v, (int, float))
+                                               or not math.isfinite(v) or v < 0 for k, v in pr.items()):
+                raise TrkError("notes key 'prices': %s must be an object with numbers for %s" % (model, '/'.join(USAGE_FIELDS)))
+            prices.setdefault(model, {}).update(pr)
+    return prices
+
+
+def price_for(prices, model):
+    import re
+    m = re.sub(r'-\d{8}$', '', model or '')
+    p = prices.get(m)
+    return p if p and all(k in p for k in USAGE_FIELDS) else None
+
+
+def transcript_files(home, uuid):
+    """The session's transcript under ~/.claude/projects/*/<uuid>.jsonl plus its subagent transcripts."""
+    import glob
+    if not is_uuid(uuid):
+        return []  # never a path: '..' or '/' in a stored uuid would read files outside the transcripts folder
+    base = os.path.join(home, '.claude', 'projects')
+    files = set(glob.glob(os.path.join(glob.escape(base), '*', glob.escape(uuid) + '.jsonl')))
+    if not files:
+        return []
+    for d in glob.glob(os.path.join(glob.escape(base), '*', glob.escape(uuid))):
+        for pat in ('subagents/**/*.jsonl', '**/agent-*.jsonl'):
+            files.update(glob.glob(os.path.join(glob.escape(d), pat), recursive=True))
+    return sorted(files)
+
+
+def file_sig(path):
+    st = os.stat(path)
+    return [path, st.st_mtime_ns, st.st_size]
+
+
+def read_usage(files):
+    """-> {message_id: (model, in, out, cache5m, cache1h, cache_read)}; each message.id counted once (the fullest line wins)."""
+    msgs = {}
+    for path in files:
+        try:
+            f = open(path, encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        with f:
+            for n, ln in enumerate(f):
+                if '"usage"' not in ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except ValueError:
+                    continue
+                m = o.get('message') if isinstance(o, dict) else None
+                if not isinstance(m, dict) or not isinstance(m.get('usage'), dict):
+                    continue
+                u, model = m['usage'], m.get('model')
+                if not model or not isinstance(model, str) or model == '<synthetic>':
+                    continue
+
+                def num(k):
+                    v = u.get(k)
+                    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+                cc = num('cache_creation_input_tokens')
+                split = u.get('cache_creation') if isinstance(u.get('cache_creation'), dict) else {}
+                c1 = split.get('ephemeral_1h_input_tokens')
+                c1 = c1 if isinstance(c1, int) and not isinstance(c1, bool) and c1 > 0 else 0
+                c1 = min(c1, cc)
+                c5 = cc - c1  # whatever the split does not name is a 5-minute write
+                rec = (model, num('input_tokens'), num('output_tokens'), c5, c1, num('cache_read_input_tokens'))
+                key = m.get('id') if isinstance(m.get('id'), str) else (o.get('requestId') if isinstance(o.get('requestId'), str) else '%s:%d' % (path, n))
+                old = msgs.get(key)
+                if old is None or sum(rec[1:]) >= sum(old[1:]):
+                    msgs[key] = rec
+    return msgs
+
+
+def summarise_usage(msgs, prices):
+    per = {}
+    for model, i, o, c5, c1, cr in msgs.values():
+        d = per.setdefault(model, {'msgs': 0, 'in': 0, 'out': 0, 'w5': 0, 'w1': 0, 'cr': 0})
+        d['msgs'] += 1
+        d['in'] += i
+        d['out'] += o
+        d['w5'] += c5
+        d['w1'] += c1
+        d['cr'] += cr
+    tokens, cost, unknown = 0, None, []
+    for model, d in per.items():
+        d['tokens'] = d['in'] + d['out'] + d['w5'] + d['w1'] + d['cr']
+        tokens += d['tokens']
+        p = price_for(prices, model)
+        if p is None:
+            d['cost'] = None
+            unknown.append(model)
+        else:
+            d['cost'] = sum(d[k] * p[k] for k in USAGE_FIELDS) / 1e6
+            cost = (cost or 0.0) + d['cost']
+    top = max(per, key=lambda k: (per[k]['msgs'], per[k]['tokens'])) if per else None
+    if not per:
+        cost = 0.0
+    return {'tokens': tokens, 'cost': None if cost is None else round(cost, 6), 'model': top, 'models': per, 'unknown': sorted(unknown)}
+
+
+def usage_sync(db, home, since=None, dry=False):
+    """Sum tokens and cost per session from its Claude Code transcripts and store them on the sessions rows.
+    Sessions without a uuid (for example the demo's synthetic ones) are left alone."""
+    prices = load_prices(db)
+    import hashlib
+    phash = hashlib.sha256(json.dumps(prices, sort_keys=True).encode()).hexdigest()[:12]
+    r = db.execute("SELECT body FROM notes WHERE key='usage_cache'").fetchone()
+    try:
+        cache = json.loads(r['body']) if r and r['body'] else {}
+    except ValueError:
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    sess = db.execute("SELECT session_id, uuid, ws_id, last_active, started, tokens, cost_usd, model FROM sessions "
+                      "WHERE uuid IS NOT NULL AND uuid != '' ORDER BY session_id").fetchall()
+    res = {'sessions': 0, 'parsed': 0, 'cached': 0, 'missing': 0, 'skipped_since': 0, 'tokens': 0, 'cost': 0.0, 'unknown_models': {},
+           'priced_models': {}, 'by_ws': {}, 'dry_run': bool(dry), 'prices_checked': PRICES_CHECKED}
+    new_cache, writes = {}, []
+    for s in sess:
+        when = s['last_active'] or s['started']
+        if since and when and when < since:
+            res['skipped_since'] += 1
+            if s['session_id'] in cache:
+                new_cache[s['session_id']] = cache[s['session_id']]
+            continue
+        files = transcript_files(home, s['uuid'])
+        if not files:
+            res['missing'] += 1
+            continue
+        sig = [file_sig(p) for p in files]
+        c = cache.get(s['session_id'])
+        if isinstance(c, dict) and c.get('sig') == sig and c.get('prices') == phash and isinstance(c.get('summary'), dict):
+            summ = c['summary']
+            res['cached'] += 1
+        else:
+            summ = summarise_usage(read_usage(files), prices)
+            res['parsed'] += 1
+        new_cache[s['session_id']] = {'sig': sig, 'prices': phash, 'summary': summ}
+        res['sessions'] += 1
+        res['tokens'] += summ['tokens']
+        res['cost'] += summ['cost'] or 0.0
+        for mdl in summ['unknown']:
+            res['unknown_models'][mdl] = res['unknown_models'].get(mdl, 0) + summ['models'][mdl]['tokens']
+        for mdl, d in summ['models'].items():
+            if mdl not in summ['unknown']:
+                res['priced_models'][mdl] = res['priced_models'].get(mdl, 0) + d['tokens']
+        if s['ws_id'] is not None:
+            w = res['by_ws'].setdefault(s['ws_id'], {'tokens': 0, 'cost': 0.0})
+            w['tokens'] += summ['tokens']
+            w['cost'] += summ['cost'] or 0.0
+        if (s['tokens'], s['cost_usd'], s['model']) != (summ['tokens'], summ['cost'], summ['model']):
+            writes.append((summ['tokens'], summ['cost'], summ['model'], s['session_id']))
+    res['cost'] = round(res['cost'], 4)
+    res['changed'] = len(writes)
+    if not dry:
+        with Tx(db):
+            for w in writes:
+                db.execute('UPDATE sessions SET tokens=?, cost_usd=?, model=? WHERE session_id=?', w)
+            body = json.dumps(new_cache, separators=(',', ':'))
+            db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('usage_cache', ?, 98)", (body,))
+    # top workstreams by cost (whole board, from the cost_by_ws view so the numbers match the cost page)
+    top = [r for r in run_view(db, 'cost_by_ws') if r['cost_usd'] or r['tokens']]
+    if dry:  # the view reads the db, which a dry run did not touch: show what the run would produce
+        top = [{'id': k, 'title': (db.execute('SELECT title FROM workstreams WHERE id=?', (k,)).fetchone() or ['?'])[0],
+                'tokens': v['tokens'], 'cost_usd': v['cost']} for k, v in res['by_ws'].items()]
+        top.sort(key=lambda r: -r['cost_usd'])
+    res['top_workstreams'] = [{'id': r['id'], 'title': r['title'], 'tokens': r['tokens'], 'cost_usd': round(r['cost_usd'] or 0, 2)} for r in top[:5]]
+    res['by_ws'] = {str(k): v for k, v in res['by_ws'].items()}
+    return res
+
+
+def cmd_usage_sync(args):
+    pos, opts = parse(args, vals=('since',), bools=('dry-run', 'json'))
+    if pos:
+        raise UsageError('usage: trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]')
+    since = opts.get('since')
+    if since is not None and not is_date(since):
+        raise UsageError('--since must be YYYY-MM-DD')
+    db = connect()
+    res = usage_sync(db, os.path.expanduser('~'), since, bool(opts.get('dry-run')))
+    if opts.get('json'):
+        return jprint(res)
+    print('%ssessions synced: %d (parsed %d, cache hits %d, no transcript %d%s)' % (
+        '[dry run] ' if res['dry_run'] else '', res['sessions'], res['parsed'], res['cached'], res['missing'],
+        ', skipped by --since %d' % res['skipped_since'] if since else ''))
+    print('total tokens: %s   total cost: $%.2f   rows changed: %d' % (format(res['tokens'], ','), res['cost'], res['changed']))
+    if res['unknown_models']:
+        print('unknown models (tokens counted, no cost): ' + ', '.join('%s %s' % (k, format(v, ',')) for k, v in sorted(res['unknown_models'].items())))
+    print('top workstreams by cost:')
+    for r in res['top_workstreams']:
+        print('  #%-3s %-52s %14s tokens  $%.2f' % (r['id'], trunc(r['title'], 52), format(r['tokens'] or 0, ','), r['cost_usd']))
+    if not res['top_workstreams']:
+        print('  (none: no synced session is linked to a workstream)')
+
+
+# ---------------------------------------------------------------- search
+
+def fts_query(q):
+    terms = [t for t in q.replace('"', ' ').split() if t]
+    if not terms:
+        raise TrkError('empty search')
+    return ' '.join('"%s"*' % t for t in terms)
+
+
+def do_search(db, q, limit=30):
+    rows = db.execute("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet FROM search "
+                      "WHERE search MATCH ? ORDER BY rank LIMIT ?", (fts_query(q), limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- arg helpers / output
+
+def parse(args, vals=(), bools=()):
+    pos, opts, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith('--') and len(a) > 2:
+            k = a[2:]
+            if '=' in k and k.split('=', 1)[0] in vals:
+                k, v = k.split('=', 1)
+                opts[k] = v
+            elif k in bools:
+                opts[k] = True
+            elif k in vals:
+                i += 1
+                if i >= len(args):
+                    raise UsageError('--%s needs a value' % k)
+                opts[k] = args[i]
+            else:
+                raise UsageError('unknown option --%s' % k)
+        else:
+            pos.append(a)
+        i += 1
+    return pos, opts
+
+
+def kv(args):
+    out = {}
+    for a in args:
+        if '=' not in a:
+            raise UsageError('expected field=value, got %r' % a)
+        k, v = a.split('=', 1)
+        out[k.strip()] = v
+    return out
+
+
+def jprint(o):
+    sys.stdout.write(json.dumps(o, ensure_ascii=False, default=str, indent=None) + '\n')
+
+
+def target(arg):
+    """'49' -> ('workstreams', 49); 'item:12' -> ('items', 12); 'session:abc' -> ('sessions','abc')."""
+    if ':' in arg:
+        a, b = arg.split(':', 1)
+        t, pk = resolve(a)
+        if pk == 'id':
+            if not is_id(b):
+                raise UsageError('bad id %r' % arg)
+            return t, int(b)
+        return t, b
+    if not is_id(arg):
+        raise UsageError('bad workstream id %r (use N, item:N, msg:N, ...)' % arg)
+    return 'workstreams', int(arg)
+
+
+def table_print(rows, colnames, widths=None):
+    if not rows:
+        print('(none)')
+        return
+    data = [[trunc(r.get(c), (widths or {}).get(c, 60)) for c in colnames] for r in rows]
+    w = [max(len(c), max(len(d[i]) for d in data)) for i, c in enumerate(colnames)]
+    print('  '.join(c.ljust(w[i]) for i, c in enumerate(colnames)).rstrip())
+    for d in data:
+        print('  '.join(x.ljust(w[i]) for i, x in enumerate(d)).rstrip())
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_init(args):
+    pos, opts = parse(args)
+    db = connect(create=True)
+    old = migrate(db)
+    db.close()
+    print('ok: schema v%d at %s%s' % (SCHEMA_VERSION, db_path(), '' if old == 0 else ' (was v%d)' % old))
+
+
+def get_actor(opts):
+    return opts.get('actor') or default_actor(), opts.get('session') or default_session()
+
+
+def cmd_set(args):
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if len(pos) < 2:
+        raise UsageError('usage: trk set <id|table:id> field=value ...')
+    t, rid = target(pos[0])
+    f = kv(pos[1:])
+    if t == 'messages' and 'to' in f:
+        f['to_person'] = f.pop('to')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        update_row(db, t, rid, f, actor, session)
+    print('ok')
+
+
+def cmd_add(args):
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if not pos:
+        raise UsageError('usage: trk add ws "<title>" [f=v..] | item <ws> "<title>" [f=v..] | msg <ws> to=.. | <table> <ws> f=v..')
+    t, pk = resolve(pos[0])
+    rest = pos[1:]
+    actor, session = get_actor(opts)
+    f = {}
+    if t == 'workstreams':
+        if not rest:
+            raise UsageError('usage: trk add ws "<title>" [field=value ...]')
+        f['title'] = rest[0]
+        f.update(kv(rest[1:]))
+    elif t == 'items':
+        if len(rest) < 2 or not is_id(rest[0]):
+            raise UsageError('usage: trk add item <ws> "<title>" [field=value ...]')
+        f['ws_id'] = rest[0]
+        f['title'] = rest[1]
+        f.update(kv(rest[2:]))
+    elif t in ('sessions', 'runs'):
+        f.update(kv(rest))
+    else:
+        if rest and is_id(rest[0]):
+            f['ws_id'] = rest[0]
+            rest = rest[1:]
+        f.update(kv(rest))
+        if t == 'messages' and 'to' in f:
+            f['to_person'] = f.pop('to')
+    db = connect()
+    with Tx(db):
+        new = create_row(db, t, f, actor, session)
+    print('ok %s %s' % (t, new))
+
+
+def cmd_done(args):
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if not pos:
+        raise UsageError('usage: trk done item:<id> [reason]')
+    t, rid = target(pos[0])
+    reason = ' '.join(pos[1:]) or None
+    f = {}
+    if t == 'items':
+        f = {'status': 'done'}
+        if reason:
+            f['closed_reason'] = reason
+    elif t == 'workstreams':
+        f = {'status': 'done'}
+        if reason:
+            f['status_reason'] = reason
+    else:
+        raise UsageError('done works on workstreams and items')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        update_row(db, t, rid, f, actor, session)
+    print('ok')
+
+
+def cmd_park(args):
+    pos, opts = parse(args, vals=('actor', 'session', 'by'))
+    if len(pos) < 2 or not is_id(pos[0]):
+        raise UsageError('usage: trk park <id> "<reason>"')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        update_row(db, 'workstreams', int(pos[0]), {'parked': 1, 'parked_reason': ' '.join(pos[1:]),
+                                                    'parked_by': opts.get('by') or me(db), 'parked_on': today()},
+                   actor, session)
+    print('ok')
+
+
+def cmd_unpark(args):
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if len(pos) != 1 or not is_id(pos[0]):
+        raise UsageError('usage: trk unpark <id>')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        w = db.execute('SELECT status FROM workstreams WHERE id=?', (int(pos[0]),)).fetchone()
+        if not w:
+            raise TrkError('workstream %s not found' % pos[0])
+        f = {'parked': 0, 'parked_reason': None, 'parked_by': None, 'parked_on': None}
+        if w['status'] == 'parked':
+            f['status'] = 'in_progress'
+        update_row(db, 'workstreams', int(pos[0]), f, actor, session)
+    print('ok')
+
+
+def cmd_event(args):
+    pos, opts = parse(args, vals=('actor', 'session', 'kind'))
+    if len(pos) < 2:
+        raise UsageError('usage: trk event <id|item:id> "<text>" [--actor X] [--session ID] [--kind note]')
+    t, rid = target(pos[0])
+    if t not in ('workstreams', 'items'):
+        raise UsageError('events attach to workstreams or items')
+    kind = opts.get('kind', 'note')
+    if kind not in ENUMS[('events', 'kind')]:
+        raise TrkError('kind: %r is not one of %s' % (kind, ', '.join(ENUMS[('events', 'kind')])))
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        if t == 'items':
+            r = db.execute('SELECT ws_id FROM items WHERE id=?', (rid,)).fetchone()
+            if not r:
+                raise TrkError('item %s not found' % rid)
+            ws_id, item_id = r['ws_id'], rid
+        else:
+            if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (rid,)).fetchone():
+                raise TrkError('workstream %s not found' % rid)
+            ws_id, item_id = rid, None
+        add_event(db, ws_id, item_id, actor, session, kind, ' '.join(pos[1:]))
+        if ws_id:
+            db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
+    print('ok')
+
+
+DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
+
+
+def cmd_ls(args):
+    pos, opts = parse(args, vals=('cat', 'status', 'pri'), bools=('all', 'json'))
+    db = connect()
+    where, p = [], []
+    if not opts.get('all'):
+        where.append('NOT %s' % HIDDEN_SQL)
+    if 'cat' in opts:
+        where.append('w.category=?')
+        p.append(opts['cat'])
+    if 'status' in opts:
+        where.append('w.status=?')
+        p.append(opts['status'])
+    if 'pri' in opts:
+        where.append('w.priority=?')
+        p.append(opts['pri'])
+    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
+                      'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
+    if opts.get('json'):
+        return jprint([dict(r) for r in rows])
+    tty = sys.stdout.isatty()
+    print('%3s %-2s   %-52s %-11s %-18s %s' % ('id', 'pr', 'title', 'status', 'waiting on', 'last'))
+    for r in rows:
+        dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
+        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, trunc(r['title'], 52), plain(r['status']),
+                                                  trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
+
+
+def show_data(db, wid):
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
+    if not w:
+        raise TrkError('workstream %s not found' % wid)
+    d = {'workstream': dict(w)}
+    d['items'] = [dict(r) for r in db.execute("SELECT * FROM items WHERE ws_id=? AND status IN ('open','waiting') ORDER BY priority, due, id", (wid,))]
+    d['messages'] = [dict(r) for r in db.execute('SELECT * FROM messages WHERE ws_id=? ORDER BY id', (wid,))]
+    d['stakeholders'] = [dict(r) for r in db.execute('SELECT * FROM stakeholders WHERE ws_id=? ORDER BY id', (wid,))]
+    d['approvals'] = [dict(r) for r in db.execute('SELECT * FROM approvals WHERE ws_id=? ORDER BY id', (wid,))]
+    d['events'] = [dict(r) for r in db.execute('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 10', (wid,))]
+    return d
+
+
+def cmd_show(args):
+    pos, opts = parse(args, bools=('json',))
+    if len(pos) != 1 or not is_id(pos[0]):
+        raise UsageError('usage: trk show <id> [--json]')
+    db = connect()
+    d = show_data(db, int(pos[0]))
+    if opts.get('json'):
+        return jprint(d)
+    w = d['workstream']
+    print('#%d %s' % (w['id'], plain(w['title'])))
+    for k, v in w.items():
+        if v not in (None, '') and k not in ('id', 'title', 'details'):
+            print('  %-14s %s' % (k, trunc(v, 220)))
+    if w.get('details'):
+        print('  details        %s' % trunc(w['details'], 300))
+    print('Open items (%d)' % len(d['items']))
+    for i in d['items']:
+        print('  item:%d [%s] %s%s %s' % (i['id'], i['priority'] or '-', plain(i['owner']), (' due ' + i['due']) if i['due'] else '', trunc(i['title'], 110)))
+    print('Messages (%d)' % len(d['messages']))
+    for m in d['messages']:
+        print('  msg:%d %s to %s: %s' % (m['id'], m['status'], plain(m['to_person']), trunc(m['subject'], 90)))
+    print('Stakeholders (%d)' % len(d['stakeholders']))
+    for s in d['stakeholders']:
+        print('  %s (%s)%s' % (plain(s['person']), s['role'], (' last ' + s['last_contact']) if s['last_contact'] else ''))
+    print('Approvals (%d)' % len(d['approvals']))
+    for a in d['approvals']:
+        print('  #%d %s: %s [%s]' % (a['id'], plain(a['approver']), trunc(a['item'], 80), a['status']))
+    print('Events (last %d)' % len(d['events']))
+    for e in d['events']:
+        print('  %s %s/%s %s' % (plain(e['ts'])[:16], plain(e['actor']), e['kind'], trunc(e['text'], 120)))
+
+
+def cmd_q(args):
+    pos, opts = parse(args, bools=('json',))
+    if len(pos) != 1:
+        raise UsageError('usage: trk q <view>  (views: %s)' % ' '.join(view_names()))
+    db = connect()
+    rows = run_view(db, pos[0])
+    if opts.get('json'):
+        return jprint(rows)
+    table_print(rows, list(rows[0].keys()) if rows else [], {'title': 70, 'subject': 60})
+
+
+def cmd_search(args):
+    pos, opts = parse(args, bools=('json',))
+    if not pos:
+        raise UsageError('usage: trk search "<text>"')
+    db = connect()
+    try:
+        rows = do_search(db, ' '.join(pos))
+    except sqlite3.OperationalError as e:
+        raise TrkError('search: %s' % e)
+    if opts.get('json'):
+        return jprint(rows)
+    for r in rows:
+        print('%-8s %-6s %s | %s' % (r['kind'], r['ref'], trunc(r['title'], 60), trunc(r['snippet'], 110)))
+    if not rows:
+        print('(no matches)')
+
+
+def cmd_stats(args):
+    pos, opts = parse(args, bools=('json',))
+    db = connect()
+    counts = {t: db.execute('SELECT count(*) FROM %s' % t).fetchone()[0] for t in ALL_TABLES}
+    size = os.path.getsize(db_path())
+    if opts.get('json'):
+        return jprint({'counts': counts, 'db_bytes': size, 'db_path': db_path()})
+    for t, n in counts.items():
+        print('%-14s %d' % (t, n))
+    print('%-14s %d bytes (%s)' % ('db size', size, db_path()))
+
+
+def board_export(db, redact=False):
+    out = {'generated_at': now_ts(), 'redacted': bool(redact)}
+    drop = set()
+    for t in ALL_TABLES:
+        out[t] = [dict(r) for r in db.execute('SELECT * FROM %s' % t)]
+    if redact:
+        drop = {w['id'] for w in out['workstreams'] if w.get('parked') == 1 or w.get('comms_rules')}
+        out['workstreams'] = [w for w in out['workstreams'] if w['id'] not in drop]
+        for w in out['workstreams']:
+            w.pop('details', None)
+        for t in ALL_TABLES:
+            if t in ('workstreams', 'notes'):
+                continue
+            if t == 'dependencies':
+                out[t] = [r for r in out[t] if r['ws_id'] not in drop and r.get('blocked_by_ws') not in drop]
+            elif t != 'sessions' or True:
+                out[t] = [r for r in out[t] if r.get('ws_id') not in drop]
+        for m in out['messages']:
+            m.pop('body_path', None)
+        out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
+        # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
+        # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
+        out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
+        out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
+        for r in out['sessions']:
+            r.pop('uuid', None)
+        for r in out['runs']:
+            r.pop('result_path', None)
+    return out
+
+
+def cmd_export(args):
+    pos, opts = parse(args, bools=('json', 'redact'))
+    db = connect()
+    jprint(board_export(db, opts.get('redact')))
+
+
+# ---------------------------------------------------------------- render
+
+def one(s):
+    """One line of text: line breaks become spaces; control characters are dropped."""
+    return plain(s)
+
+
+def esc(s):
+    """One table cell: a backslash is escaped first, so a trailing '\\' cannot un-escape the '\\|' after it."""
+    return one(s).replace('\\', '\\\\').replace('|', '\\|')
+
+
+def render_text(db):
+    ws = [dict(r) for r in db.execute('SELECT * FROM workstreams ORDER BY id')]
+    out = ['# Work tracker', '',
+           'Generated by `trk render` from `%s`. Do not edit by hand: use `trk`.' % os.path.basename(db_path()), '',
+           'Snapshot: %s (%d workstreams)' % (time.strftime('%Y-%m-%d %H:%M', time.localtime()), len(ws)), '']
+    parked_rows = run_view(db, 'parked')
+    out.append('## Parked')
+    out.append('')
+    if parked_rows:
+        for r in parked_rows:
+            if r['kind'] == 'msg':
+                out.append('- %s' % one(r['title']))
+            else:
+                out.append('- Row %d %s%s' % (r['id'], one(r['title']), (': ' + one(r['reason'])) if r['reason'] else ''))
+    else:
+        out.append('Nothing parked.')
+    out += ['', '## Needs %s now' % one(me(db)), '']
+    n = 0
+    for r in run_view(db, 'needs_me'):
+        n += 1
+        pre = 'Row %d: ' % r['ws_id'] if r['ws_id'] else ''
+        if r['kind'] == 'item':
+            out.append('%d. %s%s%s' % (n, pre, one(r['title']), (' (due %s)' % r['due']) if r['due'] else ''))
+        else:
+            out.append('%d. %s%s%s' % (n, pre, one(r['title']), (': ' + one(trunc(r['detail'], 160))) if r['detail'] else ''))
+    if not n:
+        out.append('Nothing.')
+    out += ['', '## Autopilot suggestions', '']
+    sug = run_view(db, 'autopilot')[:10]
+    for k, r in enumerate(sug, 1):
+        out.append('%d. %s%s [%s]%s: %s%s' % (k, ('Row %d: ' % r['ws_id']) if r['ws_id'] else '', one(trunc(r['title'], 80)), r['kind'],
+                                              (' (message)' if r['comms'] else ''), one(r['action'] or ''),
+                                              (' (%s)' % r['route_model']) if r['route_model'] else ''))
+    if not sug:
+        out.append('Nothing.')
+    notes = {r['key']: r['body'] for r in db.execute('SELECT key, body FROM notes')}
+    out += ['', '## Workstreams', '']
+    if notes.get('legend'):
+        out += [notes['legend'], '']
+    hidden = lambda w: w['parked'] == 1 or w['status'] in ('done', 'closed', 'parked')
+    cats = list(config()['categories'])
+    for w in ws:
+        c = w['category'] or 'Uncategorised'
+        if c not in cats:
+            cats.append(c)
+    for c in cats:
+        rows = [w for w in ws if (w['category'] or 'Uncategorised') == c and not hidden(w)]
+        if not rows:
+            continue
+        out += ['### ' + c, '', '| # | Workstream | Status | Waiting on | Next step | Session | Last |', '|---|---|---|---|---|---|---|']
+        for w in rows:
+            out.append('| %d | %s | %s | %s | %s | %s | %s |' % (
+                w['id'], esc(w['title']), esc(w['status_text'] or w['status']),
+                esc((w['waiting_on'] or '-') + (' (%s)' % w['waiting_reason'] if w['waiting_reason'] else '')), esc(w['next_step']),
+                esc(w['session_label']), esc(short_date(w['last_activity']))))
+        out.append('')
+    hid = [w for w in ws if hidden(w)]
+    if hid:
+        out.append('Closed, done and parked (not in the tables): ' + '; '.join(
+            '#%d %s (%s)' % (w['id'], one(w['title']).replace(';', ','), 'parked' if w['parked'] == 1 and w['status'] not in ('done', 'closed') else w['status'])
+            for w in hid))
+        out.append('')
+    for r in db.execute("SELECT key, body FROM notes WHERE key NOT IN (%s) ORDER BY ord, key" % ','.join('?' * len(SETTING_NOTES)), SETTING_NOTES):
+        out += [r['body'], '']
+    return '\n'.join(out).rstrip('\n') + '\n'
+
+
+def render_target(out):
+    """Where `trk render --out` may write: a .md file inside the database folder (not a symlink), so a `trk *` permission
+    cannot be used to overwrite a file elsewhere (shell profiles, settings, the trk code)."""
+    root = os.path.realpath(root_dir())
+    if not out:
+        return os.path.join(root, 'TRACKER.md')
+    if '\0' in out:
+        raise TrkError('render: --out path not allowed')
+    p = os.path.abspath(os.path.join(root_dir(), out) if not os.path.isabs(out) else out)
+    real = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    if not real.startswith(root + os.sep) or os.path.splitext(real)[1].lower() != '.md' or os.path.islink(real) \
+            or os.path.basename(real).startswith('.'):
+        raise TrkError('render: --out must be a .md file inside %s' % root)
+    rel = os.path.relpath(real, root).split(os.sep)
+    if rel[0] in ('trk', 'bin', '.claude', '.git', '.github') or (len(rel) > 1 and rel[0].startswith('.')):
+        raise TrkError('render: --out must not be inside %s' % rel[0])
+    return p
+
+
+def write_atomic(out, txt):
+    """Write via a fresh temp file in the same folder (O_EXCL, mode 0600 under the umask), then rename over `out`."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or '.', prefix='.trk-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(txt)
+        os.replace(tmp, out)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def cmd_render(args):
+    pos, opts = parse(args, vals=('out',))
+    db = connect()
+    out = render_target(opts.get('out'))
+    txt = render_text(db)
+    write_atomic(out, txt)
+    print('rendered %s (%d lines)' % (out, txt.count('\n')))
+
+
+# ---------------------------------------------------------------- ingest
+
+INGEST_KEYS = {'events', 'items', 'workstreams', 'messages', 'sessions', 'runs', 'deploys'}
+
+
+def do_ingest(db, data, actor='ingest', session=None):
+    if not isinstance(data, dict):
+        raise TrkError('ingest: top level must be an object')
+    bad = set(data) - INGEST_KEYS
+    if bad:
+        raise TrkError('ingest: unknown key(s): %s' % ', '.join(sorted(bad)))
+    for k in INGEST_KEYS & set(data):
+        if not isinstance(data[k], list):
+            raise TrkError('ingest: %s must be a list' % k)
+    for k in INGEST_KEYS & set(data):
+        if not all(isinstance(x, dict) for x in data[k]):
+            raise TrkError('ingest: every entry in %s must be an object' % k)
+    try:
+        return _ingest_rows(db, data, actor, session)
+    except (sqlite3.Error, OverflowError) as e:
+        raise TrkError('ingest: %s' % e)
+
+
+# Fields that only the user changes (trk park/unpark/set, or the UI). Ingest JSON comes from agents that read connector
+# text, so it must not clear a guard (parked, comms_rules, data_class) or record an approval or a send.
+INGEST_PROTECTED = {
+    'workstreams': {'parked', 'parked_on', 'parked_reason', 'comms_rules', 'data_class'},
+    'messages': {'approved_by_quote', 'approved_in', 'sent_at'},
+}
+INGEST_MSG_STATUS = {'approved', 'sent'}
+INGEST_EVENT_KINDS = {'decision', 'sent', 'status', 'field', 'created', 'closed'}
+
+
+def ingest_check(table, fields):
+    bad = sorted(INGEST_PROTECTED.get(table, set()) & set(fields))
+    if bad:
+        raise TrkError('ingest: %s field(s) %s can only be set by the user (trk set/park/unpark or the UI)' % (table, ', '.join(bad)))
+    if table == 'messages' and fields.get('status') in INGEST_MSG_STATUS:
+        raise TrkError('ingest: message status %r can only be set by the user' % fields['status'])
+
+
+def _ingest_rows(db, data, actor, session):
+    n = {k: 0 for k in INGEST_KEYS}
+    with Tx(db):
+        for e in data.get('events', []):
+            e = dict(e)
+            ev = {k: e.pop(k, None) for k in ('ws_id', 'item_id', 'actor', 'session_id', 'kind', 'text')}
+            if e:
+                raise TrkError('ingest: unknown event field(s): %s' % ', '.join(e))
+            if ev['kind'] and ev['kind'] not in ENUMS[('events', 'kind')]:
+                raise TrkError('ingest: event kind %r invalid' % ev['kind'])
+            if ev['kind'] in INGEST_EVENT_KINDS:
+                raise TrkError('ingest: event kind %r is written by trk itself, not by ingest' % ev['kind'])
+            if ev['text'] is None:
+                raise TrkError('ingest: event needs text')
+            if not isinstance(ev['text'], str) or APPROVAL_MARK in ev['text']:
+                raise TrkError('ingest: event text not allowed')
+            who = actor
+            if isinstance(ev['actor'], str) and ev['actor'] and ev['actor'] != actor:
+                import re
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', ev['actor']):
+                    raise TrkError('ingest: event actor %r invalid' % ev['actor'])
+                who = '%s/%s' % (actor, ev['actor'])  # e.g. ingest/sweep: an ingested event cannot pose as the user ('ui') or trk
+            try:
+                add_event(db, ev['ws_id'], ev['item_id'], who, ev['session_id'] or session, ev['kind'] or 'note', ev['text'])
+            except sqlite3.IntegrityError as ex:
+                raise TrkError('ingest: event: %s' % ex)
+            n['events'] += 1
+        for w in data.get('workstreams', []):
+            if not isinstance(w, dict) or set(w) - {'id', 'set'} or 'id' not in w or not isinstance(w.get('set'), dict):
+                raise TrkError('ingest: workstreams entries must be {"id":N,"set":{...}}')
+            ingest_check('workstreams', w['set'])
+            if db.execute('SELECT 1 FROM workstreams WHERE id=?', (w['id'],)).fetchone():
+                update_row(db, 'workstreams', w['id'], w['set'], actor, session)
+            elif 'title' in w['set']:
+                f = dict(w['set'])
+                f['id'] = w['id']
+                create_row(db, 'workstreams', f, actor, session)
+            else:
+                raise TrkError('ingest: workstream %s not found' % w['id'])
+            n['workstreams'] += 1
+        for it in data.get('items', []):
+            it = dict(it)
+            iid = it.pop('id', None)
+            if iid is None and it.get('ws_id') is not None and it.get('title'):
+                r = db.execute('SELECT id FROM items WHERE ws_id=? AND title=?', (it['ws_id'], it['title'])).fetchone()
+                iid = r[0] if r else None
+            if iid is not None:
+                update_row(db, 'items', iid, it, actor, session)
+            else:
+                create_row(db, 'items', it, actor, session)
+            n['items'] += 1
+        for m in data.get('messages', []):
+            m = dict(m)
+            if 'to' in m:
+                m['to_person'] = m.pop('to')
+            ingest_check('messages', m)
+            mid = m.pop('id', None)
+            if mid is None and m.get('body_path'):
+                r = db.execute('SELECT id FROM messages WHERE body_path=? AND ifnull(subject,\'\')=ifnull(?,\'\')', (m['body_path'], m.get('subject'))).fetchone()
+                mid = r[0] if r else None
+            if mid is not None:
+                update_row(db, 'messages', mid, m, actor, session)
+            else:
+                create_row(db, 'messages', m, actor, session)
+            n['messages'] += 1
+        for tbl, key in (('sessions', 'session_id'), ('runs', 'run_id')):
+            for s in data.get(tbl, []):
+                s = dict(s)
+                k = s.get(key)
+                if not k:
+                    raise TrkError('ingest: %s needs %s' % (tbl, key))
+                if db.execute('SELECT 1 FROM %s WHERE %s=?' % (tbl, key), (k,)).fetchone():
+                    s.pop(key)
+                    if s:
+                        update_row(db, tbl, k, s, actor, session, event=False)
+                else:
+                    create_row(db, tbl, s, actor, session, event=False)
+                n[tbl] += 1
+        for d in data.get('deploys', []):
+            d = dict(d)
+            r = db.execute('SELECT id FROM deploys WHERE ifnull(ws_id,0)=ifnull(?,0) AND ifnull(app,\'\')=ifnull(?,\'\') AND ifnull(env,\'\')=ifnull(?,\'\') AND ifnull(sha,\'\')=ifnull(?,\'\')',
+                           (d.get('ws_id'), d.get('app'), d.get('env'), d.get('sha'))).fetchone()
+            if r:
+                update_row(db, 'deploys', r[0], d, actor, session)
+            else:
+                d.setdefault('at', now_ts())
+                create_row(db, 'deploys', d, actor, session)
+            n['deploys'] += 1
+    return n
+
+
+def cmd_ingest(args):
+    pos, opts = parse(args, vals=('actor', 'session'), bools=('no-render',))
+    if len(pos) != 1:
+        raise UsageError('usage: trk ingest <file.json>')
+    try:
+        with open(pos[0], encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise TrkError('ingest: cannot read %s: %s' % (pos[0], e))
+    actor, session = get_actor(opts)
+    db = connect()
+    n = do_ingest(db, data, actor if opts.get('actor') else 'ingest', session)
+    if not opts.get('no-render'):
+        write_atomic(render_target(None), render_text(db))
+    print('ingest: ' + ', '.join('%s %d' % (k, n[k]) for k in sorted(n) if n[k]) + (' (rendered)' if not opts.get('no-render') else ''))
+
+
+# ---------------------------------------------------------------- ui server
+
+PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>trk</title><style>body{font:15px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#222}code{background:#eee;padding:1px 4px;border-radius:3px}
+@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}code{background:#333}}</style></head><body>
+<h1>trk</h1><p>The UI (trk/ui/index.html) was not found. The API is live:</p><ul>
+<li><code>GET /api/board</code></li><li><code>GET /api/ws/&lt;id&gt;</code></li><li><code>GET /api/views/&lt;name&gt;</code></li>
+<li><code>GET /api/search?q=</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
+<li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
+<li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
+<li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
+<p>Writes need <code>Content-Type: application/json</code> and header <code>X-Trk: 1</code>.</p></body></html>"""
+
+
+def api_board(db):
+    ws_cols = [c for c in cols(db, 'workstreams') if c != 'details']
+    wss = [dict(r) for r in db.execute('SELECT %s FROM workstreams ORDER BY id' % ','.join(ws_cols))]
+
+    def count(key):
+        d = {}
+        for w in wss:
+            k = w[key] if w[key] is not None else ('Uncategorised' if key == 'category' else 'none')
+            d[k] = d.get(k, 0) + 1
+        return d
+    cfg = config()
+    who = me(db)
+    notes = {r['key']: r['body'] for r in db.execute(
+        "SELECT key, body FROM notes WHERE key IN ('last_tick','tick_schedule','category_icons')")}
+    try:
+        cat_icons = json.loads(notes['category_icons']) if notes.get('category_icons') else {}
+    except ValueError:
+        cat_icons = {}
+    if not isinstance(cat_icons, dict):
+        cat_icons = {}
+    me_l = who.strip().lower()
+    cost = {r['id']: r for r in run_view(db, 'cost_by_ws')}
+    for w in wss:
+        # waiting_on holds people only: one chip per name. wait_me marks the rows that wait on the configured me.
+        names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
+        w['wait_people'] = [n for n in names if n]
+        w['wait_me'] = bool(me_l) and any(n.lower() == me_l or n.lower().startswith(me_l + ' ') for n in w['wait_people'])
+        c = cost.get(w['id'])
+        w['tokens'] = c['tokens'] if c else 0
+        w['cost_usd'] = round(c['cost_usd'], 4) if c and c['cost_usd'] is not None else 0
+    vnames = ('needs_me', 'my_backlog', 'due_soon', 'stale', 'drafts_pending', 'sent_no_reply', 'approvals_pending', 'autopilot')
+    return {'workstreams': wss,
+            'counts': {'by_status': count('status'), 'by_category': count('category'), 'by_priority': count('priority')},
+            'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(),
+            'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
+            'config': {'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']}}
+
+
+def api_ws(db, wid):
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
+    if not w:
+        return None
+    q = lambda sql: [dict(r) for r in db.execute(sql, (wid,))]
+    return {'workstream': dict(w),
+            'items': q('SELECT * FROM items WHERE ws_id=? ORDER BY status IN (\'done\',\'dropped\'), priority, due, id'),
+            'messages': q('SELECT * FROM messages WHERE ws_id=? ORDER BY id'),
+            'stakeholders': q('SELECT * FROM stakeholders WHERE ws_id=? ORDER BY id'),
+            'approvals': q('SELECT * FROM approvals WHERE ws_id=? ORDER BY id'),
+            'decisions': q('SELECT * FROM decisions WHERE ws_id=? ORDER BY id'),
+            'dependencies': q('SELECT * FROM dependencies WHERE ws_id=? ORDER BY id'),
+            'deploys': q('SELECT * FROM deploys WHERE ws_id=? ORDER BY id'),
+            'risks': q('SELECT * FROM risks WHERE ws_id=? ORDER BY id'),
+            'commitments': q('SELECT * FROM commitments WHERE ws_id=? ORDER BY id'),
+            'sessions': q('SELECT * FROM sessions WHERE ws_id=? ORDER BY last_active DESC'),
+            'events': q('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 50')}
+
+
+LIST_TABLES = {
+    'items': ("SELECT t.*, w.title AS ws_title FROM items t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'messages': ("SELECT t.*, w.title AS ws_title FROM messages t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'approvals': ("SELECT t.*, w.title AS ws_title FROM approvals t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'decisions': ("SELECT t.*, w.title AS ws_title FROM decisions t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'risks': ("SELECT t.*, w.title AS ws_title FROM risks t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'deploys': ("SELECT t.*, w.title AS ws_title FROM deploys t LEFT JOIN workstreams w ON w.id=t.ws_id", None, 't.ws_id', 't.id DESC'),
+    'commitments': ("SELECT t.*, w.title AS ws_title FROM commitments t LEFT JOIN workstreams w ON w.id=t.ws_id", 't.status', 't.ws_id', 't.id DESC'),
+    'dependencies': ("SELECT t.*, w.title AS ws_title FROM dependencies t LEFT JOIN workstreams w ON w.id=t.ws_id", None, 't.ws_id', 't.id DESC'),
+    'stakeholders': ("SELECT t.*, w.title AS ws_title FROM stakeholders t LEFT JOIN workstreams w ON w.id=t.ws_id", None, 't.ws_id', 't.id DESC'),
+}
+FILE_MAX = 256 * 1024
+FILE_EXT = ('.md', '.txt')
+
+
+def int_param(q, key, default=None, lo=1, hi=1000):
+    v = q.get(key, [None])[0]
+    if v in (None, ''):
+        return default
+    try:
+        n = int(v)
+    except ValueError:
+        raise TrkError('%s must be an integer' % key)
+    return max(lo, min(hi, n)) if hi else n
+
+
+def api_events(db, q):
+    limit = int_param(q, 'limit', 200)
+    before, ws = int_param(q, 'before', None, 0, 0), int_param(q, 'ws', None, 0, 0)
+    where, par = [], []
+    if before is not None:
+        where.append('e.id < ?')
+        par.append(before)
+    if ws is not None:
+        where.append('e.ws_id = ?')
+        par.append(ws)
+    sql = 'SELECT e.*, w.title AS ws_title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id'
+    if where:
+        sql += ' WHERE ' + ' AND '.join(where)
+    sql += ' ORDER BY e.id DESC LIMIT ?'
+    return [dict(r) for r in db.execute(sql, par + [limit])]
+
+
+def api_suggestions(db, q):
+    """Open suggestions by default (snoozed ones carry snoozed=1); ?status=all or a status name; ?ws=<id>."""
+    st = q.get('status', ['open'])[0]
+    where, par = [], []
+    if st != 'all':
+        if st not in ENUMS[('suggestions', 'status')]:
+            raise TrkError('status must be all or one of %s' % ', '.join(ENUMS[('suggestions', 'status')]))
+        where.append('s.status = ?')
+        par.append(st)
+    ws = int_param(q, 'ws', None, 0, 0)
+    if ws is not None:
+        where.append('s.ws_id = ?')
+        par.append(ws)
+    sql = SUG_SELECT + (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY priority, s.ws_id IS NULL, s.ws_id, s.id'
+    t = today()
+    rows = [dict(r) for r in db.execute(sql, par)]
+    for r in rows:
+        r['snoozed'] = 1 if r['snooze_until'] and r['snooze_until'] > t else 0
+    return rows
+
+
+def patch_suggestion(db, rid, data, actor):
+    """PATCH a suggestion: only status and snooze_until. Returns the row, or None when the id is unknown."""
+    extra = set(data) - {'status', 'snooze_until'}
+    if extra or not data:
+        raise TrkError('PATCH takes status and/or snooze_until, got: %s' % (', '.join(sorted(extra)) or 'nothing'))
+    if not db.execute('SELECT 1 FROM suggestions WHERE id=?', (rid,)).fetchone():
+        return None
+    with Tx(db):
+        update_row(db, 'suggestions', rid, data, actor)
+    return dict(db.execute(SUG_SELECT + ' WHERE s.id=?', (rid,)).fetchone())
+
+
+def set_category_icon(db, data):
+    """PATCH /api/category-icons body {category, icon}; icon null clears the choice. Returns the stored map."""
+    if set(data) - {'category', 'icon'}:
+        raise TrkError('unknown field(s): %s' % ', '.join(sorted(set(data) - {'category', 'icon'})))
+    cat, ic = data.get('category'), data.get('icon')
+    if not isinstance(cat, str) or not cat.strip() or len(cat) > 120 or '\0' in cat:
+        raise TrkError('category is required')
+    if ic is not None and ic not in CATEGORY_ICONS:
+        raise TrkError('icon: %r is not one of %s' % (ic, ', '.join(CATEGORY_ICONS)))
+    with Tx(db):
+        r = db.execute("SELECT body FROM notes WHERE key='category_icons'").fetchone()
+        try:
+            cur = json.loads(r['body']) if r and r['body'] else {}
+        except ValueError:
+            cur = {}
+        if not isinstance(cur, dict):
+            cur = {}
+        if ic is None:
+            cur.pop(cat, None)
+        else:
+            cur[cat] = ic
+        db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('category_icons', ?, 97)", (json.dumps(cur, sort_keys=True),))
+    return cur
+
+
+def api_list(db, table, q):
+    spec = LIST_TABLES.get(table)
+    if not spec:
+        raise UsageError('unknown list %r; lists: %s' % (table, ' '.join(sorted(LIST_TABLES))))
+    sql, status_col, ws_col, order = spec
+    where, par = [], []
+    st = q.get('status', [''])[0]
+    if st:
+        if not status_col:
+            raise TrkError('%s has no status' % table)
+        where.append(status_col + ' = ?')
+        par.append(st)
+    ws = int_param(q, 'ws', None, 0, 0)
+    if ws is not None:
+        where.append(ws_col + ' = ?')
+        par.append(ws)
+    if where:
+        sql += ' WHERE ' + ' AND '.join(where)
+    return [dict(r) for r in db.execute(sql + ' ORDER BY ' + order, par)]
+
+
+def read_repo_file(rel):
+    """Text of a .md/.txt file under <db folder>/drafts, notes or docs. Returns (code, text_or_error)."""
+    if not rel or '\0' in rel or os.path.isabs(rel):
+        return 403, 'path not allowed'
+    root = os.path.realpath(root_dir())
+    real = os.path.realpath(os.path.join(root, rel))
+    ok = False
+    for d in FILE_DIRS:
+        base = os.path.realpath(os.path.join(root, d))
+        if real.startswith(base + os.sep):
+            ok = True
+    if not ok or os.path.splitext(real)[1].lower() not in FILE_EXT:
+        return 403, 'path not allowed'
+    if not os.path.isfile(real):
+        return 404, 'not found'
+    if os.path.getsize(real) > FILE_MAX:
+        return 403, 'file too large'
+    with open(real, 'rb') as f:
+        return 200, f.read().decode('utf-8', 'replace')
+
+
+UI_TOKEN_FILE = '.trk-ui-token'
+MAX_STREAMS = 12          # open /api/stream connections at once (a browser holds about 6 per host)
+STREAM_LIFETIME = 600     # seconds; EventSource reconnects by itself (retry: 1000)
+SECURITY_HEADERS = {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                               "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+}
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>trk: sign in</title></head>
+<body style="font:15px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem">
+<h1>trk</h1><p>This page needs the link that <code>trk ui</code> printed when it started (it ends in <code>?t=...</code>).
+Run <code>trk ui --url</code> to print it again. After the first visit the browser remembers it.</p></body></html>"""
+
+
+def ui_token():
+    """The UI secret, kept in <db folder>/.trk-ui-token (owner-only) so a signed-in browser stays signed in after a restart.
+    A missing, malformed or group/world-readable file is replaced with a new secret."""
+    import re, secrets
+    p = os.path.join(root_dir(), UI_TOKEN_FILE)
+    try:
+        with open(p, encoding='ascii') as f:
+            t = f.read().strip()
+        if re.fullmatch(r'[A-Za-z0-9_-]{32,128}', t) and (os.name == 'nt' or not os.stat(p).st_mode & 0o077):
+            return t
+    except (OSError, UnicodeDecodeError):
+        pass
+    t = secrets.token_urlsafe(32)
+    tmp = '%s.%d.tmp' % (p, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as f:
+        f.write(t + '\n')
+    os.replace(tmp, p)
+    return t
+
+
+def ui_url(port, token):
+    return 'http://127.0.0.1:%d/?t=%s' % (port, token)
+
+
+def serve(port, open_browser=False):
+    from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+    import urllib.parse, mimetypes, hmac, threading
+    ui_dir = UI_DIR
+    token = ui_token()
+    streams = {'n': 0}
+    streams_lock = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        server_version = 'trk'
+        timeout = 30  # an idle or slow client cannot hold a thread for ever
+
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, body, ctype='application/json; charset=utf-8', extra=None):
+            if not isinstance(body, bytes):
+                body = body.encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+
+        def jsend(self, code, obj):
+            self.send(code, json.dumps(obj, ensure_ascii=False, default=str))
+
+        def err(self, code, msg):
+            self.jsend(code, {'error': msg})
+
+        def host_ok(self):
+            p = self.server.server_address[1]
+            return self.headers.get('Host', '') in ('127.0.0.1:%d' % p, 'localhost:%d' % p)
+
+        def body(self):
+            cl = (self.headers.get('Content-Length') or '0').strip()
+            if not is_id(cl) or len(cl) > 12:
+                self.close_connection = True
+                raise TrkError('bad Content-Length')
+            n = int(cl)
+            if n > 2_000_000:
+                self.close_connection = True
+                raise TrkError('body too large')
+            raw = self.rfile.read(n) if n else b''
+            try:
+                d = json.loads(raw.decode('utf-8') or '{}')
+            except ValueError:
+                raise TrkError('body is not valid JSON')
+            if not isinstance(d, dict):
+                raise TrkError('body must be a JSON object')
+            return d
+
+        def cookie_name(self):
+            return 'trk_%d' % self.server.server_address[1]
+
+        def authed(self):
+            """The request carries the session cookie (set by GET /?t=<token>). Any local process can reach 127.0.0.1
+            and set a Host header; only the user (who can read the token file) has the secret."""
+            want = (self.cookie_name() + '=' + token).encode()
+            for part in (self.headers.get('Cookie') or '').split(';'):
+                if hmac.compare_digest(part.strip().encode('utf-8', 'replace'), want):
+                    return True
+            return False
+
+        def guard(self):
+            if not self.host_ok():
+                self.close_connection = True
+                self.err(403, 'bad Host header')
+                return False
+            if not self.authed():
+                self.close_connection = True
+                self.err(403, 'not signed in: open the link that trk ui printed (trk ui --url)')
+                return False
+            return True
+
+        def login(self, t):
+            """GET / and GET /?t=<token>: the only requests served without the cookie."""
+            if t and hmac.compare_digest(t.encode('utf-8', 'replace'), token.encode()):
+                ck = '%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000' % (self.cookie_name(), token)
+                return self.send(303, b'', 'text/plain; charset=utf-8', {'Location': '/', 'Set-Cookie': ck})
+            self.close_connection = True
+            return self.send(401 if not t else 403, LOGIN_PAGE, 'text/html; charset=utf-8')
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            path = u.path
+            if path == '/' and self.host_ok():
+                t = urllib.parse.parse_qs(u.query).get('t', [''])[0]
+                if t or not self.authed():
+                    return self.login(t)
+            if not self.guard():
+                return
+            try:
+                if path == '/':
+                    f = os.path.join(ui_dir, 'index.html')
+                    if os.path.isfile(f):
+                        with open(f, 'rb') as fh:
+                            return self.send(200, fh.read(), 'text/html; charset=utf-8')
+                    return self.send(200, PLACEHOLDER, 'text/html; charset=utf-8')
+                if path.startswith('/ui/'):
+                    rel = urllib.parse.unquote(path[4:])
+                    f = os.path.realpath(os.path.join(ui_dir, rel))
+                    if not f.startswith(os.path.realpath(ui_dir) + os.sep) or not os.path.isfile(f):
+                        return self.err(404, 'not found')
+                    ct = mimetypes.guess_type(f)[0] or 'application/octet-stream'
+                    if ct.startswith('text/') or ct in ('application/javascript', 'application/json'):
+                        ct += '; charset=utf-8'
+                    with open(f, 'rb') as fh:
+                        return self.send(200, fh.read(), ct)
+                if path == '/api/stream':
+                    return self.stream()
+                db = connect()
+                try:
+                    if path == '/api/board':
+                        return self.jsend(200, api_board(db))
+                    if path.startswith('/api/ws/'):
+                        s = path[8:]
+                        d = api_ws(db, int(s)) if is_id(s) else None
+                        return self.jsend(200, d) if d else self.err(404, 'workstream not found')
+                    if path.startswith('/api/views/'):
+                        return self.jsend(200, run_view(db, path[11:]))
+                    if path == '/api/events':
+                        return self.jsend(200, api_events(db, urllib.parse.parse_qs(u.query)))
+                    if path == '/api/suggestions':
+                        return self.jsend(200, api_suggestions(db, urllib.parse.parse_qs(u.query)))
+                    if path.startswith('/api/list/'):
+                        return self.jsend(200, api_list(db, path[10:], urllib.parse.parse_qs(u.query)))
+                    if path == '/api/file':
+                        code, txt = read_repo_file(urllib.parse.parse_qs(u.query).get('path', [''])[0])
+                        if code != 200:
+                            return self.err(code, txt)
+                        return self.jsend(200, {'path': urllib.parse.parse_qs(u.query)['path'][0], 'text': txt})
+                    if path == '/api/search':
+                        q = urllib.parse.parse_qs(u.query).get('q', [''])[0]
+                        if not q.strip():
+                            return self.jsend(200, [])
+                        return self.jsend(200, do_search(db, q))
+                finally:
+                    db.close()
+                self.err(404, 'not found')
+            except UsageError as e:
+                self.err(404, str(e))
+            except (TrkError, sqlite3.Error, ValueError, OverflowError) as e:
+                self.err(400, str(e))
+
+        def stream(self):
+            with streams_lock:
+                if streams['n'] >= MAX_STREAMS:
+                    self.close_connection = True
+                    return self.send(503, json.dumps({'error': 'too many open streams'}), extra={'Retry-After': '5'})
+                streams['n'] += 1
+            try:
+                self.stream_body()
+            finally:
+                with streams_lock:
+                    streams['n'] -= 1
+
+        def stream_body(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+            try:
+                last = db.execute('PRAGMA data_version').fetchone()[0]
+                self.wfile.write(b'retry: 1000\n: connected\n\n')
+                self.wfile.flush()
+                beat = 0
+                end = time.time() + STREAM_LIFETIME
+                while time.time() < end:
+                    time.sleep(0.7)
+                    v = db.execute('PRAGMA data_version').fetchone()[0]
+                    if v != last:
+                        last = v
+                        self.wfile.write(('event: change\ndata: {"data_version":%d}\n\n' % v).encode())
+                        beat = 0
+                    else:
+                        beat += 1
+                        if beat >= 6:  # about every 4 s, so a closed client is noticed soon
+                            self.wfile.write(b': keepalive\n\n')
+                            beat = 0
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                db.close()
+
+        def origin_ok(self):
+            o = self.headers.get('Origin')
+            if o is None:
+                return True
+            p = self.server.server_address[1]
+            return o in ('http://127.0.0.1:%d' % p, 'http://localhost:%d' % p)
+
+        def write(self):
+            if not self.guard():
+                return
+            if not self.origin_ok():
+                self.close_connection = True
+                return self.err(403, 'bad Origin header')
+            if self.headers.get('X-Trk') != '1':
+                self.close_connection = True
+                return self.err(403, 'missing X-Trk: 1 header')
+            ct = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+            if ct != 'application/json':
+                self.close_connection = True
+                return self.err(415, 'Content-Type must be application/json')
+            path = urllib.parse.urlsplit(self.path).path
+            m = self.command
+            try:
+                data = self.body()
+                db = connect()
+                try:
+                    return self.dispatch_write(db, m, path, data)
+                finally:
+                    db.close()
+            except (UsageError, TrkError, sqlite3.Error, ValueError, OverflowError) as e:
+                self.err(400, str(e))
+
+        def dispatch_write(self, db, m, path, data):
+            A = 'ui'
+            parts = path.strip('/').split('/')
+            if parts[:1] != ['api'] or len(parts) < 2:
+                return self.err(404, 'not found')
+            res, rid = parts[1], parts[2] if len(parts) > 2 else None
+            if res == 'ws' and m == 'POST' and rid is None:
+                with Tx(db):
+                    new = create_row(db, 'workstreams', data, A)
+                return self.jsend(201, api_ws(db, new)['workstream'])
+            if res == 'ws' and m == 'PATCH' and rid and is_id(rid):
+                if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (int(rid),)).fetchone():
+                    return self.err(404, 'workstream not found')
+                with Tx(db):
+                    update_row(db, 'workstreams', int(rid), data, A)
+                return self.jsend(200, api_ws(db, int(rid))['workstream'])
+            if res == 'items' and m == 'POST' and rid is None:
+                with Tx(db):
+                    new = create_row(db, 'items', data, A)
+                return self.jsend(201, dict(db.execute('SELECT * FROM items WHERE id=?', (new,)).fetchone()))
+            if res == 'messages' and m == 'POST' and rid is None:
+                with Tx(db):
+                    new = create_row(db, 'messages', data, A)
+                return self.jsend(201, dict(db.execute('SELECT * FROM messages WHERE id=?', (new,)).fetchone()))
+            if res in ('items', 'messages') and m == 'PATCH' and rid and is_id(rid):
+                t = res
+                if not db.execute('SELECT 1 FROM %s WHERE id=?' % t, (int(rid),)).fetchone():
+                    return self.err(404, '%s not found' % t[:-1])
+                with Tx(db):
+                    update_row(db, t, int(rid), data, A)
+                return self.jsend(200, dict(db.execute('SELECT * FROM %s WHERE id=?' % t, (int(rid),)).fetchone()))
+            if res == 'tick' and m == 'POST' and rid is None:
+                if data:
+                    raise TrkError('POST /api/tick takes no body')
+                r = tick(db, today(), False)
+                return self.jsend(200, {'new': r['new'], 'reopened': r['reopened'], 'still_open': r['still_open'], 'expired': r['expired'],
+                                        'done': r['done'], 'open': len(r['rows']), 'at': now_ts()})
+            if res == 'category-icons' and m == 'PATCH' and rid is None:
+                return self.jsend(200, set_category_icon(db, data))
+            if res == 'suggestions' and m == 'PATCH' and rid and is_id(rid):
+                d = patch_suggestion(db, int(rid), data, A)
+                return self.jsend(200, d) if d else self.err(404, 'suggestion not found')
+            if res == 'events' and m == 'POST' and rid is None:
+                text = data.get('text')
+                if not text or not isinstance(text, str):
+                    raise TrkError('text is required')
+                kind = data.get('kind', 'note')
+                if kind not in ENUMS[('events', 'kind')]:
+                    raise TrkError('kind: %r is not one of %s' % (kind, ', '.join(ENUMS[('events', 'kind')])))
+                extra = set(data) - {'text', 'kind', 'ws_id', 'item_id'}
+                if extra:
+                    raise TrkError('unknown field(s): %s' % ', '.join(sorted(extra)))
+                with Tx(db):
+                    try:
+                        eid = add_event(db, data.get('ws_id'), data.get('item_id'), A, None, kind, text)
+                    except sqlite3.IntegrityError as e:
+                        raise TrkError(str(e))
+                    if data.get('ws_id'):
+                        db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
+                return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'category-icons', 'tick') else 404,
+                     'no such write endpoint')
+
+        do_POST = write
+        do_PATCH = write
+
+        def do_PUT(self):
+            self.close_connection = True
+            self.err(405, 'method not allowed')
+
+        do_DELETE = do_PUT
+
+    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+    srv.daemon_threads = True
+    p = srv.server_address[1]
+    url = ui_url(p, token)
+    print('trk ui listening on %s' % url)
+    sys.stdout.flush()
+    if open_browser:
+        import webbrowser
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def cmd_ui(args):
+    pos, opts = parse(args, vals=('port',), bools=('open', 'url'))
+    try:
+        port = int(opts.get('port', 7317))
+    except ValueError:
+        raise UsageError('--port must be a number')
+    connect().close()
+    if opts.get('url'):
+        print(ui_url(port, ui_token()))
+        return
+    serve(port, opts.get('open'))
+
+
+# ---------------------------------------------------------------- demo data
+
+def _pick(allowed, wanted):
+    return wanted if wanted in allowed else allowed[0]
+
+
+def _ts_ago(days, hour=9):
+    t = time.gmtime(time.time() - days * 86400)
+    return time.strftime('%Y-%m-%dT', t) + '%02d:%02d:00Z' % (hour, (days * 7) % 60)
+
+
+DEMO_DRAFTS = {
+    'drafts/billing-legal-ping.md': 'Hi Jordan,\n\nCould you review the new invoice wording for the Billing revamp **before Friday**? '
+                                    'The changes are small:\n\n- the late-fee paragraph is shorter\n- the proration example uses `prorate_days`\n'
+                                    '- the footer links to the new terms page\n\nThanks\n',
+    'drafts/payments-vendor-nudge.md': 'Hi Priya,\n\nChecking on the **sandbox credentials** for the payments vendor. '
+                                       'We are blocked on them for the API migration.\n\nWhat I still need:\n\n- the API key for the sandbox\n'
+                                       '- the webhook secret (`PAY_WEBHOOK_SECRET`)\n- a date for the contract tests\n\nThanks\n',
+    'drafts/hiring-update.md': 'Quick update on the backend hire: two onsites done, one offer likely this week.\n',
+}
+
+
+DEMO_ME = 'Alex'
+
+
+def fill_demo(db):
+    """Insert a synthetic board (invented names, dates relative to today). Caller owns the transaction."""
+    cfg = config()
+    who = me(db)
+    cats = cfg['categories']
+    src, apt = cfg['sources'], cfg['approval_types']
+    C = lambda i: cats[i % len(cats)]
+    A = 'demo'
+    mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1')
+    D = add_days
+    ws_defs = [
+        # category index, title, status, priority, health, confidence, waiting_on, next_step, extra
+        (0, 'Mobile app v2', 'in_progress', 'P1', 'green', 'high', None, 'Finish the offline mode spike and demo it on Thursday',
+         dict(started_on=D(-40), target_date=D(21), estimate_days=30, actual_days=18, tokens_used=1450000, ai_cost_usd=38.5,
+              human_hours=62, problem='Users lose drafts when the connection drops.', outcome='Offline-first editing with sync.',
+              benefit='Fewer support tickets, better ratings.', repo='example/mobile-app', environment='staging', data_class='internal',
+              session_label='Mobile v2 session')),
+        (0, 'Billing revamp', 'waiting', 'P1', 'amber', 'medium', who, 'Decide on the proration rule, then send the wording to legal',
+         dict(started_on=D(-25), target_date=D(7), estimate_days=15, actual_days=9, tokens_used=620000, ai_cost_usd=16.2, human_hours=24,
+              problem='Invoices are hard to read and prorations surprise customers.', outcome='A clearer invoice and one proration rule.',
+              data_class='finance', session_label='Billing session', next_review=D(1), waiting_reason='pick the proration rule')),
+        (0, 'Onboarding flow experiments', 'in_progress', 'P2', 'green', 'medium', None, 'Read the week-2 funnel numbers and pick a winner',
+         dict(started_on=D(-14), target_date=D(30), estimate_days=8, actual_days=3, tokens_used=210000, ai_cost_usd=5.4, human_hours=9)),
+        (1, 'Payments API migration', 'blocked', 'P1', 'red', 'low', 'Priya', 'Get sandbox credentials, then rerun the contract tests',
+         dict(started_on=D(-30), target_date=D(14), estimate_days=20, actual_days=12, tokens_used=980000, ai_cost_usd=27.9, human_hours=41,
+              repo='example/payments', environment='sandbox', deploy_state='not deployed', data_class='finance',
+              status_reason='Vendor has not issued sandbox credentials.', session_label='Payments session',
+              waiting_reason='sandbox credentials from the vendor')),
+        (1, 'CI speed-up', 'in_progress', 'P2', 'green', 'high', None, 'Cache dependency installs, measure the new median build time',
+         dict(started_on=D(-12), target_date=D(10), estimate_days=5, actual_days=3, tokens_used=340000, ai_cost_usd=8.8, human_hours=6,
+              repo='example/platform', environment='ci', monthly_run_cost=120.0, last_deploy_sha='a1b2c3d')),
+        (1, 'Observability cleanup', 'stale', 'P3', 'amber', 'medium', None, 'Pick the five dashboards worth keeping',
+         dict(started_on=D(-60), last_activity=D(-12), estimate_days=6, actual_days=2, tokens_used=90000, ai_cost_usd=2.1)),
+        (2, 'Support triage automation', 'in_progress', 'P2', 'green', 'medium', None, 'Label the last 200 tickets by hand to test the classifier',
+         dict(started_on=D(-20), target_date=D(28), estimate_days=12, actual_days=6, tokens_used=560000, ai_cost_usd=14.7, human_hours=15,
+              data_class='customer_pii', boundary_ok=1, security_review='pending')),
+        (2, 'Vendor contract renewal', 'waiting', 'P2', 'amber', 'medium', 'Sam', 'Sam to confirm the renewal budget',
+         dict(started_on=D(-18), target_date=D(12), data_class='finance', last_activity=D(-6), waiting_reason='renewal budget sign-off')),
+        (3, 'Hiring: senior backend engineer', 'in_progress', 'P2', 'green', 'medium', None, 'Agree the offer range with the hiring manager',
+         dict(started_on=D(-45), target_date=D(15), data_class='hr', human_hours=30)),
+        (3, 'Quarterly review prep', 'waiting', 'P3', 'green', 'high', who, 'Write the team summary and send it to the leads',
+         dict(started_on=D(-5), target_date=D(9), next_review=D(5))),
+        (4, 'Security training compliance', 'waiting', 'P3', 'green', 'high', 'Taylor, Riley, Jordan, Sam', 'Chase the last four people who have not finished',
+         dict(started_on=D(-28), target_date=D(18), audit_relevant=1, data_class='internal', last_activity=D(-4),
+              waiting_reason='each still has to finish the course')),
+        (4, 'Office move logistics', 'parked', 'P3', 'green', 'low', None, None,
+         dict(started_on=D(-50), parked=1, parked_reason='Lease decision is postponed to next quarter', parked_by=who, parked_on=D(-9),
+              last_activity=D(-9))),
+        (4, 'Docs site refresh', 'done', 'P3', 'green', 'high', None, None,
+         dict(started_on=D(-35), closed_on=D(-4), last_activity=D(-4), estimate_days=4, actual_days=4, tokens_used=150000, ai_cost_usd=3.6,
+              outcome='New docs site is live.')),
+        (3, 'Intern onboarding guide', 'done', 'P3', 'green', 'high', None, None,
+         dict(started_on=D(-30), closed_on=D(-2), last_activity=D(-2), estimate_days=5, actual_days=5, human_hours=14,
+              outcome='A one-page guide that new starters follow on day one.')),
+    ]
+    ws = []
+    for ci, title, status, pri, health, conf, wait, nxt, extra in ws_defs:
+        f = dict(title=title, category=C(ci), status=status, priority=pri, health=health, confidence=conf,
+                 waiting_on=wait, next_step=nxt, last_activity=extra.pop('last_activity', D(-1 if status == 'in_progress' else -2)))
+        f.update(extra)
+        ws.append(mk('workstreams', **{k: v for k, v in f.items() if v is not None}))
+    w = lambda i: ws[i - 1]
+
+    items = [
+        (1, 'Demo the offline mode spike', 'todo', 'P1', None, D(2), 'meeting'),
+        (1, 'Write the sync conflict test plan', 'todo', 'P2', 'Alex', D(6), 'code'),
+        (2, 'Decide the proration rule', 'decision', 'P1', None, D(1), 'chat'),
+        (2, 'Review the invoice wording draft', 'review', 'P2', None, D(3), 'email'),
+        (3, 'Pick the winning onboarding variant', 'decision', 'P2', None, D(8), 'tracker'),
+        (4, 'Chase the vendor for sandbox credentials', 'followup', 'P1', None, D(0), 'email'),
+        (4, 'Rerun contract tests after credentials arrive', 'todo', 'P2', 'Alex', D(5), 'code'),
+        (5, 'Measure median build time before and after', 'todo', 'P2', None, D(4), 'session'),
+        (6, 'List dashboards nobody opened this quarter', 'todo', 'P3', None, None, 'me'),
+        (7, 'Hand-label 200 support tickets', 'todo', 'P2', 'Riley', D(7), 'tracker'),
+        (8, 'Approve the renewal budget', 'approval', 'P2', 'Sam', D(10), 'email'),
+        (9, 'Agree the offer range', 'decision', 'P2', None, D(5), 'meeting'),
+        (10, 'Write the quarterly summary', 'todo', 'P3', None, D(8), 'me'),
+        (11, 'Send a reminder to the four stragglers', 'followup', 'P3', 'Taylor', D(2), 'chat'),
+    ]
+    item_ids = []
+    for wi, title, kind, pri, owner, due, source in items:
+        f = dict(ws_id=w(wi), title=title, kind=kind, priority=pri, due=due, source=_pick(src, source))
+        if owner:
+            f['owner'] = owner
+        item_ids.append(mk('items', **{k: v for k, v in f.items() if v is not None}))
+    done_id = mk('items', ws_id=w(5), title='Profile the slowest CI jobs', kind='todo', priority='P2', source=_pick(src, 'session'))
+    update_row(db, 'items', done_id, {'status': 'done', 'closed_reason': 'Top three jobs identified'}, A, 'demo-session-1')
+
+    msgs = [
+        (2, 'Jordan', 'email', 'Invoice wording review', 'drafts/billing-legal-ping.md', 'draft', None),
+        (4, 'Priya', 'chat', 'Sandbox credentials', 'drafts/payments-vendor-nudge.md', 'draft', None),
+        (9, 'Riley', 'email', 'Backend hire: status', 'drafts/hiring-update.md', 'approved', None),
+        (8, 'Sam', 'email', 'Renewal budget question', None, 'sent', _ts_ago(5)),
+        (3, 'Taylor', 'chat', 'Funnel numbers please', None, 'replied', _ts_ago(3)),
+        (5, 'Jordan', 'chat', 'CI cache budget question', None, 'sent', _ts_ago(12)),
+        (12, 'Sam', 'email', 'Lease options summary', None, 'parked', None),
+        (6, 'Riley', 'chat', 'Which dashboards do you still use?', None, 'parked', None),
+    ]
+    for wi, to, chan, subj, body, status, sent in msgs:
+        f = dict(ws_id=w(wi), to_person=to, channel=chan, subject=subj, status=status)
+        if subj == 'CI cache budget question':
+            f['nudge_count'] = 3  # nudged three times already: autopilot says chase another way
+        if body:
+            f['body_path'] = body
+        if sent:
+            f['sent_at'] = sent
+        if status == 'replied':
+            f.update(reply_summary='Numbers attached; variant B is ahead.', reply_at=_ts_ago(1))
+        mk('messages', **f)
+
+    for wi, person, role in ((1, 'Alex', 'owner'), (1, 'Taylor', 'contributor'), (2, 'Jordan', 'approver'), (2, 'Sam', 'sponsor'),
+                             (4, 'Priya', 'contributor'), (8, 'Sam', 'approver'), (9, 'Riley', 'sponsor'), (11, 'Taylor', 'owner')):
+        mk('stakeholders', ws_id=w(wi), person=person, role=role, last_contact=D(-3), contact_channel='chat')
+
+    mk('approvals', ws_id=w(2), item='Invoice wording and late-fee clause', approver='Jordan', type=_pick(apt, 'legal'), asked_on=D(-4))
+    mk('approvals', ws_id=w(8), item='Renewal budget', approver='Sam', type=_pick(apt, 'finance'), asked_on=D(-6))
+    mk('approvals', ws_id=w(7), item='Ticket data handling for the classifier', approver=who, type=_pick(apt, 'privacy'), asked_on=D(-2))
+    ap = mk('approvals', ws_id=w(11), item='Training provider contract', approver='Priya', type=_pick(apt, 'security'), asked_on=D(-20))
+    update_row(db, 'approvals', ap, {'status': 'approved', 'decided_on': D(-15), 'notes': 'Approved with the usual data terms.'}, A)
+
+    mk('decisions', ws_id=w(2), question='Which proration rule do we ship?', options='Daily proration; monthly rounding; none',
+       recommendation='Daily proration, shown on the invoice')
+    dd = mk('decisions', ws_id=w(1), question='Use SQLite or a hosted store for offline sync?', options='SQLite; hosted store',
+            recommendation='SQLite', decided_by=who, decided_on=D(-10), quote='Go with SQLite.', status='decided')
+    mk('decisions', ws_id=w(3), question='Keep the three-step onboarding or move to two?', recommendation='Two steps, if variant B holds')
+
+    mk('dependencies', ws_id=w(4), blocked_by_person='Priya', blocked_by_text='Sandbox credentials from the vendor', since=D(-9), type='person')
+    mk('dependencies', ws_id=w(1), blocked_by_ws=w(4), blocked_by_text='Needs the new payments endpoints for in-app purchase', since=D(-3), type='other')
+
+    for wi, risk, lk, im, mit in ((4, 'Vendor sandbox stays unavailable and the date slips', 'high', 'high', 'Escalate through the account manager'),
+                                  (1, 'Sync conflicts lose user edits', 'medium', 'high', 'Add a conflict test suite before beta'),
+                                  (7, 'Classifier mislabels urgent tickets', 'medium', 'medium', 'Keep a human check on the urgent label')):
+        mk('risks', ws_id=w(wi), risk=risk, likelihood=lk, impact=im, mitigation=mit, owner='Alex')
+    mk('commitments', ws_id=w(2), who=who, what='Send the final invoice wording to legal', to_whom='Jordan', by_date=D(2))
+    mk('commitments', ws_id=w(9), who='Riley', what='Share the offer range', to_whom=who, by_date=D(4))
+    late = mk('commitments', ws_id=w(5), who='Taylor', what='Share the CI profiling notes', to_whom='Alex', by_date=D(-3))
+    update_row(db, 'commitments', late, {'status': 'late'}, A)
+
+    mk('deploys', ws_id=w(5), app='ci-config', env='ci', sha='a1b2c3d', method='merge', at=_ts_ago(2), verified=1, check_text='Build time fell from 14 to 9 minutes')
+    mk('deploys', ws_id=w(13), app='docs-site', env='prod', sha='9f8e7d6', method='pipeline', at=_ts_ago(4), verified=1, check_text='All pages return 200')
+    mk('deploys', ws_id=w(1), app='mobile-app', env='staging', sha='c0ffee1', method='manual', at=_ts_ago(1), verified=0)
+
+    # synthetic sessions with their token and cost numbers. They have no uuid, so `trk usage-sync` never reads a real
+    # transcript for them and never overwrites these numbers.
+    seen = db.execute("SELECT count(*) FROM sessions WHERE session_id LIKE 'demo-session-%'").fetchone()[0]  # --force reruns
+    for k, (wi, title, model, tok, cost) in enumerate(((1, 'Mobile v2 offline spike', 'claude-opus-5-5', 420000, 11.6),
+                                                       (2, 'Billing wording draft', 'claude-sonnet-5-5', 180000, 2.9),
+                                                       (4, 'Payments contract tests', 'claude-opus-5-5', 510000, 14.3),
+                                                       (5, 'CI profiling', 'claude-haiku-5-5', 95000, 0.6))):
+        sid = 'demo-session-%d' % (seen + k + 1)
+        mk('sessions', session_id=sid, title=title, ws_id=w(wi), model=model, started=D(-6), last_active=D(-1), state='idle',
+           tokens=tok, cost_usd=cost)
+    nruns = db.execute("SELECT count(*) FROM runs WHERE run_id LIKE 'demo-run-%'").fetchone()[0]
+    runs = [(7, 'workflow', 'Label tickets in bulk', 6, 240000, 780, 3, 'done', 'sonnet', 'data', 1, 'pass'),
+            (4, 'agent', 'Contract test triage', 1, 64000, 210, 1, 'done', 'opus', 'triage', 1, 'partial'),
+            (4, 'agent', 'Contract test triage, second try', 1, 81000, 260, 0, 'running', 'opus', 'triage', 2, None),
+            (5, 'agent', 'Read the CI logs for slow steps', 1, 22000, 95, 4, 'done', 'haiku', 'log', 1, 'pass'),
+            (13, 'agent', 'Docs page rewrite', 1, 48000, 300, 6, 'done', 'sonnet', 'docs', 1, 'pass')]
+    for k, (wi, kind, name, agents, tok, dur, ago, status, model, wc, att, outcome) in enumerate(runs):
+        f = dict(run_id='demo-run-%d' % (nruns + k + 1), ws_id=w(wi), kind=kind, name=name, agents=agents, tokens=tok, duration_s=dur,
+                 started_at=_ts_ago(ago), status=status, model=model, work_class=wc, attempt=att)
+        if outcome:
+            f['outcome'] = outcome
+        mk('runs', **f)
+
+    # a little history so the activity feed is not empty
+    hist = [(1, 6, 'note', 'Offline spike works on the happy path; conflicts still open.'),
+            (2, 4, 'note', 'Legal asked for the late-fee paragraph to be reworded.'),
+            (4, 8, 'note', 'Vendor says credentials take 5 more working days.'),
+            (4, 2, 'note', 'Escalated to the vendor account manager.'),
+            (5, 3, 'note', 'Dependency cache cut the install step from 4 minutes to 40 seconds.'),
+            (6, 12, 'note', 'No one has opened these dashboards since the reorg.'),
+            (8, 2, 'note', 'Asked Sam about the renewal budget; no answer yet.'),
+            (13, 4, 'closed', 'Docs site refresh shipped.')]
+    for wi, ago, kind, text in hist:
+        db.execute('INSERT INTO events(ts,ws_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?)',
+                   (_ts_ago(ago, 14), w(wi), 'demo', 'demo-session-1', kind, text))
+    db.execute('INSERT OR REPLACE INTO notes(key, body, ord) VALUES(?,?,?)',
+               ('about', '## About this board\n\nThis is synthetic demo data created by `trk demo`. Delete the database file to start fresh.', 1))
+    db.execute("INSERT OR IGNORE INTO notes(key, body, ord) VALUES('tick_schedule', 'weekdays at 08:30', 95)")
+    return len(ws)
+
+
+def cmd_demo(args):
+    pos, opts = parse(args, bools=('force',))
+    if pos:
+        raise UsageError('usage: trk demo [--force]')
+    db = connect(create=True)
+    try:
+        migrate(db)
+        n = db.execute('SELECT count(*) FROM workstreams').fetchone()[0]
+        if n and not opts.get('force'):
+            raise TrkError('%s already holds %d workstreams; trk demo --force adds the demo rows anyway' % (db_path(), n))
+        base = root_dir()
+        for rel, body in DEMO_DRAFTS.items():
+            p = os.path.join(base, rel)
+            if not os.path.exists(p):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'w', encoding='utf-8') as f:
+                    f.write(body)
+        with Tx(db):
+            if not config().get('me_set') and not notes_me(db):
+                # no TRK_ME and no config "me": name the demo's "me" Alex instead of showing the OS login name
+                db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('me', ?, 94)", (DEMO_ME,))
+            added = fill_demo(db)
+        tick(db)  # autopilot suggestions for the new rows (no network, no transcripts: usage-sync is never run here)
+    finally:
+        db.close()
+    print('ok: demo board with %d workstreams at %s (run: trk ui)' % (added, db_path()))
+
+
+# ---------------------------------------------------------------- dispatch
+
+USAGE = """usage: trk <command> [args]
+  init | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
+  add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
+  event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
+  tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
+  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
+
+COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
+            'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
+            'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
+            'stats': cmd_stats, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync}
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        (sys.stdout if argv else sys.stderr).write(USAGE + '\n')
+        return 0 if argv else 64
+    fn = COMMANDS.get(argv[0])
+    if not fn:
+        sys.stderr.write('trk: unknown command %r\n' % argv[0])
+        return 64
+    os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
+    try:
+        fn(argv[1:])
+    except UsageError as e:
+        sys.stderr.write('trk: %s\n' % e)
+        return 64
+    except TrkError as e:
+        sys.stderr.write('trk: %s\n' % e)
+        return 1
+    except sqlite3.Error as e:
+        sys.stderr.write('trk: database error: %s\n' % e)
+        return 1
+    except BrokenPipeError:
+        return 0
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

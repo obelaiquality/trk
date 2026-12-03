@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# Thin shim: run trk from a checkout without installing it.
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from trk.cli import main
+
+sys.exit(main())

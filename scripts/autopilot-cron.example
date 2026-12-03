@@ -1,0 +1,25 @@
+# Autopilot on cron (Linux or macOS). Install with: crontab -e, then paste and edit the paths.
+# Times are local. `claude` must be signed in as this user. Run from the trk folder so
+# ./bin/trk, drafts/ and .claude/autopilot-settings.json resolve.
+#
+# --setting-sources project and --strict-mcp-config keep your user-level allow rules and MCP servers (browser,
+# deploy tools) out of the unattended pass; .mcp.json lists only read-only servers (copy .mcp.json.example).
+# Never put tokens in this file. Add keys to the environment the way your OS expects.
+
+PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin
+TRK_DB=/path/to/trk/tracker.db
+
+# Free tick every 15 minutes (no model, no cost).
+*/15 * * * * cd /path/to/trk && ./bin/trk tick >> notes/tick.log 2>&1
+
+# Morning brief, 07:30 on weekdays.
+30 7 * * 1-5 cd /path/to/trk && /path/to/claude -p "/autopilot brief" --settings .claude/autopilot-settings.json --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode dontAsk --permission-prompts none --max-budget-usd 2.00 >> notes/autopilot.log 2>&1
+
+# Light pass every 2 hours, 08:00 to 18:00 on weekdays.
+0 8-18/2 * * 1-5 cd /path/to/trk && /path/to/claude -p "/autopilot tick" --settings .claude/autopilot-settings.json --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode dontAsk --permission-prompts none --max-budget-usd 1.00 >> notes/autopilot.log 2>&1
+
+# End-of-day wrap, 16:30 on weekdays.
+30 16 * * 1-5 cd /path/to/trk && /path/to/claude -p "/autopilot wrap" --settings .claude/autopilot-settings.json --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode dontAsk --permission-prompts none --max-budget-usd 1.00 >> notes/autopilot.log 2>&1
+
+# Friday review, 15:00.
+0 15 * * 5 cd /path/to/trk && /path/to/claude -p "/autopilot weekly" --settings .claude/autopilot-settings.json --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode dontAsk --permission-prompts none --max-budget-usd 2.00 >> notes/autopilot.log 2>&1

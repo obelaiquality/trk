@@ -1,0 +1,59 @@
+# Changelog
+
+## 0.1.0
+
+Initial release.
+
+Security (from the pre-release review)
+
+- `trk ui` needs a sign-in link (`?t=<token>`, printed at start and by `trk ui --url`); the API answers 403 without its HttpOnly, SameSite=Strict cookie. Strict Content-Security-Policy and `X-Frame-Options: DENY` on every response; 30 s socket timeout; at most 12 live streams, each ending after 10 minutes.
+- `trk ingest` cannot clear `parked`, `comms_rules` or `data_class`, approve or send a message, or write `decision` events; ingested event actors are prefixed `ingest/`.
+- An approval is bound to the recipient, subject and draft text; a change sends the message back to draft.
+- `trk render --out` writes only `.md` files inside the database folder, through a fresh temp file. Files are created owner-only (umask 077).
+- `trk.config.json` is read from next to the database (or `$TRK_CONFIG`), never from the current folder.
+- `trk tick` skips a row with a bad date instead of failing; `sent_at`, `reply_at` and `closed_at` must be timestamps; session uuids cannot hold a path.
+- CLI output drops terminal control characters; TRACKER.md table cells escape backslashes; `export --redact` drops settings notes, session uuids and run result paths.
+- The markdown renderer and the people helpers are linear time on hostile text; a parked message's recipient is escaped in the Parked view.
+
+Tracker and CLI
+
+- SQLite tracker with the `trk` command line tool (Python 3.9+, standard library only, no dependencies).
+- Schema version 3, upgraded in place with `trk init`. It includes `suggestions`, the routing columns on `runs` (`model`, `work_class`, `attempt`, `outcome`) and `workstreams.waiting_reason`. The upgrade splits an old `Name (reason)` waiting-on value into the name and the reason.
+- Named views such as `needs_me`, `due_soon`, `stale`, `drafts_pending`, `cost_by_ws` and `autopilot`.
+- `trk ingest` for bulk updates from a JSON file, `trk render` for a markdown snapshot, `trk export` for JSON.
+- `trk demo` fills a database with invented sample data: waiting reasons, a row waiting on four people, parked and approved-not-sent messages, a message nudged three times, runs with models and outcomes, and suggestions ready to look at.
+- Optional `trk.config.json`: `me`, `product_name`, `categories`, `sources`, `approval_types` and `work_classes`.
+- Your name is chosen in this order: `TRK_ME`, the config `me`, the `me` note in the database, then your OS user name. `TRK_ME` now beats the config file.
+
+Autopilot
+
+- `trk tick` raises suggestions with fixed rules (no model, no network): stale rows, dates coming up or past, blockers, waits that ran too long, nudges due, messages with no reply, stuck approvals and approved messages not sent. One suggestion per cause, expiry, reopening, a 7-day hold after a dismissal, snooze and `--dry-run`. Limits can be changed in the `autopilot` note.
+- The Autopilot view and page, with groups, accept, snooze and dismiss, and a button to run the check now.
+- The `autopilot` skill (modes `tick`, `brief`, `wrap`, `weekly`), a locked-down settings file for unattended runs, and example schedules for cron, launchd and Windows Task Scheduler. See `docs/AUTOPILOT.md`.
+
+Model routing and cost
+
+- `trk route` picks a model for a work class or a few words, goes up a tier after a failed attempt, caps `fable` at two running runs and steps down after three passes.
+- `trk usage-sync` reads Claude Code transcripts (including subagents) and records tokens and cost on sessions. Tokens and cost show on the board, the panel and the cost page. Prices are a dated table that the `prices` note overrides.
+
+Connectors
+
+- `docs/CONNECTORS.md`: how to connect 15 sources (Gmail, Google Calendar, Google Drive, Microsoft 365, Slack, Notion, Linear, Jira and Confluence, GitHub, GitLab, Azure DevOps, Asana, ClickUp, Monday.com, Zoom), with read-only tool names, and `.mcp.json.example`.
+- The `connect` skill saves which sources the sweep may read (`sources_enabled`).
+
+Web app
+
+- Local web app (`trk ui`) with list and board views, a detail panel, drag and drop, right-click menus, search, and live refresh when the CLI writes.
+- Waiting chips (one per person, yours marked) with the reason on a line below, per-view rows and captions, and approvals and drafts grouped by workstream.
+- Markdown for drafts, notes and details, with a built-in renderer that escapes everything and allows http, https and mailto links only.
+- A sidebar you can resize and hide, 24 abstract category marks with "Change icon...", and text boxes that grow as you type.
+- Light and dark themes, a side-pane layout that follows the container width, and a phone layout. No global keyboard shortcuts.
+- New endpoints: `GET /api/suggestions`, `PATCH /api/suggestions/<id>`, `POST /api/tick`, `PATCH /api/category-icons`. `/api/board` also returns `wait_people`, `wait_me`, `tokens`, `cost_usd`, `category_icons`, `last_tick` and `tick_schedule`. Every write keeps the `Host`, `X-Trk` and JSON content-type checks.
+
+Claude Code setup
+
+- `CLAUDE.md`, four subagents (`sweep-reader`, `tracker-clerk`, `drafter`, `triager`) and the skills `setup`, `status`, `draft`, `sweep`, `connect` and `autopilot`.
+
+Project
+
+- Tests: unit tests, mutation-kill tests, fuzz tests and UI checks, run by `make ci`. `make coverage` and `make badges` refresh the coverage figures and the README badges. CI on GitHub is manual (`workflow_dispatch`).
