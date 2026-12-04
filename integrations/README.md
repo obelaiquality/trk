@@ -22,7 +22,7 @@ A workstream whose `repo` is a local path with an `openspec/` folder shows its s
 
 Any tool, script or agent can feed the board with `trk ingest <file.json>`. It runs in one transaction. An unknown key or field fails the whole file, so nothing is half applied.
 
-Top-level keys (all optional): `events`, `items`, `workstreams`, `messages`, `sessions`, `runs`, `deploys`.
+Top-level keys (all optional): `events`, `items`, `workstreams`, `messages`, `sessions`, `runs`, `deploys`, `evidence` (row-check findings; see the user guide, "Ingest file").
 
 Matching: items update by `id`, or by the same workstream and title, otherwise insert. Messages match on `id` or (body_path, subject). Workstreams are updated through `set`; an id that does not exist is created only if `set` has a `title`.
 

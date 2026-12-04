@@ -425,7 +425,7 @@ class TestRows(Base):
     def test_done_on_create_stamps_closed_on(self):
         w = self.ws('Already done', status='done')
         self.assertEqual(self.q('SELECT closed_on FROM workstreams WHERE id=?', w)[0]['closed_on'], cli.today())
-        w2 = self.ws('Closed early', status='closed', closed_on='2025-01-02')
+        w2 = self.ws('Closed early', status='closed', status_reason='Dropped', closed_on='2025-01-02')
         self.assertEqual(self.q('SELECT closed_on FROM workstreams WHERE id=?', w2)[0]['closed_on'], '2025-01-02')
         w3 = self.ws('Live', status='waiting')
         self.assertIsNone(self.q('SELECT closed_on FROM workstreams WHERE id=?', w3)[0]['closed_on'])
@@ -683,7 +683,7 @@ class TestViews(Base):
     def test_view_names(self):
         self.assertEqual(sorted(cli.view_names()), sorted(['needs_me', 'my_backlog', 'due_soon', 'stale', 'waiting_on_others', 'drafts_pending',
                                                             'sent_no_reply', 'parked', 'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws',
-                                                            'autopilot']))
+                                                            'autopilot', 'review_rows']))
         db = cli.connect()
         try:
             with self.assertRaisesRegex(UsageError, r"^unknown view 'zzz'; views: approvals_pending autopilot commitments_open cost_by_ws "):
@@ -1324,10 +1324,10 @@ class TestProvenance(Base):
         self.assertEqual(self.q('SELECT text FROM events ORDER BY id DESC LIMIT 1')[0]['text'].split(': ', 1)[1], 'T' * 119 + '\u2026')
 
     def test_closing_stamps(self):
-        w = self.ws('Closer', status='closed')
+        w = self.ws('Closer', status='closed', status_reason='Superseded')
         self.assertEqual(self.q('SELECT closed_on FROM workstreams WHERE id=?', w)[0]['closed_on'], cli.today())
         w2 = self.ws('Closer two')
-        self.ok('set', str(w2), 'status=closed')
+        self.ok('set', str(w2), 'status=closed', 'status_reason=Taken over')
         self.assertEqual(self.q('SELECT closed_on FROM workstreams WHERE id=?', w2)[0]['closed_on'], cli.today())
         i = int(self.ok('add', 'item', str(w2), 'drop me').split()[-1])
         self.ok('set', 'item:%d' % i, 'status=dropped')

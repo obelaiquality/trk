@@ -32,6 +32,11 @@ trk runs on its own. It needs Python 3.9 or newer and nothing else: no issue tra
 Also stored: stakeholders, decisions, dependencies, risks, commitments, deploys, sessions and runs (Claude Code sessions and agent runs, with tokens, cost and, for runs, the model, work class, attempt and outcome). Add them with `trk add <table>`.
 
 **Status.** `in_progress`, `blocked`, `waiting`, `stale`, `parked`, `done`, `closed`.
+
+**Done and closed.** The two end states mean different things:
+
+- `done`: the work was delivered. Done items count in return on attention (`trk learn`).
+- `closed`: the work was superseded, dropped or taken over by someone else. Put the reason in `status_reason`. A closed row does not count as delivered: `trk learn` leaves out the items under it. `trk set` and `trk add` print a warning (not an error) when a workstream is set to `closed` without a `status_reason` in the same command.
 **Priority.** `P1`, `P2`, `P3` (default `P3`).
 **Health.** `green`, `amber`, `red`.
 
@@ -58,6 +63,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 | `decisions_open` | Decisions not made yet. |
 | `cost_by_ws` | Tokens, AI cost and days per workstream. |
 | `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
+| `review_rows` | Live workstreams that need a row check (see [Row check](#row-check)). The `reason` column names each cause: `idle`, `items all closed`, `refs all closed`, `refs partly closed`, `ref not checked`, `next step unchanged`. `open_refs` lists the refs that are not closed. Snoozed rows are left out. Command line only for now: the app's sidebar does not list it. |
 
 "Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
 
@@ -124,7 +130,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk add msg <ws> to=<person> channel=<c> subject=<s> body_path=drafts/<file>.md` | Register a draft. Channels: `chat`, `email`, `docs`, `tracker`, `other`. |
 | `trk add <table> [<ws>] field=value ...` | Other tables: `stakeholder`, `approval`, `decision`, `dep`, `deploy`, `risk`, `commitment`, `session`, `run`. For `session` and `run` give `session_id=` or `run_id=`. |
 | `trk set <id or table:id> field=value ...` | Change fields. Unknown fields and bad values fail. Bumps `updated_at`, and `last_activity` for workstreams. `to=` works for messages. An empty value clears a field. The word `today` works in date fields. |
-| `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). |
+| `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). Use it for delivered work; for superseded, dropped or taken-over work use `trk set <id> status=closed status_reason="<why>"`. |
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
 | `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. |
@@ -142,7 +148,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk sessions [--unlinked] [--json]` | Sessions, newest first, at most 100. Unlinked ones show suggestions. |
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
-| `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the last session. Read only. Exit 1 when a check fails. |
+| `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session. Read only. Exit 1 when a check fails. |
+| `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
@@ -164,6 +171,8 @@ Workstream: `title`, `category`, `status`, `priority`, `health`, `confidence`, `
 
 Item: `title`, `kind`, `priority`, `owner` (default: you), `due`, `status`, `source`, `source_link`, `closed_reason`.
 
+Ref: `ws_id`, `item_id`, `kind` (`work_item`, `change`, `doc`, `message`, `meeting`), `ref`, `url`, `title`, `source` (a name from the config `sources`), `state` (`open`, `in_review`, `blocked`, `done`, `cancelled`, `unknown`), `raw_state`, `checked_at`.
+
 Message: `to_person` (or `to`), `channel`, `subject`, `body_path`, `status`, `approved_by_quote`, `approved_in`, `thread_link`, `reply_summary`, `nudge_count`. An approval covers the exact text: changing `to_person`, `subject`, `channel` or `body_path` of an approved message, or editing its draft file (checked by `trk tick`), sends it back to `draft`.
 
 Ingest files are written by agents that read other people's text, so `trk ingest` refuses: message `status` `approved` or `sent`, `approved_by_quote`, `approved_in` and `sent_at`; workstream `parked`, `parked_on`, `parked_reason`, `comms_rules` and `data_class`; and events of kind `decision`, `sent`, `status`, `field`, `created` or `closed`. An event's `actor` is recorded as `ingest/<actor>`. Set those with `trk set`, `trk park`/`unpark` or the UI.
@@ -184,9 +193,13 @@ For the full column list see [ARCHITECTURE.md](ARCHITECTURE.md).
   "messages":    [{"ws_id": 1, "to": "Priya", "channel": "chat", "subject": "Estimate", "body_path": "drafts/1-estimate.md"}],
   "sessions":    [],
   "runs":        [],
-  "deploys":     []
+  "deploys":     [],
+  "evidence":    [{"ws": 1, "role": "changes", "source": "code", "ref": "#41", "summary": "Still in review", "proposed_state": "in review"},
+                  {"ws": 1, "role": "outbound", "source": "email", "summary": "You sent the estimate on Tue 2 Dec", "proposed_state": "done"}]
 }
 ```
+
+`evidence` holds row-check findings. `ws`, `role` (`outbound`, `work_items`, `changes`, `docs`, `calendar`), `source` (a name in the config `sources`) and `summary` are required. With a `ref`, the ref is added or updated: its kind comes from the role, `proposed_state` (the tool's own word) goes through the source's `state_map` (a normalised state passes as is; an unmapped word becomes `unknown` and is kept in `raw_state`), and `checked_at` is set to now. Without a `ref`, `proposed_state` may only be `done` or `closed`, and it is logged as a note: a proposal for you, never a change. Each entry also adds a note event with the summary.
 
 All keys are optional. Anything unknown fails the whole file and nothing is applied. Items are matched by `id`, or by workstream plus title, and updated; otherwise they are inserted. Messages match by `id` or by `body_path` plus subject. A workstream id that does not exist is created only if `set` has a `title`.
 
@@ -199,7 +212,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "me": "Alex",
   "product_name": "Alex's board",
   "categories": ["Product", "Engineering", "Operations", "People", "Admin"],
-  "sources": ["chat", "email", "docs", "tracker", "code", "meeting", "session", "me", "other"],
+  "sources": ["chat", "email", "docs", "tracker", "meeting", "session", "me", "other",
+              {"name": "code", "roles": ["changes"], "ref_patterns": ["#[0-9]+"], "state_map": {"merged": "done", "in review": "in_review"}}],
   "approval_types": ["legal", "privacy", "security", "manager", "owner", "finance", "other"],
   "channels": ["chat", "email", "docs", "tracker", "other"],
   "deploy_methods": ["merge", "pipeline", "manual", "other"],
@@ -215,7 +229,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `me` | Your name. Drives `needs_me`, the default owner and the "me" in the app. | See "Who is me" below |
 | `product_name` | Shown in the app's title and sidebar. | `Orchestrator` |
 | `categories` | Allowed values for a workstream's `category`. They become the sidebar groups. | Product, Engineering, Operations, People, Admin |
-| `sources` | Allowed values for an item's `source`. | chat, email, docs, tracker, code, meeting, session, me, other |
+| `sources` | Allowed values for an item's and a ref's `source`. An entry is a name, or an object `{name, roles, ref_patterns, state_map}` for the [row check](#row-check): `roles` from `outbound`, `work_items`, `changes`, `docs`, `calendar`; `ref_patterns` are regexes, or host names (such as `tracker.example.org`) that match URLs on that host; `state_map` maps the tool's states (case ignored) to `open`, `in_review`, `blocked`, `done`, `cancelled` or `unknown`. The name must match the name in `sources_enabled`. A list you give replaces the defaults, so keep the plain names you use. | chat, email, docs, tracker, code, meeting, session, me, other |
 | `approval_types` | Allowed values for an approval's `type`. | legal, privacy, security, manager, owner, finance, other |
 | `channels` | Allowed values for a message's `channel`. | chat, email, docs, tracker, other |
 | `deploy_methods` | Allowed values for a deploy's `method`. | merge, pipeline, manual, other |
@@ -257,6 +271,38 @@ How it behaves:
 Change the limits with a JSON object in the database note `autopilot`, for example `{"stale_days": 7, "wait_days": 3}`. Keys: `stale_days`, `wait_days`, `nudge_gap_days`, `max_nudges`, `due_soon_days`, `approval_days`. An unknown key or a bad value stops the command with an error. `trk tick` records the time in the note `last_tick`, and the app shows it. The note `tick_schedule` is free text, such as `weekdays at 08:30`, that the app shows as "next scheduled".
 
 The model half is the `autopilot` skill. It reads your sources, writes drafts for the nudges that are due and leaves a digest. It never sends anything. How to run it, schedule it and lock it down: [AUTOPILOT.md](AUTOPILOT.md).
+
+### Row check
+
+A sweep reads every source, but a row can still be wrong: the next step is already done, a linked change is still open, or another team took the work over. The row check tests each live row against the evidence. It has three layers, and none of them names a tool.
+
+**1. Core (deterministic).** A workstream can hold refs: the outside things it depends on. A ref has a `kind` (`work_item`, `change`, `doc`, `message`, `meeting`), the `ref` itself (an id such as `ABC-12` or `#41`), an optional `url`, `title` and `source`, a normalised `state` and `checked_at`. The states are `open`, `in_review`, `blocked`, `done`, `cancelled` and `unknown`; `raw_state` keeps the tool's own word. `trk q review_rows` uses only these states and the row's own dates:
+
+| Reason | Rule |
+|---|---|
+| `idle` | No activity for more than 7 days. |
+| `items all closed` | The row has items, and every one is done or dropped, while the row is live. |
+| `refs all closed` | Every ref is `done` or `cancelled` while the row is live: a close candidate. |
+| `refs partly closed` | Some refs are closed and some are not. `open_refs` names the open ones; `next_step` must name them too. |
+| `ref not checked` | A ref that is not closed has not been checked for more than 7 days: stale evidence. |
+| `next step unchanged` | `next_step` has not changed for more than 7 days. |
+
+**2. Adapters (config).** In `trk.config.json`, a `sources` entry can be an object that says which roles a source fills, how to find its refs in row text, and how its states map to the normalised ones. Roles: `outbound` (what you sent or published), `work_items`, `changes`, `docs`, `calendar`. Examples for common tools are in [CONNECTORS.md](CONNECTORS.md#roles-and-state-maps-row-check); none is a default. `trk doctor` lists each role and the sources that fill it.
+
+**3. Judgement (the skills).** The `sweep` and `autopilot` skills ask six questions:
+
+1. Did you already do the next step? (Search the `outbound` role since `last_activity`, with the row's keywords and stakeholders.)
+2. Do all the refs named in the row agree with the row state?
+3. Did another team take the work over? Then it is `closed` with a reason, not `done`.
+4. Is the next step stale (older than 7 days, or from an earlier cycle)?
+5. Is it a recurring series (keep it open as the parent; single occurrences get their own rows) or a one-off?
+6. Is it a checklist with several parts (report each part)?
+
+Readers return what they find in the ingest key `evidence` (see [Ingest file](#ingest-file)). Ingest updates refs, but evidence never changes a workstream's status. In a sweep you started, Claude applies the clear cases (for example every ref closed) with `trk set` and logs the evidence. Everything else, and everything in an autopilot pass, is listed as "Proposed close" with the evidence, for you to decide. The sweep's "Gaps" line lists each role that no source is configured for, and each configured source that is not connected. A connected source with no roles (a plain name) is still read for `outbound` evidence and ref states; a state it reports is read as a normalised state where the word matches (case ignored, "In review" is `in_review`), else `unknown`, and the sweep proposes a source object for it.
+
+**No connectors?** Add refs and states by hand: `trk add ref 4 ref=ABC-12 kind=work_item state=open source=me`, then `trk set ref:1 state=done` when it is done (a state you give counts as checked now). Or put an ingest file with `evidence` together from a folder of notes.
+
+**Next step and dates.** `next_step` holds only the next action, its owner and its due date, for example "Sam: review the draft by Thu 4 Dec". It is never a history log. What happened goes into events, one per fact, each starting with its date: `trk event 4 "Tue 2 Dec: draft shared with the team"`. When a sweep finds a `next_step` with more than one dated clause, it moves the old clauses into events and keeps only the current action. In text, write dates as "Thu 4 Dec", with a time and its zone only when the time matters ("Thu 4 Dec 14:00 SAST"). Date fields (`due`, `target_date`, `next_review`) take ISO dates (`2026-12-04`).
 
 ## Model routing and cost
 

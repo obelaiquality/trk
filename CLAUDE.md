@@ -31,7 +31,7 @@ trk doctor [--json]                                 check the setup: which board
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
-trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending
+trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
@@ -50,6 +50,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 5. Say which source a fact came from. Log a sourced event, not a guess. If the board and a connector disagree, report both and ask.
 6. Check the board (`trk q needs_me`, then the last messages on the relevant connectors) before claiming a status or that something was "not sent".
 7. Do small tracker upkeep without asking (close finished items, fix a status, add a note). Ask before anything that reaches another person or removes data.
+8. Test each live row against the evidence, not only the sources (the row check in the `sweep` skill; `trk q review_rows`). `done` is delivered work; `closed` is superseded, dropped or taken over, with the reason in `status_reason`.
 
 ## Delegation
 

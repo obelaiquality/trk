@@ -194,6 +194,11 @@ class Portfolio(Base):
         self.item(w2, 'Hidden', 10, 'likely', 1)
         self.ok('park', str(w2), 'later')
         self.assertEqual(self.roa_json()['rows'], [])
+        for status in ('closed', 'done'):  # open items under a finished workstream are not on the portfolio either
+            w3 = self.ws('Finished ' + status)
+            self.item(w3, 'Left over', 10, 'likely', 1)
+            self.ok('set', str(w3), 'status=' + status, 'status_reason=x')
+        self.assertEqual(self.roa_json()['rows'], [])
 
     def test_one_decimal_everywhere_and_no_fund_line_position(self):
         with open(os.path.join(self.tmp, 'c.json'), 'w') as f:
@@ -284,6 +289,17 @@ class Learn(Base):
         self.assertEqual((p[0]['category'], p[0]['factor'], p[0]['n']), ('Engineering', 2.0, 5))
         self.assertIn('2.0× longer than you guessed (5 items)', p[0]['text'])
 
+    def test_closed_workstream_is_not_delivered_work(self):
+        gone = self.ws('Taken over', 'Product')
+        self.closed(5, 1, 3, gone)
+        self.ok('set', str(gone), 'status=closed', 'status_reason=Another team took it over')
+        self.assertEqual(self.learn(), [])  # done items under a closed workstream do not count
+        shipped = self.ws('Shipped', 'Product')
+        self.closed(5, 1, 3, shipped)
+        self.ok('done', str(shipped), 'Released')
+        p = self.learn()
+        self.assertEqual([(x['category'], x['n'], x['factor']) for x in p], [('Product', 5, 3.0)])  # done counts
+
     def test_median_not_mean(self):
         self.closed(3, 1, 1.5)   # 1.5
         self.closed(2, 1, 20)    # outliers
@@ -369,9 +385,9 @@ class Migration(Base):
     def check_upgraded(self, d):
         d.close()
         out = self.ok('init')
-        self.assertIn('schema v7', out)
+        self.assertIn('schema v8', out)
         d = self.db()
-        self.assertEqual(d.execute('PRAGMA user_version').fetchone()[0], 7)
+        self.assertEqual(d.execute('PRAGMA user_version').fetchone()[0], 8)
         r = d.execute('SELECT roa_worth, roa_chance, roa_hours, roa_undo, roa_know, roa_opens, actual_hours FROM items WHERE id=7').fetchone()
         self.assertEqual(tuple(r), (None, None, None, 'easy', 'week', 0, None))
         self.assertEqual(d.execute("SELECT title FROM suggestions WHERE dedupe_key='k1'").fetchone()[0], 'Old row')
@@ -382,7 +398,7 @@ class Migration(Base):
         d.close()
         self.ok('set', 'item:7', 'roa_worth=10', 'roa_chance=likely', 'roa_hours=1')
         self.assertEqual(self.roa_json()['rows'][0]['score'], 6.4)
-        self.assertEqual(self.ok('init').count('schema v7'), 1)  # idempotent
+        self.assertEqual(self.ok('init').count('schema v8'), 1)  # idempotent
 
     def test_v5_upgrades_to_v6(self):
         d = self.old_db(5)
@@ -398,7 +414,7 @@ class Migration(Base):
 
     def test_a_fresh_database_is_current(self):
         self.ok('init')
-        self.assertEqual(self.db().execute('PRAGMA user_version').fetchone()[0], 7)
+        self.assertEqual(self.db().execute('PRAGMA user_version').fetchone()[0], 8)
         self.assertIn('actual_hours', [r[1] for r in self.db().execute('PRAGMA table_info(items)')])
 
     def test_old_databases_are_refused_until_init(self):

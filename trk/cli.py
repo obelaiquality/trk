@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -51,7 +51,13 @@ ENUMS = {
     ('items', 'roa_undo'): ['easy', 'costly', 'one-way'],
     ('items', 'roa_know'): ['day', 'week', 'month', 'later'],
     ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
+    ('refs', 'kind'): ['work_item', 'change', 'doc', 'message', 'meeting'],
+    ('refs', 'state'): ['open', 'in_review', 'blocked', 'done', 'cancelled', 'unknown'],
 }
+# Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
+# a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
+ROLES = {'outbound': 'message', 'work_items': 'work_item', 'changes': 'change', 'docs': 'doc', 'calendar': 'meeting'}
+REF_DONE = ('done', 'cancelled')  # terminal ref states
 
 # alias -> (table, pk column)
 TABLES = {
@@ -68,13 +74,14 @@ TABLES = {
     'risk': ('risks', 'id'), 'risks': ('risks', 'id'),
     'commitment': ('commitments', 'id'), 'commitments': ('commitments', 'id'),
     'suggestion': ('suggestions', 'id'), 'suggestions': ('suggestions', 'id'),
+    'ref': ('refs', 'id'), 'refs': ('refs', 'id'),
 }
 ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', 'decisions', 'dependencies',
-              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'events', 'notes']
+              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'events', 'notes']
 DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
              'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
              'snooze_until'}
-TS_COLS = {'sent_at', 'reply_at', 'closed_at'}  # timestamps: must start with a real YYYY-MM-DD date
+TS_COLS = {'sent_at', 'reply_at', 'closed_at', 'checked_at'}  # timestamps: must start with a real YYYY-MM-DD date
 READONLY = {'created_at', 'updated_at'}
 # integer choices (return on attention) and the numeric columns that must be above zero or not below it
 INT_ENUMS = {('items', 'roa_worth'): (1, 3, 10, 30, 100), ('items', 'roa_opens'): (0, 3, 10)}
@@ -86,7 +93,7 @@ DEFAULT_CHANNELS = ['chat', 'email', 'docs', 'tracker', 'other']
 DEFAULT_DEPLOY_METHODS = ['merge', 'pipeline', 'manual', 'other']
 DEFAULT_APPROVAL_TYPES = ['legal', 'privacy', 'security', 'manager', 'owner', 'finance', 'other']
 # (table, column) -> config key: these enums come from the config, checked in Python at write time
-CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources',
+CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources', ('refs', 'source'): 'sources',
                 ('approvals', 'type'): 'approval_types', ('messages', 'channel'): 'channels',
                 ('deploys', 'method'): 'deploy_methods'}
 # abstract category marks (drawn in ui/icons.js): the app picks one by the category's position; a stored choice
@@ -251,8 +258,11 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS),
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0}
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': []}
     for k, v in data.items():
+        if k == 'sources':
+            cfg['sources'], cfg['source_defs'] = parse_sources(v)
+            continue
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e9:
                 raise TrkError('config: %s must be a number above zero' % k)
@@ -280,6 +290,82 @@ def config():
         cfg['me'] = os.environ['TRK_ME']
     _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
     return cfg
+
+
+SOURCE_KEYS = {'name', 'roles', 'ref_patterns', 'state_map'}
+HOST_RE = r'[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}'  # a ref pattern that is only a host name matches URLs on that host
+
+
+def parse_sources(v):
+    """Config key "sources": a non-empty list of names, or of objects {name, roles, ref_patterns, state_map} that say
+    which row-check roles a source fills and how its states map to the normalised ref states. -> (names, defs)."""
+    import re
+    if not isinstance(v, list) or not v:
+        raise TrkError('config: sources must be a non-empty list of names or source objects')
+    names, defs = [], []
+    for x in v:
+        if isinstance(x, str) and x.strip():
+            name, d = x.strip(), None
+        elif isinstance(x, dict):
+            bad = set(x) - SOURCE_KEYS
+            if bad:
+                raise TrkError('config: sources: unknown key(s) %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(SOURCE_KEYS))))
+            name = x.get('name')
+            if not isinstance(name, str) or not name.strip():
+                raise TrkError('config: sources: every source object needs a name')
+            name = name.strip()
+            roles = x.get('roles', [])
+            if not isinstance(roles, list) or not all(r in ROLES for r in roles):
+                raise TrkError('config: sources: %s: roles must be a list of %s' % (name, ', '.join(ROLES)))
+            pats = x.get('ref_patterns', [])
+            if not isinstance(pats, list) or not all(isinstance(p, str) and p.strip() and len(p) <= 200 for p in pats):
+                raise TrkError('config: sources: %s: ref_patterns must be a list of strings (a regex, or a host name)' % name)
+            for p in pats:
+                try:
+                    re.compile(p)
+                except re.error as e:
+                    raise TrkError('config: sources: %s: ref pattern %r is not a valid regex (%s)' % (name, p, e))
+            smap = x.get('state_map', {})
+            states = ENUMS[('refs', 'state')]
+            if not isinstance(smap, dict) or not all(isinstance(k, str) and k.strip() and val in states for k, val in smap.items()):
+                raise TrkError('config: sources: %s: state_map must map tool states to one of %s' % (name, ', '.join(states)))
+            d = {'name': name, 'roles': list(dict.fromkeys(roles)), 'ref_patterns': [p.strip() for p in pats],
+                 'hosts': [p.strip().lower() for p in pats if re.fullmatch(HOST_RE, p.strip().lower())],
+                 'state_map': {k.strip().lower(): val for k, val in smap.items()}}
+        else:
+            raise TrkError('config: sources must be a non-empty list of names or source objects')
+        if name in names:
+            raise TrkError('config: sources: %s is listed twice' % name)
+        names.append(name)
+        if d:
+            defs.append(d)
+    return names, defs
+
+
+def role_sources():
+    """{role: [source names]} from the config, for every role (an empty list: no source fills it)."""
+    out = {r: [] for r in ROLES}
+    for d in config().get('source_defs', []):
+        for r in d['roles']:
+            out[r].append(d['name'])
+    return out
+
+
+def normalise_state(source, raw):
+    """A tool's state -> a normalised ref state. A normalised state passes through; else the source's state_map
+    (case ignored); else the word read as a normalised state (case ignored, a space as '_': "In review"); else
+    'unknown'. So a plain source with no state_map still gets the obvious words right."""
+    if raw is None or not isinstance(raw, str) or not raw.strip():
+        return None
+    v = raw.strip()
+    states = ENUMS[('refs', 'state')]
+    if v in states:
+        return v
+    for d in config().get('source_defs', []):
+        if d['name'] == source and v.lower() in d['state_map']:
+            return d['state_map'][v.lower()]
+    loose = '_'.join(v.lower().split())
+    return loose if loose in states else 'unknown'
 
 
 def notes_me(db=None):
@@ -689,7 +775,19 @@ def ddl_v7(db):
     drop_check(db, 'deploys', 'method')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7}
+def ddl_v8(db):
+    """v8: refs, the outside things a workstream depends on (a work item, a change, a doc, a message, a meeting), each
+    with a normalised state and when it was last checked. The row check uses only these states. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS refs(
+ id INTEGER PRIMARY KEY, ws_id INTEGER NOT NULL REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id),
+ kind TEXT %s, ref TEXT NOT NULL, url TEXT, title TEXT, source TEXT,
+ state TEXT NOT NULL DEFAULT 'unknown' %s, raw_state TEXT, checked_at TEXT,
+ created_at %s, updated_at %s, UNIQUE(ws_id, ref))""" % (chk('refs', 'kind'), chk('refs', 'state'), ts, ts))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_refs_ws ON refs(ws_id)')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8}
 
 
 def migrate(db):
@@ -923,6 +1021,11 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
         fields.setdefault('owner', me(db))
     elif table in ('sessions', 'runs') and not fields.get(pk):
         raise TrkError('%s is required' % pk)
+    elif table == 'refs':
+        if not fields.get('ws_id') or not fields.get('ref'):
+            raise TrkError('a ref needs ws_id and ref')
+        if fields.get('state'):
+            fields.setdefault('checked_at', now_ts())
     if table == 'messages' and fields.get('status') == 'sent':
         fields.setdefault('sent_at', now_ts())
     names = list(fields)
@@ -938,13 +1041,14 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
         ws_id = new if table == 'workstreams' else fields.get('ws_id')
         item_id = new if table == 'items' else None
         label = fields.get('title') or fields.get('subject') or fields.get('question') or fields.get('what') \
-            or fields.get('risk') or fields.get('person') or fields.get('item') or fields.get('app') or fields.get('name') or ''
+            or fields.get('risk') or fields.get('person') or fields.get('item') or fields.get('app') or fields.get('name') \
+            or fields.get('ref') or ''
         kind = 'deploy' if table == 'deploys' else ('decision' if table == 'decisions' else 'created')
         add_event(db, ws_id, item_id, actor, session, kind, 'created %s %s: %s' % (table, new, trunc(label, 120)))
     return new
 
 
-TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders': 'id', 'approvals': 'id',
+TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders': 'id', 'approvals': 'id', 'refs': 'id',
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
 
@@ -968,6 +1072,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
             ev_kind = kind or 'status'
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
+    elif table == 'refs' and fields.get('state'):
+        fields.setdefault('checked_at', now_ts())  # a state given is a state checked
     elif table == 'items' and 'status' in fields and fields['status'] != old['status']:
         if fields['status'] in ('done', 'dropped'):
             fields.setdefault('closed_at', now_ts())
@@ -1053,12 +1159,16 @@ def recheck_approvals(db):
 
 # ---------------------------------------------------------------- views
 
+REVIEW_DAYS = 7  # review_rows: a row idle, or with the same next_step, for longer than this needs a row check
+
+
 def views(db=None):
     cut = add_workdays(2)
     stale_cut = add_days(-3)
     stale_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3 * 86400))
     mine = like_escape(me(db) if db is not False else '')  # view_names() passes False: names only, no lookup
-    p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts,
+    review_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - REVIEW_DAYS * 86400))
+    p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts, 'review': add_days(-REVIEW_DAYS), 'review_ts': review_ts,
          'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
     V = {}
     # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
@@ -1109,6 +1219,39 @@ SELECT * FROM (
  FROM items i WHERE i.status='open' AND i.created_at < :stale_ts
   AND NOT EXISTS (SELECT 1 FROM events e WHERE e.item_id=i.id AND e.ts >= :stale_ts)
 ) ORDER BY priority, last_activity, id""" % HIDDEN_SQL, {'stale': stale_cut, 'stale_ts': stale_ts})
+    # review_rows: live workstreams that need a row check (see the sweep skill). It uses only trk's own fields and the
+    # normalised ref states, never a tool's name. Causes, in this order:
+    #   idle: no activity for more than REVIEW_DAYS; items all closed: every item done or dropped while the row is live;
+    #   refs all closed: every ref done or cancelled (a close candidate); refs partly closed: some refs closed, some not;
+    #   ref not checked: a ref that is not closed has not been checked for more than REVIEW_DAYS (stale evidence);
+    #   next step unchanged: the last event that changed next_step (else the row's creation) is older than REVIEW_DAYS.
+    # open_refs names the refs that are not closed. Snoozed rows are left out.
+    V['review_rows'] = ("""
+SELECT * FROM (
+ SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
+  w.last_activity AS last_activity, w.next_step AS next_step, substr(x.step_since,1,10) AS next_step_since,
+  x.n_items AS items, x.n_live AS items_open, x.n_refs AS refs, x.open_refs AS open_refs,
+  substr(CASE WHEN w.last_activity IS NULL OR w.last_activity < :review THEN ', idle' ELSE '' END
+   || CASE WHEN x.n_items > 0 AND x.n_live = 0 THEN ', items all closed' ELSE '' END
+   || CASE WHEN x.n_refs > 0 AND x.n_refs_done = x.n_refs THEN ', refs all closed' ELSE '' END
+   || CASE WHEN x.n_refs_done > 0 AND x.n_refs_done < x.n_refs THEN ', refs partly closed' ELSE '' END
+   || CASE WHEN x.n_unchecked > 0 THEN ', ref not checked' ELSE '' END
+   || CASE WHEN trim(COALESCE(w.next_step,'')) <> '' AND x.step_since < :review_ts THEN ', next step unchanged' ELSE '' END, 3) AS reason
+ FROM workstreams w JOIN (
+  SELECT v.id AS id,
+   (SELECT count(*) FROM items i WHERE i.ws_id=v.id) AS n_items,
+   (SELECT count(*) FROM items i WHERE i.ws_id=v.id AND i.status IN ('open','waiting')) AS n_live,
+   (SELECT count(*) FROM refs r WHERE r.ws_id=v.id) AS n_refs,
+   (SELECT count(*) FROM refs r WHERE r.ws_id=v.id AND r.state IN ('done','cancelled')) AS n_refs_done,
+   (SELECT count(*) FROM refs r WHERE r.ws_id=v.id AND r.state NOT IN ('done','cancelled')
+     AND (r.checked_at IS NULL OR r.checked_at < :review_ts)) AS n_unchecked,
+   (SELECT group_concat(t, ', ') FROM (SELECT r.ref || ' (' || r.state || ')' AS t FROM refs r
+     WHERE r.ws_id=v.id AND r.state NOT IN ('done','cancelled') ORDER BY r.id)) AS open_refs,
+   COALESCE((SELECT max(e.ts) FROM events e WHERE e.ws_id=v.id AND e.item_id IS NULL AND e.kind IN ('field','status')
+             AND (substr(e.text,1,11)='next_step: ' OR instr(e.text,'; next_step: ')>0)), v.created_at) AS step_since
+  FROM workstreams v) x ON x.id=w.id
+ WHERE NOT %s AND NOT (w.next_review IS NOT NULL AND w.next_review > :today)
+) WHERE reason <> '' ORDER BY priority, last_activity IS NOT NULL, last_activity, id""" % HIDDEN_SQL, {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -2073,10 +2216,16 @@ def doctor_report():
         if p:
             where.append('plugin enabled in %s' % label)
     add('hook', bool(where), ', '.join(where) if where else 'not found: install the plugin or run trk hook --install (docs/SESSIONS.md)')
+    rs = {}
+    try:
+        rs = role_sources()
+        add('roles', True, '; '.join('%s: %s' % (r, ', '.join(n) if n else 'no source') for r, n in rs.items()))
+    except TrkError as e:
+        add('roles', False, str(e))
     add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
         str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
     return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
-            'hook_tracker': hook_db_path(),
+            'hook_tracker': hook_db_path(), 'roles': rs,
             'checks': checks}
 
 
@@ -2403,6 +2552,15 @@ def cmd_set(args):
     with Tx(db):
         update_row(db, t, rid, f, actor, session)
     print('ok')
+    warn_closed(t, rid, f)
+
+
+def warn_closed(t, rid, f):
+    """A workstream set to closed without a status_reason in the same command: warn on stderr (the write stands).
+    closed means superseded, dropped or taken over, and the reason is the record of which."""
+    if t == 'workstreams' and f.get('status') == 'closed' and not str(f.get('status_reason') or '').strip():
+        sys.stderr.write('trk: warning: workstream %s is closed without a status_reason. closed means superseded, dropped or '
+                         'taken over (not delivered: use done for that). Add the reason: trk set %s status_reason="<why>"\n' % (rid, rid))
 
 
 def cmd_add(args):
@@ -2437,6 +2595,7 @@ def cmd_add(args):
     with Tx(db):
         new = create_row(db, t, f, actor, session)
     print('ok %s %s' % (t, new))
+    warn_closed(t, new, f)
 
 
 def cmd_done(args):
@@ -2643,6 +2802,15 @@ def cmd_show(args):
     print('Approvals (%d)' % len(d['approvals']))
     for a in d['approvals']:
         print('  #%d %s: %s [%s]' % (a['id'], plain(a['approver']), trunc(a['item'], 80), a['status']))
+    refs = [dict(r) for r in db.execute('SELECT * FROM refs WHERE ws_id=? ORDER BY id', (w['id'],))]
+    if refs:
+        print('Refs (%d)' % len(refs))
+        for r in refs:
+            raw = r['raw_state'] if r['raw_state'] and '_'.join(r['raw_state'].lower().split()) != r['state'] else None
+            print('  ref:%d %s %s [%s]%s%s' % (r['id'], plain(r['kind'] or '-'), trunc(r['ref'], 60),
+                                             r['state'] + (': ' + trunc(raw, 40) if raw else ''),
+                                             (' checked ' + plain(r['checked_at'])[:10]) if r['checked_at'] else ' not checked',
+                                             (' ' + trunc(r['title'], 60)) if r['title'] else ''))
     print('Events (last %d)' % len(d['events']))
     for e in d['events']:
         print('  %s %s/%s %s' % (plain(e['ts'])[:16], plain(e['actor']), e['kind'], trunc(e['text'], 120)))
@@ -2776,6 +2944,8 @@ def board_export(db, redact=False):
             r.pop('uuid', None)
         for r in out['runs']:
             r.pop('result_path', None)
+        for r in out['refs']:
+            r.pop('url', None)
     return out
 
 
@@ -2910,7 +3080,7 @@ def cmd_render(args):
 
 # ---------------------------------------------------------------- ingest
 
-INGEST_KEYS = {'events', 'items', 'workstreams', 'messages', 'sessions', 'runs', 'deploys'}
+INGEST_KEYS = {'events', 'items', 'workstreams', 'messages', 'sessions', 'runs', 'deploys', 'evidence'}
 
 
 def do_ingest(db, data, actor='ingest', session=None):
@@ -3044,7 +3214,60 @@ def _ingest_rows(db, data, actor, session):
                 d.setdefault('at', now_ts())
                 create_row(db, 'deploys', d, actor, session)
             n['deploys'] += 1
+        for ev in data.get('evidence', []):
+            ingest_evidence(db, ev, actor, session)
+            n['evidence'] += 1
     return n
+
+
+EVIDENCE_KEYS = {'ws', 'role', 'source', 'ref', 'url', 'title', 'summary', 'proposed_state'}
+
+
+def ingest_evidence(db, ev, actor, session):
+    """One row-check finding: {ws, role, source, ref?, url?, title?, summary, proposed_state?}. Caller owns the transaction.
+    With a ref: the ref is added or updated (kind from the role, state through the source's state_map, checked now).
+    Without a ref: only 'done', 'closed' or no proposed_state, logged as a note. Evidence never changes a workstream's
+    status: a close is the user's call (or a clear case applied by a sweep the user started, with trk set)."""
+    bad = set(ev) - EVIDENCE_KEYS
+    if bad:
+        raise TrkError('ingest: unknown evidence field(s): %s' % ', '.join(sorted(bad)))
+    ws = ev.get('ws')
+    if isinstance(ws, bool) or not isinstance(ws, int) or not db.execute('SELECT 1 FROM workstreams WHERE id=?', (ws,)).fetchone():
+        raise TrkError('ingest: evidence ws %r is not a workstream id' % (ws,))
+    if ev.get('role') not in ROLES:
+        raise TrkError('ingest: evidence role must be one of %s' % ', '.join(ROLES))
+    for k in ('source', 'summary'):
+        if not isinstance(ev.get(k), str) or not ev[k].strip():
+            raise TrkError('ingest: evidence needs %s (text)' % k)
+    for k in ('ref', 'url', 'title', 'proposed_state'):
+        if ev.get(k) is not None and not isinstance(ev[k], str):
+            raise TrkError('ingest: evidence %s must be text' % k)
+    if APPROVAL_MARK in ev['summary']:
+        raise TrkError('ingest: event text not allowed')
+    src, role, summary = ev['source'].strip(), ev['role'], ev['summary'].strip()
+    if src not in config()['sources']:
+        raise TrkError('ingest: evidence source %r is not in the config sources (%s)' % (src, ', '.join(config()['sources'])))
+    proposed = (ev.get('proposed_state') or '').strip() or None
+    ref = (ev.get('ref') or '').strip() or None
+    if ref:
+        f = {'kind': ROLES[role], 'source': src, 'checked_at': now_ts()}
+        for k in ('url', 'title'):
+            if (ev.get(k) or '').strip():
+                f[k] = ev[k].strip()
+        if proposed:
+            f['state'], f['raw_state'] = normalise_state(src, proposed), proposed
+        old = db.execute('SELECT id FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+        if old:
+            update_row(db, 'refs', old[0], f, actor, session)
+        else:
+            f.update(ws_id=ws, ref=ref)
+            create_row(db, 'refs', f, actor, session)
+        text = 'evidence (%s, %s) %s: %s%s' % (role, src, ref, summary, ' [%s]' % f['state'] if proposed else '')
+    else:
+        if proposed not in (None, 'done', 'closed'):
+            raise TrkError('ingest: evidence without a ref may only propose done or closed, not %r' % proposed)
+        text = 'evidence (%s, %s): %s%s' % (role, src, summary, '; proposed: %s' % proposed if proposed else '')
+    add_event(db, ws, None, actor, session, 'note', text)
 
 
 def cmd_ingest(args):
@@ -3983,8 +4206,9 @@ USAGE = """usage: trk <command> [args]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
+  add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
