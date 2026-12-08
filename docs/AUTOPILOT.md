@@ -6,7 +6,7 @@ It never sends, posts, replies, reacts, merges, approves or deletes. Every messa
 
 ## What a pass does
 
-1. `trk usage-sync` records token and cost counts; `trk tick` refreshes the suggestions (blockers, nudges due, stale rows, approvals stuck). Both are free: no model is used. `trk tick --json` also prints `last_run` (the time of the last recorded pass, or null) and `sources_enabled` (from the config, or null). At the end of a pass, `trk tick --record` stores the current UTC time in the note `autopilot.last_run`.
+1. `trk usage-sync` records token and cost counts; `trk tick` refreshes the suggestions (blockers, nudges due, stale rows, approvals stuck). Nudge timing follows each message's `next_chase` date: `wait_days` working days after the send, then `nudge_gap_days` after each `trk nudge`. A message that expects no reply, or whose recipient a reply event already names, gets none. Both are free: no model is used. `trk tick --json` also prints `last_run` (the time of the last recorded pass, or null) and `sources_enabled` (from the config, or null). At the end of a pass, `trk tick --record` stores the current UTC time in the note `autopilot.last_run`.
 2. Subagents read new messages from `sources_enabled` only, each on the model that `trk route` picks for the job, and return ingest JSON. The orchestrator reviews it and applies it.
 3. A row check tests the rows in `trk q review_rows` (every live row in `weekly`) against what was read: is the next step already done, do the refs agree (their normalised states: every ref closed, some still open, evidence not checked for 7 days), did another team take it over. Sources are described by role in the config, so the pass works with any tools; a role with no source is listed under "Gaps". A pass never sets `done` or `closed`; it lists each such row under "Proposed close" in the digest, with the evidence.
 4. For each open suggestion that needs a message, a draft is written in your voice, saved to `drafts/` and registered as `status=draft`. Parked rows and rows with `comms_rules` are skipped.
@@ -34,6 +34,12 @@ Run one with `/autopilot tick` (or `brief`, `wrap`, `weekly`).
 | Once, start of day | `/autopilot brief` | The full read of every source, so the first look at the board is complete. |
 | Once, end of day | `/autopilot wrap` | Closes the day: replies logged, tomorrow's calendar, drafts ready to approve in the morning. |
 | Friday afternoon | `/autopilot weekly` | The review of every live row, so open commitments, stale rows and parked rows are seen once a week. |
+
+`trk doctor` warns when the tick has not run for more than 1 working day, or never ran. The warning does not change its exit code. Example schedule for the shell-only tick (cron, every 15 minutes on weekdays; adjust the paths):
+
+```
+*/15 * * * 1-5  TRK_DB=/path/to/tracker.db /path/to/trk tick
+```
 
 Start with the 15-minute tick and the morning brief. Add the rest when the digests are useful.
 

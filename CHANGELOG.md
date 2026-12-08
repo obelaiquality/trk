@@ -2,8 +2,16 @@
 
 ## Unreleased
 
-Upgrade: run `trk init` once on an existing database (schema 7 to 8). Until then the commands and the hook refuse to run.
+Upgrade: run `trk init` once on an existing database (schema 7 to 9). Until then the commands and the hook refuse to run.
 
+- CLI, `trk doctor` warns when the last tick is more than 1 working day old or never ran. A warning shows as `warn`, is listed in `warnings` in the JSON, and does not change `ok` or the exit code. Tests: `tests/test_today_lint.py`.
+- CLI: new `trk today [--json] [--max N]`, your top actions for today (default 7) in five tiers: overdue, due today, blocked on me, ready draft, reply owed. Each object appears once. Read only.
+- CLI: new `trk lint [--json] [--draft-days N]`, board hygiene warnings: more than one date in a next step, a target date in the past, a waiting row with no chase date, a draft older than 3 days, open items or unsent messages on a done or closed row. Read only; always exit 0.
+- CLI, fix: `trk sessions --unlinked` now means no item and no workstream (it meant no item, so nearly every session counted). The list no longer stops silently at 100: add `--limit N` to cut it, and the text output ends with `showing N of M sessions`. `--json` is still a plain list. `GET /api/sessions` keeps its limit of 100 and its item-only meaning for `unlinked=1`.
+- Messages, schema 9: new columns `expects_reply` (default 1), `last_nudge_at` and `next_chase`. New config key `broadcast_channels`: a message on one of those channels starts with `expects_reply=0`.
+- New `trk nudge msg:<id> [--date YYYY-MM-DD] [--json]` records a nudge (sends nothing) and moves `next_chase`. Sending a message (set to sent, or created as sent) sets `next_chase` to `wait_days` working days later, and supersedes older sent messages to the same person on the same row.
+- Tick: nudges follow `next_chase`; `expects_reply=0` messages get none; old rows without `next_chase` space from `last_nudge_at`. The `sent_no_reply` view leaves out `expects_reply=0` and shows `next_chase`.
+- A `reply` event (`trk event --kind reply`, ingest, `POST /api/events`) closes the open sent messages on that row whose recipient it names. The tick skips a message when an earlier reply event on its row names the recipient. Tests: `tests/test_replies.py`.
 - UI, Timeline tab (was Log): the row's events newest first, grouped by day with the date format below. Each event shows its reference (`e588`); a click copies it. Field changes are hidden behind a "Show field changes" button that shows their count. Menus filter by actor and by kind.
 - UI, event references: `e588` or `#e588` in a next step, a status reason, an item title or a message subject shows as a link. The link opens the row's Timeline tab, scrolls to the event and highlights it; an event on another row opens that row. Words such as `e2e`, colours, paths and addresses are not references.
 - UI, one action in the next step: in edit mode, a next step with more than one dated clause shows the hint "Move history to the timeline?". Its button adds the older clauses as notes (through `POST /api/events`, oldest first) and keeps the newest clause; Undo puts the old next step back. The moved notes get the time of the move; their date stays in their text. The hint never blocks a save. Tests: `trk/ui/timeline-test.mjs` (in `make ui-check`) and a Timeline section in `trk/ui/walkthrough.mjs`.

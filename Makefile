@@ -14,6 +14,8 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_roa.py'
 	$(PY) -m unittest discover -s tests -p 'test_setup.py'
 	$(PY) -m unittest discover -s tests -p 'test_timeline.py'
+	$(PY) -m unittest discover -s tests -p 'test_today_lint.py'
+	$(PY) -m unittest discover -s tests -p 'test_replies.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -56,6 +58,8 @@ coverage: $(VPY)
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_roa.py'
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_setup.py'
 	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_timeline.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_today_lint.py'
+	$(VPY) -m coverage run --append --source=trk -m unittest discover -s tests -p 'test_replies.py'
 	$(VPY) -m coverage report
 	$(VPY) -m coverage json -o coverage.json -q
 
