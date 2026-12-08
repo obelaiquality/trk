@@ -9,7 +9,7 @@ allowed-tools: Bash(./bin/trk:*), Bash(trk:*), Read, Edit(./drafts/**)
 In a clone without trk on the PATH, use ./bin/trk.
 
 1. Identify the workstream and recipient. `trk show <id>` and read the latest thread or note the user points to. If the workstream is parked, stop and say so.
-2. Write the draft: short and plain. Lead with the ask or the answer. One idea per line. No filler openers, no flattery, no "I hope this finds you well", no marketing words, no emoji. Use the names and facts from the board only. If the user has shown examples of their style, match them. If the wording could be read two ways, ask one question first.
+2. Write the draft. Read `docs/COMMS-STYLE.md` first and follow it: conversational, short, one ask at the end, prose not lists, no AI tells. If the user has a voice sample file, match it; it overrides the style file. Use the names and facts from the board and the thread only, and mark anything inferred in your reply to the user, not in the draft. If the wording could be read two ways, ask one question first. Before you save, check: would the sender say this out loud; does every sentence tell the reader something new; exactly one ask, at the end; none of the rule 6 items (em dashes, headings, bold, filler openers and closers, marketing words).
 3. Save it as `drafts/<ws-id>-<slug>.md` (create `drafts/` next to the database). Body only; for email put `Subject: ...` on line 1.
 4. Register: `trk add msg <ws> to="<person>" channel=<chat|email|tracker|other> subject="<subject>" body_path=drafts/<file>.md`. Status stays `draft`.
 5. Show the user the full text and the message id. Ask: approve as written, or change?
