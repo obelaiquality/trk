@@ -2165,14 +2165,16 @@ def _hook_in_settings(path):
     return found, plug
 
 
-def doctor_report():
-    """Read-only health checks. Returns a dict with ok, version, path, tracker and checks[{name, ok, detail}]."""
+def doctor_report(today_s=None):
+    """Read-only health checks. Returns a dict with ok, version, path, tracker, warnings and checks[{name, ok, warn, detail}].
+    A warning (warn true) never makes ok false."""
     import shutil
     from trk import __version__
     checks = []
+    today_s = today_s or today()
 
-    def add(name, ok, detail):
-        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+    def add(name, ok, detail, warn=False):
+        checks.append({'name': name, 'ok': bool(ok), 'warn': bool(warn), 'detail': detail})
 
     me = os.path.abspath(__file__)
     on_path = shutil.which('trk')
@@ -2189,6 +2191,7 @@ def doctor_report():
         note = '; the hook never uses the nearest search, it uses %s' % (hp or 'nothing (no TRK_DB, no default), so it stays silent')
     add('tracker', exists, '%s (%s)%s%s' % (path, reason, note, '' if exists else ': file does not exist, run trk init'))
     last = None
+    last_tick, tick_read = None, False
     if exists:
         try:
             db = sqlite3.connect('file:%s?mode=ro' % path.replace('?', '%3f').replace('#', '%23'), uri=True, timeout=1)
@@ -2198,6 +2201,11 @@ def doctor_report():
                 if ver >= 5:
                     last = db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions '
                                       'ORDER BY last_active DESC, rowid DESC LIMIT 1').fetchone()
+                try:
+                    r = db.execute("SELECT body FROM notes WHERE key='last_tick'").fetchone()
+                    last_tick, tick_read = (r[0] if r else None), True
+                except sqlite3.Error:
+                    pass
             finally:
                 db.close()
         except sqlite3.Error as e:
@@ -2224,8 +2232,20 @@ def doctor_report():
         add('roles', False, str(e))
     add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
         str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
+    if tick_read:
+        lt = (last_tick or '').strip()[:10]
+        try:
+            gap = workdays_between(lt, today_s) if lt else None
+        except (ValueError, IndexError):
+            gap, lt = None, ''
+        if gap is None:
+            add('tick', True, 'never ran: run trk tick (see docs/AUTOPILOT.md for a schedule)', warn=True)
+        elif gap > 1:
+            add('tick', True, 'last tick %s, %d working days ago: run trk tick or check its schedule' % (lt, gap), warn=True)
+        else:
+            add('tick', True, 'last tick %s' % lt)
     return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
-            'hook_tracker': hook_db_path(), 'roles': rs,
+            'hook_tracker': hook_db_path(), 'roles': rs, 'warnings': [c['name'] for c in checks if c['warn']],
             'checks': checks}
 
 
@@ -2238,7 +2258,7 @@ def cmd_doctor(args):
         print(json.dumps(rep, indent=2))
     else:
         for c in rep['checks']:
-            print('%-4s %s: %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
+            print('%-4s %s: %s' % ('warn' if c.get('warn') else 'ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
     if not rep['ok']:
         raise CheckFailed()
 
