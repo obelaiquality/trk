@@ -4,6 +4,7 @@
 
 Upgrade: run `trk init` once on an existing database (schema 7 to 9). Until then the commands and the hook refuse to run.
 
+- Docs: new `docs/COMMS-STYLE.md`, a human comms style for drafts (conversational, short, one ask, no AI tells, a check list, a before and after example). The `draft` skill and the `drafter` agent now read it and run its check list; a user voice sample file overrides it. No config key.
 - CLI, `trk doctor` warns when the last tick is more than 1 working day old or never ran. A warning shows as `warn`, is listed in `warnings` in the JSON, and does not change `ok` or the exit code. Tests: `tests/test_today_lint.py`.
 - CLI: new `trk today [--json] [--max N]`, your top actions for today (default 7) in five tiers: overdue, due today, blocked on me, ready draft, reply owed. Each object appears once. Read only.
 - CLI: new `trk lint [--json] [--draft-days N]`, board hygiene warnings: more than one date in a next step, a target date in the past, a waiting row with no chase date, a draft older than 3 days, open items or unsent messages on a done or closed row. Read only; always exit 0.
