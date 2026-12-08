@@ -29,6 +29,7 @@ trk work item:<id> [--print]                        start a Claude Code session 
 trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
 trk doctor [--json]                                 check the setup: which board, schema, hook, last session
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
+trk today [--json] [--max N]                        your top actions for today (overdue, due today, blocked on you, drafts, replies owed)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows

@@ -148,6 +148,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk sessions [--unlinked] [--json]` | Sessions, newest first, at most 100. Unlinked ones show suggestions. |
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
+| `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
@@ -242,6 +243,18 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
 
 Values are checked when you write, so a typo in `category=` fails with the list of allowed values. Existing rows are not rewritten if you change the lists. An unknown key, a wrong type or an unreadable file stops the command with a clear error.
+
+## Today
+
+`trk today` lists what you should do next, in five tiers. It is for you only: "you" is the configured `me`, matched the same way as `trk q needs_me` (items and approvals by an owner that starts with your name, workstreams by a `waiting_on` that contains it). Parked, done and closed rows and rows snoozed past today (`next_review` after today) are left out.
+
+1. **overdue**: your open items with a due date before today, and your live workstreams (waiting on you, or with no `waiting_on`) with a target date before today. Verb: "Do or re-date".
+2. **due today**: the same sets with a date of today, and workstreams waiting on you with `next_review` today. Verb: "Finish".
+3. **blocked on me**: live workstreams with status `blocked` or `waiting` whose `waiting_on` names you. Someone needs your decision. Verb: "Decide or unblock".
+4. **ready draft**: messages that are `approved` (send them) and then `draft` (review them). Verbs: "Send", "Review".
+5. **reply owed**: your open items of kind `ask` with no due date. Someone asked you and you owe an answer. Dated asks are already in tiers 1 and 2. Verb: "Answer".
+
+Each item, workstream or message appears once, at its highest tier. Inside a tier the order is priority (P1 first, none counts as P3), then date (oldest first, none last), then id. `--max N` changes the limit. `--json` prints `{date, total, shown, actions}`; each action has `rank`, `tier`, `verb`, `ref` (`item:12`, `ws 4`, `msg:7`), `ws_id`, `title` and `why`. `trk q needs_me` lists everything.
 
 ## Autopilot
 

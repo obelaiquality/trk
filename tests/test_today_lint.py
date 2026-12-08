@@ -139,5 +139,138 @@ class DoctorTick(Base):
         self.assertIn('warn tick', out)
 
 
+class Today(Base):
+    def actions(self, limit=50):
+        return cli.today_actions(self.d, TODAY, limit)
+
+    def refs(self, limit=50):
+        return [a['ref'] for a in self.actions(limit)['actions']]
+
+    def test_empty_board(self):
+        rep = self.actions()
+        self.assertEqual(rep, {'date': TODAY, 'total': 0, 'shown': 0, 'actions': []})
+        self.assertEqual(self.ok('today'), '(none)\n')
+
+    def test_tier_order(self):
+        w = self.ws('Alpha', priority='P3')
+        ask = self.item(w, 'Answer Sam', kind='ask', owner='Alex')
+        blocked = self.ws('Beta', status='blocked', waiting_on='Alex', status_reason='needs a go')
+        m_draft = self.msg(w, to_person='Priya', subject='Hello', status='draft')
+        m_appr = self.msg(w, to_person='Sam', subject='Plan', status='approved')
+        due_today = self.item(w, 'Today task', owner='Alex', due=TODAY)
+        overdue = self.item(w, 'Late task', owner='Alex', due='2026-12-04')
+        rep = self.actions()
+        self.assertEqual([(a['rank'], a['tier'], a['ref']) for a in rep['actions']], [
+            (1, 'overdue', 'item:%d' % overdue), (2, 'due today', 'item:%d' % due_today),
+            (3, 'blocked on me', 'ws %d' % blocked), (4, 'ready draft', 'msg:%d' % m_appr),
+            (5, 'ready draft', 'msg:%d' % m_draft), (6, 'reply owed', 'item:%d' % ask)])
+        verbs = [a['verb'] for a in rep['actions']]
+        self.assertEqual(verbs, ['Do or re-date', 'Finish', 'Decide or unblock', 'Send', 'Review', 'Answer'])
+
+    def test_why_texts(self):
+        w = self.ws('Alpha')
+        self.item(w, 'Late task', owner='Alex', due='2026-12-04')
+        blocked = self.ws('Beta', status='blocked', waiting_on='Alex', priority='P1', next_step='ship the fix')
+        self.msg(w, to_person='Sam', subject='Plan', status='approved')
+        why = {a['ref']: a['why'] for a in self.actions()['actions']}
+        self.assertEqual(why['item:1'], 'due Fri 4 Dec, 2 working days late')
+        self.assertEqual(why['ws %d' % blocked], 'P1, blocked on you: ship the fix')
+        self.assertEqual(why['msg:1'], 'approved, not sent, to Sam')
+
+    def test_one_object_once_at_its_highest_tier(self):
+        w = self.ws('Alpha', status='blocked', waiting_on='Alex', target_date='2026-12-01')
+        rep = self.actions()
+        self.assertEqual([(a['ref'], a['tier']) for a in rep['actions']], [('ws %d' % w, 'overdue')])
+        self.assertEqual(rep['total'], 1)
+        # a ws with a target today and a review today is one action
+        w2 = self.ws('Beta', waiting_on='Alex', target_date=TODAY, next_review=TODAY)
+        self.assertEqual(self.refs().count('ws %d' % w2), 1)
+
+    def test_me_only(self):
+        w = self.ws('Alpha')
+        self.item(w, 'Sam task', owner='Sam', due='2026-12-01')
+        self.item(w, 'Unowned task', due='2026-12-01')
+        self.item(w, 'Sam ask', kind='ask', owner='Sam')
+        mine = self.item(w, 'My task', owner='Alex', due='2026-12-01')
+        self.ws('Waiting on Sam', status='waiting', waiting_on='Sam', target_date='2026-12-01')
+        free = self.ws('No one named', target_date='2026-12-01')
+        self.ws('Blocked on Priya', status='blocked', waiting_on='Priya')
+        self.assertEqual(sorted(self.refs()), sorted(['item:%d' % mine, 'ws %d' % free]))
+
+    def test_workstream_waiting_on_me_matches_like(self):
+        w = self.ws('Alpha', status='waiting', waiting_on='Sam and Alex')
+        self.assertEqual(self.refs(), ['ws %d' % w])
+
+    def test_parked_snoozed_done_left_out(self):
+        pw = self.ws('Parked', parked=1, status='parked')
+        self.item(pw, 'On parked', owner='Alex', due='2026-12-01')
+        self.msg(pw, to_person='Sam', status='approved')
+        sw = self.ws('Snoozed', status='blocked', waiting_on='Alex', next_review='2026-12-20')
+        self.item(sw, 'On snoozed', owner='Alex', due='2026-12-01')
+        dw = self.ws('Done', status='done', target_date='2026-12-01')
+        self.item(dw, 'On done', owner='Alex', due='2026-12-01')
+        w = self.ws('Alpha')
+        self.item(w, 'Finished', owner='Alex', due='2026-12-01', status='done')
+        self.item(w, 'Dropped', owner='Alex', due='2026-12-01', status='dropped')
+        self.msg(w, to_person='Sam', status='parked')
+        self.msg(w, to_person='Sam', status='sent')
+        self.msg(w, to_person='Sam', status='superseded')
+        self.assertEqual(self.refs(), [])
+
+    def test_review_today_counts_for_waiting_on_me_only(self):
+        a = self.ws('Mine', waiting_on='Alex', next_review=TODAY)
+        self.ws('Theirs', waiting_on='Sam', next_review=TODAY)
+        rep = self.actions()
+        self.assertEqual([(x['ref'], x['tier'], x['why']) for x in rep['actions']], [('ws %d' % a, 'due today', 'review date today')])
+
+    def test_sort_within_a_tier(self):
+        w = self.ws('Alpha')
+        i_null = self.item(w, 'null pri', owner='Alex', due='2026-12-01')
+        i_p2 = self.item(w, 'p2', owner='Alex', due='2026-12-01', priority='P2')
+        i_p1_late = self.item(w, 'p1 late', owner='Alex', due='2026-12-03', priority='P1')
+        i_p1_early = self.item(w, 'p1 early', owner='Alex', due='2026-12-02', priority='P1')
+        i_p3_same = self.item(w, 'p3 same date', owner='Alex', due='2026-12-01', priority='P3')
+        self.assertEqual(self.refs(), ['item:%d' % x for x in (i_p1_early, i_p1_late, i_p2, i_null, i_p3_same)])
+
+    def test_max_and_footer(self):
+        w = self.ws('Alpha')
+        for n in range(10):
+            self.item(w, 'Task %d' % n, owner='Alex', due='2026-12-01')
+        rep = cli.today_actions(self.d, TODAY, 3)
+        self.assertEqual((rep['total'], rep['shown'], len(rep['actions'])), (10, 3, 3))
+        out = self.ok('today', '--max', '2')
+        self.assertIn('2 of 10 actions; trk q needs_me lists all', out)
+        self.assertEqual(len(out.strip().split('\n')), 3)
+        self.assertEqual(self.cli('today', '--max', '0')[0], 64)
+        self.assertEqual(self.cli('today', '--max', 'x')[0], 64)
+        self.assertEqual(self.cli('today', 'extra')[0], 64)
+
+    def test_default_max_is_7(self):
+        w = self.ws('Alpha')
+        for n in range(9):
+            self.item(w, 'Task %d' % n, owner='Alex', due='2026-12-01')
+        self.assertEqual(self.actions(7)['shown'], 7)
+        out = json.loads(self.ok('today', '--json'))
+        self.assertEqual((out['total'], out['shown']), (9, 7))
+
+    def test_json_shape_and_text_line(self):
+        w = self.ws('Alpha')
+        i = self.item(w, 'Late task', owner='Alex', due='2000-01-03')
+        rep = json.loads(self.ok('today', '--json'))
+        self.assertEqual(set(rep), {'date', 'total', 'shown', 'actions'})
+        a = rep['actions'][0]
+        self.assertEqual(set(a), {'rank', 'tier', 'verb', 'ref', 'ws_id', 'title', 'why'})
+        self.assertEqual((a['rank'], a['tier'], a['ref'], a['ws_id'], a['title']), (1, 'overdue', 'item:%d' % i, w, 'Late task'))
+        line = self.ok('today').split('\n')[0]
+        self.assertEqual(line, '1. [overdue] Do or re-date  item:%d  Late task  (%s)' % (i, a['why']))
+
+    def test_read_only(self):
+        w = self.ws('Alpha')
+        self.item(w, 'Late task', owner='Alex', due='2000-01-03')
+        before = list(self.d.iterdump())
+        self.ok('today')
+        self.assertEqual(list(self.d.iterdump()), before)
+
+
 if __name__ == '__main__':
     unittest.main()
