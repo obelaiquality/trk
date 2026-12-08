@@ -334,6 +334,15 @@ class Lint(Base):
         self.assertEqual([f['ref'] for f in found], ['ws %d' % a, 'ws %d' % b])
         self.assertEqual(found[0]['detail'], 'waiting on Sam with no chase date: set next_review')
 
+    def test_waiting_with_a_chase_date_on_a_sent_message(self):
+        a = self.ws('Chased', status='waiting', waiting_on='Sam')
+        self.msg(a, to_person='Sam', status='sent', sent_at='2026-12-04T09:00:00Z', next_chase='2026-12-09')
+        b = self.ws('Chase passed', status='waiting', waiting_on='Sam')
+        self.msg(b, to_person='Sam', status='sent', sent_at='2026-12-01T09:00:00Z', next_chase='2026-12-03')
+        c = self.ws('Broadcast only', status='waiting', waiting_on='Sam')
+        self.msg(c, to_person='Sam', status='sent', sent_at='2026-12-04T09:00:00Z', next_chase='2026-12-09', expects_reply=0)
+        self.assertEqual(self.refs('waiting_no_chase'), ['ws %d' % b, 'ws %d' % c])
+
     def test_old_draft(self):
         w = self.ws('Alpha')
         old = self.msg(w, to_person='Sam', status='draft')
