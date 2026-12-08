@@ -395,5 +395,63 @@ class Lint(Base):
         self.assertEqual(list(self.d.iterdump()), before)
 
 
+class SessionsUnlinked(Base):
+    def sess(self, sid, last='2026-12-01', **kw):
+        return self.ins('sessions', session_id=sid, uuid=sid, state='active', last_active=last, **kw)
+
+    def ids(self, *args):
+        return [r['session_id'] for r in json.loads(self.ok('sessions', '--json', *args))]
+
+    def test_unlinked_means_no_item_and_no_workstream(self):
+        w = self.ws('Alpha')
+        i = self.item(w, 'Task')
+        self.sess('s-none', last='2026-12-05')
+        self.sess('s-ws', last='2026-12-04', ws_id=w)
+        self.sess('s-item', last='2026-12-03', ws_id=w, item_id=i)
+        self.assertEqual(self.ids('--unlinked'), ['s-none'])
+        self.assertEqual(self.ids(), ['s-none', 's-ws', 's-item'])
+
+    def test_no_silent_cap_in_the_cli(self):
+        for n in range(120):
+            self.sess('s-%03d' % n, last='2026-11-%02d' % (n % 28 + 1))
+        self.assertEqual(len(self.ids()), 120)
+        self.assertEqual(len(self.ids('--unlinked')), 120)
+        out = self.ok('sessions', '--unlinked')
+        self.assertTrue(out.endswith('showing 120 of 120 sessions\n'), out[-80:])
+
+    def test_limit_and_footer(self):
+        w = self.ws('Alpha')
+        for n in range(5):
+            self.sess('s-%d' % n, last='2026-12-0%d' % (n + 1))
+        self.sess('s-linked', ws_id=w)
+        out = self.ok('sessions', '--limit', '2')
+        self.assertTrue(out.endswith('showing 2 of 6 sessions\n'), out)
+        self.assertEqual(self.ids('--limit', '2'), ['s-4', 's-3'])
+        out = self.ok('sessions', '--unlinked', '--limit', '2')
+        self.assertTrue(out.endswith('showing 2 of 5 sessions\n'), out)
+        self.assertEqual(self.cli('sessions', '--limit', '0')[0], 64)
+        self.assertEqual(self.cli('sessions', '--limit', 'x')[0], 64)
+
+    def test_json_stays_a_plain_list(self):
+        self.sess('s-1')
+        rows = json.loads(self.ok('sessions', '--json'))
+        self.assertIsInstance(rows, list)
+        self.assertEqual(rows[0]['session_id'], 's-1')
+        self.assertIn('candidates', rows[0])
+
+    def test_api_keeps_item_only_meaning_and_its_cap_of_100(self):
+        w = self.ws('Alpha')
+        self.sess('s-ws', ws_id=w)
+        for n in range(120):
+            self.sess('s-%03d' % n)
+        rows = cli.api_sessions(self.d, {'unlinked': ['1']})
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(len(cli.api_sessions(self.d, {})), 100)
+        self.d.execute('DELETE FROM sessions WHERE session_id LIKE ?', ('s-0%',))
+        self.d.execute('DELETE FROM sessions WHERE session_id LIKE ?', ('s-1%',))
+        self.d.commit()
+        self.assertEqual([r['session_id'] for r in cli.api_sessions(self.d, {'unlinked': ['1']})], ['s-ws'])  # a workstream does not link an item
+
+
 if __name__ == '__main__':
     unittest.main()

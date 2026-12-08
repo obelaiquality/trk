@@ -2499,14 +2499,20 @@ def cmd_work(args):
     os.execvp(exe, argv)
 
 
-def session_rows(db, unlinked=False, limit=100):
-    """Sessions newest first with their item and workstream titles; candidates for the unlinked ones."""
+def session_rows(db, unlinked=False, limit=None, item_only=False):
+    """Sessions newest first with their item and workstream titles; candidates for the unlinked ones.
+    unlinked: only sessions with no item and no workstream (item_only=True: no item, even when a workstream is set).
+    limit None means no limit."""
     from trk import links
-    where = ' WHERE s.item_id IS NULL' if unlinked else ''
-    rows = [dict(r) for r in db.execute(
-        'SELECT s.*, i.title AS item_title, w.title AS ws_title FROM sessions s LEFT JOIN items i ON i.id=s.item_id '
-        'LEFT JOIN workstreams w ON w.id=s.ws_id' + where +
-        ' ORDER BY s.last_active IS NULL, s.last_active DESC, s.session_id LIMIT ?', (limit,))]
+    where = ''
+    if unlinked:
+        where = ' WHERE s.item_id IS NULL' + ('' if item_only else ' AND s.ws_id IS NULL')
+    sql = ('SELECT s.*, i.title AS item_title, w.title AS ws_title FROM sessions s LEFT JOIN items i ON i.id=s.item_id '
+           'LEFT JOIN workstreams w ON w.id=s.ws_id' + where + ' ORDER BY s.last_active IS NULL, s.last_active DESC, s.session_id')
+    args = ()
+    if limit is not None:
+        sql, args = sql + ' LIMIT ?', (limit,)
+    rows = [dict(r) for r in db.execute(sql, args)]
     kmap = None
     for r in rows:
         r['candidates'] = []
@@ -2516,11 +2522,16 @@ def session_rows(db, unlinked=False, limit=100):
     return rows
 
 
+def session_count(db, unlinked=False):
+    return db.execute('SELECT count(*) FROM sessions' + (' WHERE item_id IS NULL AND ws_id IS NULL' if unlinked else '')).fetchone()[0]
+
+
 def api_sessions(db, q):
     flag = q.get('unlinked', [''])[0]
     if flag not in ('', '0', '1'):
         raise TrkError('unlinked must be 1 or 0')
-    return session_rows(db, flag == '1')
+    # The app lists sessions with no item (even with a workstream) to offer item links, and caps the list at 100 for size.
+    return session_rows(db, flag == '1', limit=100, item_only=True)
 
 
 def cand_label(c):
@@ -2528,13 +2539,20 @@ def cand_label(c):
 
 
 def cmd_sessions(args):
-    pos, opts = parse(args, bools=('unlinked', 'json'))
+    pos, opts = parse(args, vals=('limit',), bools=('unlinked', 'json'))
     if pos:
-        raise UsageError('usage: trk sessions [--unlinked] [--json]')
+        raise UsageError('usage: trk sessions [--unlinked] [--limit N] [--json]')
+    limit = None
+    if 'limit' in opts:
+        if not opts['limit'].isdigit() or int(opts['limit']) < 1:
+            raise UsageError('--limit needs a whole number of 1 or more')
+        limit = int(opts['limit'])
+    unlinked = bool(opts.get('unlinked'))
     db = connect()
-    rows = session_rows(db, bool(opts.get('unlinked')))
+    rows = session_rows(db, unlinked, limit)
     if opts.get('json'):
         return jprint(rows)
+    total = session_count(db, unlinked)
     if not rows:
         return print('(none)')
     for r in rows:
@@ -2544,6 +2562,7 @@ def cmd_sessions(args):
                                               trunc(r['title'] or r['cwd'] or '', 50)))
         if r['item_id'] is None and r['candidates']:
             print('    suggest: ' + '; '.join(cand_label(c) for c in r['candidates'][:5]))
+    print('showing %d of %d sessions' % (len(rows), total))
 
 
 def patch_session(db, sid, data, actor):
@@ -4406,7 +4425,7 @@ USAGE = """usage: trk <command> [args]
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
-  work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)

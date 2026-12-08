@@ -63,7 +63,7 @@ What it never does: store the prompt (only the matched key and ids are written),
 ## Look and fix
 
 ```
-trk sessions [--unlinked] [--json]      newest first, at most 100; unlinked ones show suggestions
+trk sessions [--unlinked] [--limit N] [--json]   newest first, no cap unless --limit; --unlinked = no item and no workstream; ends with `showing N of M sessions`
 trk link <session_id> item:12           link by hand (source manual)
 trk link <session_id> 3                 link to workstream 3 only
 trk link <session_id> --clear           unlink; the hook and the backfill leave it alone from then on
