@@ -327,5 +327,159 @@ class Tick(Base):
         self.assertIn('approved_not_sent:messages:%d' % m, got)
 
 
+class NamesPerson(unittest.TestCase):
+    def test_whole_words_only(self):
+        n = cli.names_person
+        self.assertTrue(n('Sam replied: fine', 'Sam'))
+        self.assertTrue(n('sam replied', 'Sam Okafor'))
+        self.assertTrue(n('Jordan Lee agreed', 'Jordan Lee'))
+        self.assertTrue(n('Replied (Sam).', 'Sam'))
+        self.assertFalse(n('Samuel replied', 'Sam'))
+        self.assertFalse(n('Also fine', 'Al'))
+        self.assertTrue(n('Al replied', 'Al'))
+        self.assertFalse(n('Al replied', 'Al Bo'))  # the first word has 2 letters: only the full name counts
+        self.assertFalse(n('anything', ''))
+        self.assertFalse(n('anything', None))
+        self.assertFalse(n('', 'Sam'))
+        self.assertTrue(n('a.b+c replied', 'a.b+c'))  # regex characters are escaped
+
+
+class ReplyMatching(Base):
+    def test_a_reply_event_closes_the_message(self):
+        m = self.msg(to='Sam')
+        other = self.msg(to='Priya')
+        out = self.ok('event', '1', 'Sam replied: ok', '--kind', 'reply')
+        self.assertRegex(out, r'^ok e\d+ \(closed msg:%d as replied\)\n$' % m)
+        r = self.row(m)
+        self.assertEqual((r['status'], r['reply_summary']), ('replied', 'Sam replied: ok'))
+        self.assertIsNotNone(r['reply_at'])
+        self.assertEqual(self.row(other)['status'], 'sent')
+
+    def test_full_name_and_first_name_match(self):
+        a = self.msg(to='Jordan Lee')
+        self.ok('event', '1', 'Jordan answered by chat', '--kind', 'reply')
+        self.assertEqual(self.row(a)['status'], 'replied')
+
+    def test_two_recipients_named_close_two_messages(self):
+        a, b = self.msg(to='Sam'), self.msg(to='Priya')
+        out = self.ok('event', '1', 'Sam and Priya both replied', '--kind', 'reply')
+        self.assertIn('closed msg:%d, msg:%d as replied' % (a, b), out)
+
+    def test_an_item_event_uses_the_item_row(self):
+        m = self.msg(to='Sam')
+        self.ok('add', 'item', '1', 'Check the answer')
+        self.ok('event', 'item:1', 'Sam replied: ok', '--kind', 'reply')
+        self.assertEqual(self.row(m)['status'], 'replied')
+
+    def test_a_note_does_not_close_it(self):
+        m = self.msg(to='Sam')
+        out = self.ok('event', '1', 'Sam replied: ok')
+        self.assertNotIn('closed', out)
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_name_inside_another_word_does_not_match(self):
+        a, b = self.msg(to='Al'), self.msg(to='Sam')
+        self.ok('event', '1', 'Also, Samuel replied: ok', '--kind', 'reply')
+        self.assertEqual((self.row(a)['status'], self.row(b)['status']), ('sent', 'sent'))
+
+    def test_a_reply_on_another_row_does_not_match(self):
+        m = self.msg(ws=1, to='Sam')
+        self.ok('event', '2', 'Sam replied: ok', '--kind', 'reply')
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_a_reply_older_than_the_send_does_not_match(self):
+        m = self.msg(to='Sam', sent_at='2999-01-01T08:00:00Z')
+        out = self.ok('event', '1', 'Sam replied: ok', '--kind', 'reply')  # the event is dated now, before the send
+        self.assertNotIn('closed', out)
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_a_broadcast_is_not_closed(self):
+        m = self.msg(to='Team', expects_reply=0)
+        self.ok('event', '1', 'Team replied: ok', '--kind', 'reply')
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_a_draft_is_not_closed(self):
+        m = self.msg(to='Sam', status='draft')
+        self.ok('event', '1', 'Sam replied: ok', '--kind', 'reply')
+        self.assertEqual(self.row(m)['status'], 'draft')
+
+    def test_no_loop_and_one_extra_event_only(self):
+        self.msg(to='Sam')
+        self.ok('event', '1', 'Sam replied: ok', '--kind', 'reply')
+        self.assertEqual(len(self.events(kind='reply')), 2)  # the user's event and the status change that closed the message
+
+    def test_ingest_reply_event_closes_the_message(self):
+        m = self.msg(to='Sam')
+        path = os.path.join(self.tmp, 'in.json')
+        with open(path, 'w') as f:
+            json.dump({'events': [{'ws_id': 1, 'kind': 'reply', 'text': 'Sam replied: ok'}]}, f)
+        self.ok('ingest', path)
+        self.assertEqual(self.row(m)['status'], 'replied')
+
+    def test_ingest_note_and_other_row_do_not_close_it(self):
+        m = self.msg(to='Sam')
+        path = os.path.join(self.tmp, 'in.json')
+        with open(path, 'w') as f:
+            json.dump({'events': [{'ws_id': 1, 'text': 'Sam replied: ok'}, {'ws_id': 2, 'kind': 'reply', 'text': 'Sam replied'},
+                                  {'kind': 'reply', 'text': 'Sam replied'}]}, f)
+        self.ok('ingest', path)
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_api_reply_event_closes_the_message(self):
+        m = self.msg(to='Sam')
+        d = cli.connect()
+        self.addCleanup(d.close)
+        d.execute('BEGIN IMMEDIATE')
+        eid = cli.add_event(d, 1, None, 'ui', None, 'reply', 'Sam replied: ok')
+        ts = d.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts']
+        self.assertEqual(cli.match_reply(d, 1, 'Sam replied: ok', ts, 'ui'), [m])
+        d.execute('COMMIT')
+        self.assertEqual(self.row(m)['status'], 'replied')
+
+    def test_add_event_alone_never_closes(self):
+        m = self.msg(to='Sam')
+        d = cli.connect()
+        self.addCleanup(d.close)
+        cli.add_event(d, 1, None, 'ui', None, 'reply', 'Sam replied: ok')
+        self.assertEqual(self.row(m)['status'], 'sent')
+
+    def test_match_reply_returns_the_ids_and_skips_old_sends(self):
+        a = self.msg(to='Sam', sent_at='2026-12-01T08:00:00Z')
+        d = cli.connect()
+        self.addCleanup(d.close)
+        d.execute('BEGIN IMMEDIATE')
+        self.assertEqual(cli.match_reply(d, 1, 'Sam replied', '2026-11-30T08:00:00Z'), [])
+        self.assertEqual(cli.match_reply(d, None, 'Sam replied', '2026-12-02T08:00:00Z'), [])
+        self.assertEqual(cli.match_reply(d, 1, 'Sam replied', '2026-12-02T08:00:00Z'), [a])
+        d.execute('COMMIT')
+
+
+class TickGuard(Base):
+    def reply_event(self, ws, text, ts):
+        d = cli.connect()
+        d.execute('INSERT INTO events(ts, ws_id, actor, kind, text) VALUES(?,?,?,?,?)', (ts, ws, 'tester', 'reply', text))
+        d.close()
+
+    def test_an_earlier_reply_event_that_names_the_recipient_silences_the_tick(self):
+        m = self.msg(to='Sam')
+        self.reply_event(1, 'Sam replied: ok', '2026-12-02T10:00:00Z')  # logged by hand, never matched
+        self.assertEqual(self.row(m)['status'], 'sent')
+        self.assertEqual(self.suggestions(), set())
+
+    def test_the_guard_ignores_old_events_other_names_and_other_rows(self):
+        m = self.msg(to='Sam')
+        self.reply_event(1, 'Sam replied: ok', '2026-11-30T10:00:00Z')  # before the send
+        self.reply_event(1, 'Samuel replied: ok', '2026-12-02T10:00:00Z')
+        self.reply_event(1, 'Priya replied: ok', '2026-12-02T10:00:00Z')
+        self.reply_event(2, 'Sam replied: ok', '2026-12-02T10:00:00Z')
+        self.assertEqual(self.suggestions(), {'nudge_due:messages:%d' % m})
+
+    def test_the_guard_applies_to_old_rows_too(self):
+        m = self.msg(to='Priya')
+        self.run_sql('UPDATE messages SET next_chase=NULL WHERE id=?', m)
+        self.reply_event(1, 'priya replied by chat', '2026-12-02T10:00:00Z')
+        self.assertEqual(self.suggestions(), set())
+
+
 if __name__ == '__main__':
     unittest.main()

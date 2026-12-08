@@ -1015,6 +1015,20 @@ def default_session():
     return os.environ.get('TRK_SESSION') or None
 
 
+def names_person(text, person):
+    """True when text names person: the whole to_person string, or its first word when that has 3 or more letters.
+    Case-insensitive, whole words only ("Al" is not in "Also", "Sam" is not in "Samuel")."""
+    import re
+    person = (person or '').strip()
+    if not person or not text:
+        return False
+    cands = [person]
+    first = person.split()[0]
+    if first != person and sum(c.isalpha() for c in first) >= 3:
+        cands.append(first)
+    return any(re.search(r'(?<!\w)' + re.escape(c) + r'(?!\w)', text, re.I) for c in cands)
+
+
 def chase_after_send(db, send_date):
     """The first chase date for a message sent on send_date: wait_days working days later."""
     try:
@@ -1037,6 +1051,24 @@ def supersede_older(db, new_id, ws_id, to_person, actor, session):
                   'messages %d: superseded by msg %d (newer message to %s)' % (o['id'], new_id, trunc(who, 60)))
         done.append(o['id'])
     return done
+
+
+def match_reply(db, ws_id, text, ts, actor=None, session=None):
+    """A reply event on a row closes the open sent messages on that row whose recipient the text names.
+    Returns the ids closed. Call it only where a reply event is added (trk event, ingest, the API), never from add_event."""
+    if not ws_id:
+        return []
+    out = []
+    for m in db.execute("SELECT id, to_person FROM messages WHERE ws_id=? AND status='sent' AND reply_at IS NULL "
+                        "AND expects_reply=1 AND sent_at<=? ORDER BY id", (ws_id, ts)).fetchall():
+        if names_person(text, m['to_person']):
+            update_row(db, 'messages', m['id'], {'status': 'replied', 'reply_at': ts, 'reply_summary': trunc(text, 200)}, actor, session)
+            out.append(m['id'])
+    return out
+
+
+def reply_closed_note(ids):
+    return ' (closed %s as replied)' % ', '.join('msg:%d' % i for i in ids) if ids else ''
 
 
 def create_row(db, table, fields, actor=None, session=None, event=True):
@@ -1496,6 +1528,9 @@ def collect_suggestions(db, today_s, cfg):
             except (ValueError, TypeError, IndexError):
                 continue
 
+    replies = {}  # reply events per row, loaded once for the message loop
+    for r in db.execute("SELECT ws_id, ts, text FROM events WHERE kind='reply' AND ws_id IS NOT NULL"):
+        replies.setdefault(r['ws_id'], []).append((r['ts'], r['text'] or ''))
     for m in db.execute("SELECT * FROM messages WHERE status IN ('sent','approved')"):
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
             title = m['subject'] or ('Message to %s' % (m['to_person'] or 'someone'))
@@ -1507,6 +1542,8 @@ def collect_suggestions(db, today_s, cfg):
             if m['reply_at'] is not None or not m['sent_at'] or not m['expects_reply']:
                 continue
             sent = m['sent_at'][:10]
+            if any(ts > m['sent_at'] and names_person(txt, m['to_person']) for ts, txt in replies.get(m['ws_id'], ())):
+                continue  # a reply event on the row names the recipient: the message is answered
             nudges = m['nudge_count'] or 0
             age = workdays_between(sent, today_s)
             if m['next_chase']:
@@ -2730,10 +2767,14 @@ def cmd_event(args):
             if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (rid,)).fetchone():
                 raise TrkError('workstream %s not found' % rid)
             ws_id, item_id = rid, None
-        eid = add_event(db, ws_id, item_id, actor, session, kind, ' '.join(pos[1:]))
+        text = ' '.join(pos[1:])
+        eid = add_event(db, ws_id, item_id, actor, session, kind, text)
+        closed = []
+        if kind == 'reply' and ws_id:
+            closed = match_reply(db, ws_id, text, db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], actor, session)
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
-    print('ok %s' % event_ref(eid))
+    print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
 
 
 def cmd_nudge(args):
@@ -3235,7 +3276,9 @@ def _ingest_rows(db, data, actor, session):
                     raise TrkError('ingest: event actor %r invalid' % ev['actor'])
                 who = '%s/%s' % (actor, ev['actor'])  # e.g. ingest/sweep: an ingested event cannot pose as the user ('ui') or trk
             try:
-                add_event(db, ev['ws_id'], ev['item_id'], who, ev['session_id'] or session, ev['kind'] or 'note', ev['text'])
+                eid = add_event(db, ev['ws_id'], ev['item_id'], who, ev['session_id'] or session, ev['kind'] or 'note', ev['text'])
+                if ev['kind'] == 'reply' and ev['ws_id']:
+                    match_reply(db, ev['ws_id'], ev['text'], db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], who, session)
             except sqlite3.IntegrityError as ex:
                 raise TrkError('ingest: event: %s' % ex)
             n['events'] += 1
@@ -3932,6 +3975,8 @@ def serve(port, open_browser=False):
                         eid = add_event(db, data.get('ws_id'), data.get('item_id'), A, None, kind, text)
                     except sqlite3.IntegrityError as e:
                         raise TrkError(str(e))
+                    if kind == 'reply' and data.get('ws_id'):
+                        match_reply(db, data['ws_id'], text, db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], A, None)
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
