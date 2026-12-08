@@ -272,5 +272,128 @@ class Today(Base):
         self.assertEqual(list(self.d.iterdump()), before)
 
 
+class Lint(Base):
+    def find(self, rule=None, draft_days=3):
+        rows = cli.lint_findings(self.d, TODAY, draft_days)
+        return [r for r in rows if rule is None or r['rule'] == rule]
+
+    def refs(self, rule):
+        return [r['ref'] for r in self.find(rule)]
+
+    def set_created(self, table, rid, ts):
+        self.d.execute('UPDATE %s SET created_at=? WHERE id=?' % table, (ts, rid))
+        self.d.commit()
+
+    def test_clean_board(self):
+        self.ws('Alpha', next_step='Review the plan on 3 Dec', target_date='2026-12-20')
+        self.assertEqual(self.find(), [])
+        self.assertEqual(self.ok('lint'), '(none)\n')
+        self.assertEqual(json.loads(self.ok('lint', '--json')), [])
+
+    def test_multi_date_positive(self):
+        a = self.ws('A', next_step='Thu 3 Dec: sent. Fri 4 Dec: reply')
+        b = self.ws('B', next_step='2026-12-03 asked; 2026-12-05 chase')
+        c = self.ws('C', next_step='Dec 4 call, then 03 Dec 2026 notes')
+        d = self.ws('D', next_step='2026-12-03 done, 4 Dec next')
+        self.assertEqual(self.refs('multi_date_next_step'), ['ws %d' % x for x in (a, b, c, d)])
+        f = self.find('multi_date_next_step')[0]
+        self.assertEqual(set(f), {'rule', 'ref', 'ws_id', 'detail'})
+        self.assertEqual(f['ws_id'], a)
+        self.assertEqual(f['detail'], 'next_step has 2 dates; move history to events (trk timeline)')
+
+    def test_multi_date_negative(self):
+        self.ws('one date', next_step='Call on Thu 3 Dec')
+        self.ws('same date twice', next_step='3 Dec: sent. Chase on Dec 3 or 2026-12-03')
+        self.ws('times only', next_step='Standup 11:14 SAST then 18:51 UTC')
+        self.ws('date plus times', next_step='Thu 4 Dec 11:14 then 12:30')
+        self.ws('year only', next_step='Plan for Dec 2026')
+        self.ws('empty', next_step=None)
+        self.ws('parked', next_step='3 Dec and 4 Dec', parked=1, status='parked')
+        self.ws('done', next_step='3 Dec and 4 Dec', status='done')
+        self.assertEqual(self.find('multi_date_next_step'), [])
+
+    def test_past_target(self):
+        a = self.ws('Late', target_date='2026-12-03')
+        self.ws('Today', target_date=TODAY)
+        self.ws('Future', target_date='2026-12-09')
+        self.ws('None')
+        self.ws('Late but done', target_date='2026-12-03', status='done')
+        self.ws('Late but parked', target_date='2026-12-03', parked=1, status='parked')
+        found = self.find('past_target')
+        self.assertEqual([f['ref'] for f in found], ['ws %d' % a])
+        self.assertEqual(found[0]['detail'], 'target_date 2026-12-03 has passed')
+
+    def test_waiting_no_chase(self):
+        a = self.ws('No date', status='waiting', waiting_on='Sam')
+        b = self.ws('Old date', status='waiting', waiting_on='Priya', next_review='2026-12-01')
+        self.ws('Future date', status='waiting', waiting_on='Sam', next_review=TODAY)
+        self.ws('Blocked not waiting', status='blocked', waiting_on='Sam')
+        self.ws('In progress', waiting_on='Sam')
+        self.ws('Parked', status='waiting', parked=1)
+        found = self.find('waiting_no_chase')
+        self.assertEqual([f['ref'] for f in found], ['ws %d' % a, 'ws %d' % b])
+        self.assertEqual(found[0]['detail'], 'waiting on Sam with no chase date: set next_review')
+
+    def test_old_draft(self):
+        w = self.ws('Alpha')
+        old = self.msg(w, to_person='Sam', status='draft')
+        self.set_created('messages', old, '2026-12-01T08:00:00Z')
+        edge = self.msg(w, to_person='Priya', status='draft')
+        self.set_created('messages', edge, '2026-12-05T08:00:00Z')  # exactly 3 days
+        fresh = self.msg(w, to_person='Priya', status='draft')
+        self.set_created('messages', fresh, '2026-12-07T08:00:00Z')
+        sent = self.msg(w, to_person='Sam', status='sent')
+        self.set_created('messages', sent, '2026-11-01T08:00:00Z')
+        pw = self.ws('Parked', parked=1, status='parked')
+        pm = self.msg(pw, to_person='Sam', status='draft')
+        self.set_created('messages', pm, '2026-11-01T08:00:00Z')
+        found = self.find('old_draft')
+        self.assertEqual([f['ref'] for f in found], ['msg:%d' % old])
+        self.assertEqual(found[0]['ws_id'], w)
+        self.assertEqual(found[0]['detail'], 'draft to Sam is 7 days old: send, edit or drop')
+        self.assertEqual(sorted(f['ref'] for f in self.find('old_draft', draft_days=1)), sorted(['msg:%d' % old, 'msg:%d' % edge]))
+
+    def test_open_on_done_row(self):
+        a = self.ws('Done with leftovers', status='done')
+        self.item(a, 'Left open')
+        self.item(a, 'Left waiting', status='waiting')
+        self.item(a, 'Finished', status='done')
+        self.msg(a, status='draft')
+        self.msg(a, status='approved')
+        self.msg(a, status='sent')
+        b = self.ws('Closed with one item', status='closed')
+        self.item(b, 'Left open')
+        c = self.ws('Done and clean', status='done')
+        self.item(c, 'Finished', status='done')
+        self.item(c, 'Dropped', status='dropped')
+        self.msg(c, status='sent')
+        d = self.ws('Live with open items')
+        self.item(d, 'Open')
+        found = self.find('open_on_done_row')
+        self.assertEqual([f['ref'] for f in found], ['ws %d' % a, 'ws %d' % b])
+        self.assertEqual(found[0]['detail'], 'row is closed but has 2 open items and 2 unsent messages: close or move them')
+        self.assertIn('1 open item and 0 unsent messages', found[1]['detail'])
+
+    def test_text_output_and_always_exit_0(self):
+        self.ws('Late', target_date='2000-01-03')
+        code, out, err = self.cli('lint')
+        self.assertEqual(code, 0)
+        lines = out.strip().split('\n')
+        self.assertEqual(lines[0].split(), ['rule', 'ref', 'detail'])
+        self.assertTrue(lines[1].startswith('past_target'))
+        self.assertEqual(lines[-1], '1 finding')
+        self.assertEqual(json.loads(self.ok('lint', '--json'))[0]['rule'], 'past_target')
+
+    def test_usage_errors(self):
+        self.assertEqual(self.cli('lint', 'x')[0], 64)
+        self.assertEqual(self.cli('lint', '--draft-days', 'x')[0], 64)
+
+    def test_read_only(self):
+        self.ws('Late', target_date='2000-01-03')
+        before = list(self.d.iterdump())
+        self.ok('lint')
+        self.assertEqual(list(self.d.iterdump()), before)
+
+
 if __name__ == '__main__':
     unittest.main()

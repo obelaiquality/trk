@@ -149,6 +149,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
 | `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
+| `trk lint [--json] [--draft-days N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
@@ -255,6 +256,18 @@ Values are checked when you write, so a typo in `category=` fails with the list 
 5. **reply owed**: your open items of kind `ask` with no due date. Someone asked you and you owe an answer. Dated asks are already in tiers 1 and 2. Verb: "Answer".
 
 Each item, workstream or message appears once, at its highest tier. Inside a tier the order is priority (P1 first, none counts as P3), then date (oldest first, none last), then id. `--max N` changes the limit. `--json` prints `{date, total, shown, actions}`; each action has `rank`, `tier`, `verb`, `ref` (`item:12`, `ws 4`, `msg:7`), `ws_id`, `title` and `why`. `trk q needs_me` lists everything.
+
+## Lint
+
+`trk lint` warns about rows that have drifted. It changes nothing and always exits 0. A live row is one that is not parked and not `done`, `closed` or `parked`. The rules:
+
+- `multi_date_next_step`: a live workstream whose `next_step` names more than one distinct date (`2026-12-03`, `3 Dec`, `Thu 4 Dec`, `Dec 4`). Times such as 11:14 do not count, and the same date written twice counts once. Move the history to events (`trk event`, then `trk timeline`) and keep one action.
+- `past_target`: a live workstream whose `target_date` has passed.
+- `waiting_no_chase`: a live workstream with status `waiting` and no `next_review`, or one in the past.
+- `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
+- `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
+
+Text output is a table of rule, ref and detail with a count line, or `(none)` when the board is clean. `--json` prints a list of `{rule, ref, ws_id, detail}`.
 
 ## Autopilot
 
