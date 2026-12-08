@@ -99,7 +99,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd` and omits `details`. |
 | `GET /api/roa` | The ranked items, the budget line and the weekly estimate notes (what `trk roa --json` prints). Read only |
 | `POST /api/roa/learn` | Accept or dismiss a weekly estimate note |
-| `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. Read only |
+| `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. `unlinked=1` here means no item (a session with a workstream but no item is still listed, so the app can offer item links); the CLI's `--unlinked` also needs no workstream. Read only |
 | `PATCH /api/sessions/<id>` | Link or unlink by hand: only `item_id` and `ws_id` (integer or null). Sets `link_source=manual`, actor `ui` |
 | `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
 | `GET /api/views/<name>` | Rows of a view (`autopilot` returns the open suggestions) |

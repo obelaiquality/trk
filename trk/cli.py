@@ -2165,14 +2165,16 @@ def _hook_in_settings(path):
     return found, plug
 
 
-def doctor_report():
-    """Read-only health checks. Returns a dict with ok, version, path, tracker and checks[{name, ok, detail}]."""
+def doctor_report(today_s=None):
+    """Read-only health checks. Returns a dict with ok, version, path, tracker, warnings and checks[{name, ok, warn, detail}].
+    A warning (warn true) never makes ok false."""
     import shutil
     from trk import __version__
     checks = []
+    today_s = today_s or today()
 
-    def add(name, ok, detail):
-        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+    def add(name, ok, detail, warn=False):
+        checks.append({'name': name, 'ok': bool(ok), 'warn': bool(warn), 'detail': detail})
 
     me = os.path.abspath(__file__)
     on_path = shutil.which('trk')
@@ -2189,6 +2191,7 @@ def doctor_report():
         note = '; the hook never uses the nearest search, it uses %s' % (hp or 'nothing (no TRK_DB, no default), so it stays silent')
     add('tracker', exists, '%s (%s)%s%s' % (path, reason, note, '' if exists else ': file does not exist, run trk init'))
     last = None
+    last_tick, tick_read = None, False
     if exists:
         try:
             db = sqlite3.connect('file:%s?mode=ro' % path.replace('?', '%3f').replace('#', '%23'), uri=True, timeout=1)
@@ -2198,6 +2201,11 @@ def doctor_report():
                 if ver >= 5:
                     last = db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions '
                                       'ORDER BY last_active DESC, rowid DESC LIMIT 1').fetchone()
+                try:
+                    r = db.execute("SELECT body FROM notes WHERE key='last_tick'").fetchone()
+                    last_tick, tick_read = (r[0] if r else None), True
+                except sqlite3.Error:
+                    pass
             finally:
                 db.close()
         except sqlite3.Error as e:
@@ -2224,8 +2232,20 @@ def doctor_report():
         add('roles', False, str(e))
     add('last session', True, 'none yet' if not last else '%s, last active %s, %s' % (
         str(last[0])[:8], last[1], 'linked to item %s (%s)' % (last[3], last[2]) if last[3] else 'not linked to an item'))
+    if tick_read:
+        lt = (last_tick or '').strip()[:10]
+        try:
+            gap = workdays_between(lt, today_s) if lt else None
+        except (ValueError, IndexError):
+            gap, lt = None, ''
+        if gap is None:
+            add('tick', True, 'never ran: run trk tick (see docs/AUTOPILOT.md for a schedule)', warn=True)
+        elif gap > 1:
+            add('tick', True, 'last tick %s, %d working days ago: run trk tick or check its schedule' % (lt, gap), warn=True)
+        else:
+            add('tick', True, 'last tick %s' % lt)
     return {'ok': all(c['ok'] for c in checks), 'version': __version__, 'code': os.path.dirname(me), 'tracker': {'path': path, 'why': why},
-            'hook_tracker': hook_db_path(), 'roles': rs,
+            'hook_tracker': hook_db_path(), 'roles': rs, 'warnings': [c['name'] for c in checks if c['warn']],
             'checks': checks}
 
 
@@ -2238,9 +2258,191 @@ def cmd_doctor(args):
         print(json.dumps(rep, indent=2))
     else:
         for c in rep['checks']:
-            print('%-4s %s: %s' % ('ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
+            print('%-4s %s: %s' % ('warn' if c.get('warn') else 'ok' if c['ok'] else 'FAIL', c['name'], c['detail']))
     if not rep['ok']:
         raise CheckFailed()
+
+
+WDAY = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+TODAY_TIERS = ('overdue', 'due today', 'blocked on me', 'ready draft', 'reply owed')
+
+
+def long_date(d):
+    """'Fri 4 Dec' for an ISO date; the text as given when it is not a date."""
+    try:
+        return '%s %d %s' % (WDAY[parse_date(d).weekday()], int(d[8:10]), MON[int(d[5:7]) - 1])
+    except Exception:
+        return d or ''
+
+
+def late_text(d, today_s):
+    n = workdays_between(d, today_s)
+    if n:
+        return '%d working day%s late' % (n, '' if n == 1 else 's')
+    days = (parse_date(today_s) - parse_date(d)).days
+    return '%d day%s late' % (days, '' if days == 1 else 's')
+
+
+def today_actions(db, today_s, limit=7):
+    """The configured user's top actions for the day, in five tiers: overdue, due today, blocked on me, ready draft, reply owed.
+    Pure: reads the database and today_s only. Each item, workstream or message appears once, at its highest tier.
+    Returns {date, total, shown, actions}; each action has rank, tier, verb, ref, ws_id, title, why."""
+    mine = like_escape(me(db))
+    p = {'me_prefix': mine + '%', 'me_like': '%' + mine + '%', 'today': today_s}
+    live = "w.parked=0 AND w.status NOT IN ('done','closed','parked') AND NOT (w.next_review IS NOT NULL AND w.next_review > :today)"
+    pri = lambda v: v if v in ('P1', 'P2', 'P3') else 'P3'
+    cand = []  # (tier, sub, priority, date, id, key, action fields)
+    items = db.execute(
+        "SELECT i.id, i.ws_id, i.title, i.kind, i.priority, i.due FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id "
+        "WHERE i.status='open' AND i.owner LIKE :me_prefix ESCAPE '\\' AND (w.id IS NULL OR " + live + ')', p).fetchall()
+    for i in items:
+        key, ref = ('item', i['id']), 'item:%d' % i['id']
+        base = dict(ref=ref, ws_id=i['ws_id'], title=i['title'])
+        if i['due'] and i['due'] < today_s:
+            cand.append((0, 0, pri(i['priority']), i['due'], i['id'], key, dict(base, verb='Do or re-date',
+                         why='due %s, %s' % (long_date(i['due']), late_text(i['due'], today_s)))))
+        elif i['due'] == today_s:
+            cand.append((1, 0, pri(i['priority']), i['due'], i['id'], key, dict(base, verb='Finish', why='due today')))
+        elif not i['due'] and i['kind'] == 'ask':
+            cand.append((4, 0, pri(i['priority']), '', i['id'], key, dict(base, verb='Answer', why='asked of you, no due date')))
+    wss = db.execute("SELECT w.*, COALESCE(w.waiting_on LIKE :me_like ESCAPE '\\', 0) AS on_me FROM workstreams w WHERE " + live, p).fetchall()
+    for w in wss:
+        key, ref = ('ws', w['id']), 'ws %d' % w['id']
+        base = dict(ref=ref, ws_id=w['id'], title=w['title'])
+        wait = (w['waiting_on'] or '').strip()
+        on_me = bool(w['on_me'])
+        mine_or_free = on_me or not wait
+        if mine_or_free and w['target_date'] and w['target_date'] < today_s:
+            cand.append((0, 1, pri(w['priority']), w['target_date'], w['id'], key, dict(base, verb='Do or re-date',
+                         why='target date %s, %s' % (long_date(w['target_date']), late_text(w['target_date'], today_s)))))
+        elif mine_or_free and w['target_date'] == today_s:
+            cand.append((1, 1, pri(w['priority']), today_s, w['id'], key, dict(base, verb='Finish', why='target date today')))
+        elif on_me and w['next_review'] == today_s:
+            cand.append((1, 1, pri(w['priority']), today_s, w['id'], key, dict(base, verb='Finish', why='review date today')))
+        if on_me and w['status'] in ('blocked', 'waiting'):
+            reason = trunc((w['status_reason'] or w['next_step'] or '').strip(), 60)
+            cand.append((2, 0, pri(w['priority']), w['target_date'] or '', w['id'], key, dict(base, verb='Decide or unblock',
+                         why='%s, %s on you%s' % (pri(w['priority']), w['status'], ': ' + reason if reason else ''))))
+    msgs = db.execute(
+        "SELECT m.id, m.ws_id, m.subject, m.to_person, m.status, m.created_at, w.priority AS wpri FROM messages m "
+        "LEFT JOIN workstreams w ON w.id=m.ws_id WHERE m.status IN ('draft','approved') AND (w.id IS NULL OR " + live + ')', p).fetchall()
+    for m in msgs:
+        who = (m['to_person'] or '').strip() or 'no one yet'
+        sent = m['status'] == 'approved'
+        cand.append((3, 0 if sent else 1, pri(m['wpri']), (m['created_at'] or '')[:10], m['id'], ('msg', m['id']),
+                     dict(ref='msg:%d' % m['id'], ws_id=m['ws_id'], title=(m['subject'] or '').strip() or 'to %s' % who,
+                          verb='Send' if sent else 'Review',
+                          why='approved, not sent, to %s' % who if sent else 'draft, not reviewed, to %s' % who)))
+    cand.sort(key=lambda c: (c[0], c[1], c[2], c[3] == '', c[3], c[4]))
+    seen, actions = set(), []
+    for c in cand:
+        if c[5] in seen:
+            continue
+        seen.add(c[5])
+        actions.append(dict(rank=len(actions) + 1, tier=TODAY_TIERS[c[0]], **c[6]))
+    keys = ('rank', 'tier', 'verb', 'ref', 'ws_id', 'title', 'why')
+    shown = [{k: a[k] for k in keys} for a in actions[:max(limit, 0)]]
+    return {'date': today_s, 'total': len(actions), 'shown': len(shown), 'actions': shown}
+
+
+def cmd_today(args):
+    pos, opts = parse(args, vals=('max',), bools=('json',))
+    if pos:
+        raise UsageError('usage: trk today [--json] [--max N]')
+    limit = 7
+    if 'max' in opts:
+        if not opts['max'].isdigit() or int(opts['max']) < 1:
+            raise UsageError('--max needs a whole number of 1 or more')
+        limit = int(opts['max'])
+    db = connect()
+    rep = today_actions(db, today(), limit)
+    if opts.get('json'):
+        return jprint(rep)
+    if not rep['actions']:
+        return print('(none)')
+    for a in rep['actions']:
+        print('%d. [%s] %s  %s  %s  (%s)' % (a['rank'], a['tier'], a['verb'], a['ref'], a['title'], a['why']))
+    print('%d of %d actions; trk q needs_me lists all' % (rep['shown'], rep['total']))
+
+
+MON_LOWER = [m.lower() for m in MON]
+_MON_RE = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
+DATE_TOKEN_PATTERN = (
+    r'\b(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})\b'
+    r'|\b(?P<dd>\d{1,2})(?:st|nd|rd|th)?\s+(?P<dm>' + _MON_RE + r')\b'
+    r'|\b(?P<md>' + _MON_RE + r')\.?\s+(?P<mdd>\d{1,2})(?:st|nd|rd|th)?(?![\d:])')
+
+
+def date_tokens(text):
+    """The distinct (month, day) dates named in text: 2026-12-03, 3 Dec, 03 Dec 2026, Thu 4 Dec, Dec 4. The year is ignored.
+    Times such as 11:14 are not dates."""
+    import re
+    out = set()
+    for m in re.finditer(DATE_TOKEN_PATTERN, text or '', re.I):
+        if m.group('im'):
+            out.add((int(m.group('im')), int(m.group('id'))))
+        else:
+            name, day = (m.group('dm'), m.group('dd')) if m.group('dm') else (m.group('md'), m.group('mdd'))
+            out.add((MON_LOWER.index(name[:3].lower()) + 1, int(day)))
+    return out
+
+
+def lint_findings(db, today_s, draft_days=3):
+    """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
+    live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
+    out = []
+
+    def add(rule, ref, ws_id, detail):
+        out.append({'rule': rule, 'ref': ref, 'ws_id': ws_id, 'detail': detail})
+    rows = db.execute('SELECT w.* FROM workstreams w WHERE %s ORDER BY w.id' % live).fetchall()
+    for w in rows:
+        n = len(date_tokens(w['next_step']))
+        if n > 1:
+            add('multi_date_next_step', 'ws %d' % w['id'], w['id'], 'next_step has %d dates; move history to events (trk timeline)' % n)
+    for w in rows:
+        if w['target_date'] and w['target_date'] < today_s:
+            add('past_target', 'ws %d' % w['id'], w['id'], 'target_date %s has passed' % w['target_date'])
+    for w in rows:
+        if w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s):
+            add('waiting_no_chase', 'ws %d' % w['id'], w['id'],
+                'waiting on %s with no chase date: set next_review' % ((w['waiting_on'] or '').strip() or 'someone'))
+    for m in db.execute("SELECT m.* FROM messages m LEFT JOIN workstreams w ON w.id=m.ws_id WHERE m.status='draft' AND (w.id IS NULL OR %s) "
+                        "ORDER BY m.id" % live):
+        created = (m['created_at'] or '')[:10]
+        try:
+            age = (parse_date(today_s) - parse_date(created)).days
+        except (ValueError, IndexError):
+            continue
+        if age > draft_days:
+            add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
+                % ((m['to_person'] or '').strip() or 'no one yet', age))
+    for w in db.execute("SELECT w.id, "
+                        "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
+                        "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
+                        "FROM workstreams w WHERE w.status IN ('done','closed') ORDER BY w.id"):
+        if w['n_items'] or w['n_msgs']:
+            add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them'
+                % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's'))
+    return out
+
+
+def cmd_lint(args):
+    pos, opts = parse(args, vals=('draft-days',), bools=('json',))
+    if pos:
+        raise UsageError('usage: trk lint [--json] [--draft-days N]')
+    days = 3
+    if 'draft-days' in opts:
+        if not opts['draft-days'].isdigit():
+            raise UsageError('--draft-days needs a whole number')
+        days = int(opts['draft-days'])
+    db = connect()
+    found = lint_findings(db, today(), days)
+    if opts.get('json'):
+        return jprint(found)
+    if not found:
+        return print('(none)')
+    table_print(found, ['rule', 'ref', 'detail'], {'detail': 110})
+    print('%d finding%s' % (len(found), '' if len(found) == 1 else 's'))
 
 
 def work_prompt(item_id, title, sid):
@@ -2297,14 +2499,20 @@ def cmd_work(args):
     os.execvp(exe, argv)
 
 
-def session_rows(db, unlinked=False, limit=100):
-    """Sessions newest first with their item and workstream titles; candidates for the unlinked ones."""
+def session_rows(db, unlinked=False, limit=None, item_only=False):
+    """Sessions newest first with their item and workstream titles; candidates for the unlinked ones.
+    unlinked: only sessions with no item and no workstream (item_only=True: no item, even when a workstream is set).
+    limit None means no limit."""
     from trk import links
-    where = ' WHERE s.item_id IS NULL' if unlinked else ''
-    rows = [dict(r) for r in db.execute(
-        'SELECT s.*, i.title AS item_title, w.title AS ws_title FROM sessions s LEFT JOIN items i ON i.id=s.item_id '
-        'LEFT JOIN workstreams w ON w.id=s.ws_id' + where +
-        ' ORDER BY s.last_active IS NULL, s.last_active DESC, s.session_id LIMIT ?', (limit,))]
+    where = ''
+    if unlinked:
+        where = ' WHERE s.item_id IS NULL' + ('' if item_only else ' AND s.ws_id IS NULL')
+    sql = ('SELECT s.*, i.title AS item_title, w.title AS ws_title FROM sessions s LEFT JOIN items i ON i.id=s.item_id '
+           'LEFT JOIN workstreams w ON w.id=s.ws_id' + where + ' ORDER BY s.last_active IS NULL, s.last_active DESC, s.session_id')
+    args = ()
+    if limit is not None:
+        sql, args = sql + ' LIMIT ?', (limit,)
+    rows = [dict(r) for r in db.execute(sql, args)]
     kmap = None
     for r in rows:
         r['candidates'] = []
@@ -2314,11 +2522,16 @@ def session_rows(db, unlinked=False, limit=100):
     return rows
 
 
+def session_count(db, unlinked=False):
+    return db.execute('SELECT count(*) FROM sessions' + (' WHERE item_id IS NULL AND ws_id IS NULL' if unlinked else '')).fetchone()[0]
+
+
 def api_sessions(db, q):
     flag = q.get('unlinked', [''])[0]
     if flag not in ('', '0', '1'):
         raise TrkError('unlinked must be 1 or 0')
-    return session_rows(db, flag == '1')
+    # The app lists sessions with no item (even with a workstream) to offer item links, and caps the list at 100 for size.
+    return session_rows(db, flag == '1', limit=100, item_only=True)
 
 
 def cand_label(c):
@@ -2326,13 +2539,20 @@ def cand_label(c):
 
 
 def cmd_sessions(args):
-    pos, opts = parse(args, bools=('unlinked', 'json'))
+    pos, opts = parse(args, vals=('limit',), bools=('unlinked', 'json'))
     if pos:
-        raise UsageError('usage: trk sessions [--unlinked] [--json]')
+        raise UsageError('usage: trk sessions [--unlinked] [--limit N] [--json]')
+    limit = None
+    if 'limit' in opts:
+        if not opts['limit'].isdigit() or int(opts['limit']) < 1:
+            raise UsageError('--limit needs a whole number of 1 or more')
+        limit = int(opts['limit'])
+    unlinked = bool(opts.get('unlinked'))
     db = connect()
-    rows = session_rows(db, bool(opts.get('unlinked')))
+    rows = session_rows(db, unlinked, limit)
     if opts.get('json'):
         return jprint(rows)
+    total = session_count(db, unlinked)
     if not rows:
         return print('(none)')
     for r in rows:
@@ -2342,6 +2562,7 @@ def cmd_sessions(args):
                                               trunc(r['title'] or r['cwd'] or '', 50)))
         if r['item_id'] is None and r['candidates']:
             print('    suggest: ' + '; '.join(cand_label(c) for c in r['candidates'][:5]))
+    print('showing %d of %d sessions' % (len(rows), total))
 
 
 def patch_session(db, sid, data, actor):
@@ -4204,9 +4425,10 @@ USAGE = """usage: trk <command> [args]
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
-  work <item:N|N> [--print] | sessions [--unlinked] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
+  today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows"""
 
@@ -4215,7 +4437,8 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
+            'today': cmd_today, 'lint': cmd_lint}
 
 
 def main(argv=None):

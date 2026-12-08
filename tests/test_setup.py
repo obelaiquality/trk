@@ -255,11 +255,11 @@ class TestDoctor(Base):
         code, out, err = self.cli('doctor', '--json')
         rep = json.loads(out)
         self.assertEqual(code, 1)  # no hook in this temp HOME
-        self.assertEqual(set(rep), {'ok', 'version', 'code', 'tracker', 'hook_tracker', 'roles', 'checks'})
+        self.assertEqual(set(rep), {'ok', 'version', 'code', 'tracker', 'hook_tracker', 'roles', 'warnings', 'checks'})
         self.assertEqual(rep['tracker'], {'path': self.db, 'why': 'env'})
-        self.assertEqual([c['name'] for c in rep['checks']], ['trk', 'tracker', 'schema', 'hook', 'roles', 'last session'])
+        self.assertEqual([c['name'] for c in rep['checks']], ['trk', 'tracker', 'schema', 'hook', 'roles', 'last session', 'tick'])
         for c in rep['checks']:
-            self.assertEqual(set(c), {'name', 'ok', 'detail'})
+            self.assertEqual(set(c), {'name', 'ok', 'warn', 'detail'})
         self.assertFalse(rep['ok'])
 
     def test_says_why_for_nearest_and_default(self):

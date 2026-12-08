@@ -35,6 +35,12 @@ Run one with `/autopilot tick` (or `brief`, `wrap`, `weekly`).
 | Once, end of day | `/autopilot wrap` | Closes the day: replies logged, tomorrow's calendar, drafts ready to approve in the morning. |
 | Friday afternoon | `/autopilot weekly` | The review of every live row, so open commitments, stale rows and parked rows are seen once a week. |
 
+`trk doctor` warns when the tick has not run for more than 1 working day, or never ran. The warning does not change its exit code. Example schedule for the shell-only tick (cron, every 15 minutes on weekdays; adjust the paths):
+
+```
+*/15 * * * 1-5  TRK_DB=/path/to/tracker.db /path/to/trk tick
+```
+
 Start with the 15-minute tick and the morning brief. Add the rest when the digests are useful.
 
 ## Three ways to run it
