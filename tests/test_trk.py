@@ -1430,8 +1430,12 @@ class TestAutopilot(Base):
         self.assertEqual((s['comms'], s['route_model'], s['action']), (1, 'sonnet', 'Draft a nudge to Priya'))
 
     def test_nudge_due_and_no_reply(self):
-        self.add('workstreams', id=1, title='w', last_activity=self.TODAY)
-        mk = lambda sent, **f: self.add('messages', ws_id=1, to_person='Priya', subject='s' + sent, status='sent', sent_at=sent + 'T08:00:00Z', **f)
+        def mk(sent, **f):  # rows from before next_chase (schema 9): the old spacing rule, which test_replies.py does not repeat
+            n = self.sql('SELECT count(*) AS n FROM workstreams')[0]['n'] + 1  # one row each: a newer message to the same person on a row supersedes the older
+            self.add('workstreams', id=n, title='w%d' % n, last_activity=self.TODAY)
+            i = self.add('messages', ws_id=n, to_person='Priya', subject='s' + sent, status='sent', sent_at=sent + 'T08:00:00Z', **f)
+            self.sql('UPDATE messages SET next_chase=NULL WHERE id=?', i)
+            return i
         a = mk('2026-11-25')                      # 5 working days, no nudges: nudge_due
         b = mk('2026-12-01')                      # 1 working day: nothing
         c = mk('2026-11-24', nudge_count=3)       # max nudges used: no_reply

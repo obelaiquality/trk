@@ -24,6 +24,7 @@ trk set <id> field=value ...                        also item:<id>, msg:<id>, ap
 trk done item:<id> "<reason>"
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history
+trk nudge msg:<id> [--date YYYY-MM-DD]              record that you nudged a sent message (sends nothing)
 trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
 trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
 trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear

@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -80,8 +80,8 @@ ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', '
               'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'events', 'notes']
 DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
              'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
-             'snooze_until'}
-TS_COLS = {'sent_at', 'reply_at', 'closed_at', 'checked_at'}  # timestamps: must start with a real YYYY-MM-DD date
+             'snooze_until', 'next_chase'}
+TS_COLS = {'sent_at', 'reply_at', 'closed_at', 'checked_at', 'last_nudge_at'}  # timestamps: must start with a real YYYY-MM-DD date
 READONLY = {'created_at', 'updated_at'}
 # integer choices (return on attention) and the numeric columns that must be above zero or not below it
 INT_ENUMS = {('items', 'roa_worth'): (1, 3, 10, 30, 100), ('items', 'roa_opens'): (0, 3, 10)}
@@ -249,7 +249,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods',             'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -257,7 +257,7 @@ def config():
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
-           'deploy_methods': list(DEFAULT_DEPLOY_METHODS),
+           'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
            'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': []}
     for k, v in data.items():
         if k == 'sources':
@@ -275,6 +275,10 @@ def config():
         elif k == 'sources_enabled':
             if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: sources_enabled must be a list of strings')
+            cfg[k] = [x.strip() for x in v]
+        elif k == 'broadcast_channels':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+                raise TrkError('config: broadcast_channels must be a list of channel names (it may be empty)')
             cfg[k] = [x.strip() for x in v]
         elif k == 'work_classes':
             tiers = ('haiku', 'sonnet', 'opus', 'fable')
@@ -787,7 +791,17 @@ def ddl_v8(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix_refs_ws ON refs(ws_id)')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8}
+def ddl_v9(db):
+    """v9: reply tracking on messages. expects_reply (1 = a reply is expected, 0 = a broadcast), last_nudge_at (when the
+    user last nudged) and next_chase (the date the next chase is due). Idempotent."""
+    have = {r[1] for r in db.execute('PRAGMA table_info(messages)')}
+    for col, ddl in (('expects_reply', 'INTEGER NOT NULL DEFAULT 1 CHECK(expects_reply IN (0,1))'),
+                     ('last_nudge_at', 'TEXT'), ('next_chase', 'TEXT')):
+        if col not in have:
+            db.execute('ALTER TABLE messages ADD COLUMN %s %s' % (col, ddl))
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9}
 
 
 def migrate(db):
@@ -1001,6 +1015,30 @@ def default_session():
     return os.environ.get('TRK_SESSION') or None
 
 
+def chase_after_send(db, send_date):
+    """The first chase date for a message sent on send_date: wait_days working days later."""
+    try:
+        wait = autopilot_cfg(db)['wait_days']
+    except TrkError:
+        wait = AUTOPILOT_DEFAULTS['wait_days']
+    return workday_after(send_date[:10], wait)
+
+
+def supersede_older(db, new_id, ws_id, to_person, actor, session):
+    """A newer sent message to the same person on the same row supersedes the open ones before it."""
+    who = (to_person or '').strip()
+    if not ws_id or not who:
+        return []
+    done = []
+    for o in db.execute("SELECT id FROM messages WHERE ws_id=? AND id<>? AND status='sent' AND reply_at IS NULL "
+                        "AND lower(trim(to_person))=lower(?)", (ws_id, new_id, who)).fetchall():
+        update_row(db, 'messages', o['id'], {'status': 'superseded'}, actor, session, event=False)
+        add_event(db, ws_id, None, actor, session, 'status',
+                  'messages %d: superseded by msg %d (newer message to %s)' % (o['id'], new_id, trunc(who, 60)))
+        done.append(o['id'])
+    return done
+
+
 def create_row(db, table, fields, actor=None, session=None, event=True):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
@@ -1026,8 +1064,13 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
             raise TrkError('a ref needs ws_id and ref')
         if fields.get('state'):
             fields.setdefault('checked_at', now_ts())
-    if table == 'messages' and fields.get('status') == 'sent':
-        fields.setdefault('sent_at', now_ts())
+    if table == 'messages':
+        if 'expects_reply' not in fields:
+            fields['expects_reply'] = 0 if fields.get('channel') in config()['broadcast_channels'] else 1
+        if fields.get('status') == 'sent':
+            fields.setdefault('sent_at', now_ts())
+            if fields['expects_reply'] and 'next_chase' not in fields:
+                fields['next_chase'] = chase_after_send(db, fields['sent_at'])
     names = list(fields)
     if not names:
         raise TrkError('%s: no fields to set' % table)
@@ -1045,6 +1088,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
             or fields.get('ref') or ''
         kind = 'deploy' if table == 'deploys' else ('decision' if table == 'decisions' else 'created')
         add_event(db, ws_id, item_id, actor, session, kind, 'created %s %s: %s' % (table, new, trunc(label, 120)))
+    if table == 'messages' and fields.get('status') == 'sent':
+        supersede_older(db, new, fields.get('ws_id'), fields.get('to_person'), actor, session)
     return new
 
 
@@ -1066,6 +1111,7 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         raise TrkError('%s %s not found' % (table, rid))
     cs = cols(db, table)
     ev_kind = kind or 'field'
+    sent_now = False
     if table == 'workstreams':
         fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
@@ -1089,6 +1135,9 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         if fields.get('status') == 'sent' and old['status'] != 'sent':
             fields.setdefault('sent_at', now_ts())
             ev_kind = kind or 'sent'
+            sent_now = True
+            if fields.get('expects_reply', old['expects_reply']) and 'next_chase' not in fields:
+                fields['next_chase'] = chase_after_send(db, fields['sent_at'])
         elif fields.get('status') == 'replied' and old['status'] != 'replied':
             fields.setdefault('reply_at', now_ts())
             ev_kind = kind or 'reply'
@@ -1117,6 +1166,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         if table == 'messages' and fields.get('status') == 'approved' and old['status'] != 'approved':
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
         add_event(db, ws_id, item_id, actor, session, ev_kind, text)
+    if sent_now:
+        supersede_older(db, rid, fields.get('ws_id', old['ws_id']), fields.get('to_person', old['to_person']), actor, session)
     return rid
 
 
@@ -1262,9 +1313,9 @@ SELECT m.id AS id, m.ws_id AS ws_id, m.to_person AS to_person, m.channel AS chan
 FROM messages m WHERE m.status IN ('draft','approved') ORDER BY m.created_at, m.id""", {})
     V['sent_no_reply'] = ("""
 SELECT m.id AS id, m.ws_id AS ws_id, m.to_person AS to_person, m.channel AS channel, m.subject AS subject, m.sent_at AS sent_at,
- m.nudge_count AS nudge_count, m.thread_link AS thread_link, m.body_path AS body_path,
+ m.nudge_count AS nudge_count, m.next_chase AS next_chase, m.thread_link AS thread_link, m.body_path AS body_path,
  CAST(julianday('now') - julianday(m.sent_at) AS INTEGER) AS age_days
-FROM messages m WHERE m.status='sent' AND m.reply_at IS NULL ORDER BY m.sent_at""", {})
+FROM messages m WHERE m.status='sent' AND m.reply_at IS NULL AND m.expects_reply=1 ORDER BY m.sent_at""", {})
     V['parked'] = ("""
 SELECT * FROM (
  SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.parked_reason AS reason, w.parked_on AS parked_on
@@ -1453,16 +1504,21 @@ def collect_suggestions(db, today_s, cfg):
                     add('approved_not_sent', 'messages', m['id'], m['ws_id'], title, 'Approved, not sent (to %s)' % (m['to_person'] or '?'),
                         'Send it (needs you)', None, comms=1, msg_id=m['id'])
                 continue
-            if m['reply_at'] is not None or not m['sent_at']:
+            if m['reply_at'] is not None or not m['sent_at'] or not m['expects_reply']:
                 continue
             sent = m['sent_at'][:10]
-            if workdays_between(sent, today_s) < cfg['wait_days']:
-                continue
             nudges = m['nudge_count'] or 0
-            last = (m['updated_at'] or m['sent_at'])[:10] if nudges else sent
-            gap = workdays_between(last, today_s)
             age = workdays_between(sent, today_s)
-            if nudges < cfg['max_nudges'] and gap >= cfg['nudge_gap_days']:
+            if m['next_chase']:
+                if m['next_chase'] > today_s:
+                    continue
+                due = nudges < cfg['max_nudges']
+            else:  # rows from before next_chase: the old rule, spaced from the last nudge
+                if age < cfg['wait_days']:
+                    continue
+                last = (m['last_nudge_at'] or m['updated_at'] or m['sent_at'])[:10] if nudges else sent
+                due = nudges < cfg['max_nudges'] and workdays_between(last, today_s) >= cfg['nudge_gap_days']
+            if due:
                 add('nudge_due', 'messages', m['id'], m['ws_id'], title, 'Sent %s to %s, no reply after %s (%d nudge%s so far)' % (sent, m['to_person'] or '?', wdays(age), nudges, '' if nudges == 1 else 's'),
                     'Draft a nudge to %s' % (m['to_person'] or 'them'), 'sonnet', comms=1, msg_id=m['id'])
             else:
@@ -2678,6 +2734,38 @@ def cmd_event(args):
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
     print('ok %s' % event_ref(eid))
+
+
+def cmd_nudge(args):
+    pos, opts = parse(args, vals=('actor', 'session', 'date'), bools=('json',))
+    if len(pos) != 1:
+        raise UsageError('usage: trk nudge msg:<id> [--date YYYY-MM-DD] [--json]')
+    t, rid = ('messages', int(pos[0])) if is_id(pos[0]) else target(pos[0])
+    if t != 'messages':
+        raise UsageError('usage: trk nudge msg:<id> [--date YYYY-MM-DD] [--json]')
+    on = opts.get('date') or today()
+    if not is_date(on):
+        raise TrkError('--date: %r is not a date (YYYY-MM-DD)' % on)
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        m = db.execute('SELECT * FROM messages WHERE id=?', (rid,)).fetchone()
+        if not m:
+            raise TrkError('message %s not found' % rid)
+        if m['status'] != 'sent' or m['reply_at'] is not None:
+            raise TrkError('msg:%d is %s: only a sent message with no reply can be nudged' % (rid, 'replied' if m['reply_at'] else m['status']))
+        if not m['expects_reply']:
+            raise TrkError('msg:%d expects no reply (a broadcast): nothing to nudge' % rid)
+        n = (m['nudge_count'] or 0) + 1
+        chase = workday_after(on, autopilot_cfg(db)['nudge_gap_days'])
+        ts = now_ts()
+        update_row(db, 'messages', rid, {'nudge_count': n, 'last_nudge_at': ts, 'next_chase': chase}, actor, session, event=False)
+        add_event(db, m['ws_id'], None, actor, session, 'sent', 'messages %d: nudge %d recorded; next chase %s' % (rid, n, chase))
+    wd = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[parse_date(chase).weekday()]
+    if opts.get('json'):
+        jprint({'id': rid, 'nudge_count': n, 'last_nudge_at': ts, 'next_chase': chase})
+    else:
+        print('ok msg:%d nudge %d, next chase %s %s' % (rid, n, wd, short_date(chase)))
 
 
 # ---- timeline: one workstream's events as a dated list, newest first; each event has a stable reference e<id>
@@ -4201,6 +4289,7 @@ def cmd_demo(args):
 USAGE = """usage: trk <command> [args]
   init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
+  nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
@@ -4215,7 +4304,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'nudge': cmd_nudge}
 
 
 def main(argv=None):

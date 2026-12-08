@@ -134,6 +134,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
 | `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. |
+| `trk nudge msg:<id> [--date YYYY-MM-DD] [--json]` | Record that you nudged a sent message. It sends nothing. It adds 1 to `nudge_count`, sets `last_nudge_at` and moves `next_chase` to `nudge_gap_days` working days after the date (default today). Prints `ok msg:7 nudge 2, next chase Fri 11 Dec`. It refuses a message that is not sent, one that has a reply, and one that expects no reply. |
 | `trk timeline <ws-id> [--all] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
@@ -173,7 +174,7 @@ Item: `title`, `kind`, `priority`, `owner` (default: you), `due`, `status`, `sou
 
 Ref: `ws_id`, `item_id`, `kind` (`work_item`, `change`, `doc`, `message`, `meeting`), `ref`, `url`, `title`, `source` (a name from the config `sources`), `state` (`open`, `in_review`, `blocked`, `done`, `cancelled`, `unknown`), `raw_state`, `checked_at`.
 
-Message: `to_person` (or `to`), `channel`, `subject`, `body_path`, `status`, `approved_by_quote`, `approved_in`, `thread_link`, `reply_summary`, `nudge_count`. An approval covers the exact text: changing `to_person`, `subject`, `channel` or `body_path` of an approved message, or editing its draft file (checked by `trk tick`), sends it back to `draft`.
+Message: `to_person` (or `to`), `channel`, `subject`, `body_path`, `status`, `approved_by_quote`, `approved_in`, `thread_link`, `reply_summary`, `nudge_count`, `expects_reply` (1 or 0), `last_nudge_at`, `next_chase`. An approval covers the exact text: changing `to_person`, `subject`, `channel` or `body_path` of an approved message, or editing its draft file (checked by `trk tick`), sends it back to `draft`.
 
 Ingest files are written by agents that read other people's text, so `trk ingest` refuses: message `status` `approved` or `sent`, `approved_by_quote`, `approved_in` and `sent_at`; workstream `parked`, `parked_on`, `parked_reason`, `comms_rules` and `data_class`; and events of kind `decision`, `sent`, `status`, `field`, `created` or `closed`. An event's `actor` is recorded as `ingest/<actor>`. Set those with `trk set`, `trk park`/`unpark` or the UI.
 
@@ -217,6 +218,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "approval_types": ["legal", "privacy", "security", "manager", "owner", "finance", "other"],
   "channels": ["chat", "email", "docs", "tracker", "other"],
   "deploy_methods": ["merge", "pipeline", "manual", "other"],
+  "broadcast_channels": ["chat"],
   "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]},
   "roa_hour_value": 100,
   "roa_budget_hours": 20,
@@ -233,6 +235,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `approval_types` | Allowed values for an approval's `type`. | legal, privacy, security, manager, owner, finance, other |
 | `channels` | Allowed values for a message's `channel`. | chat, email, docs, tracker, other |
 | `deploy_methods` | Allowed values for a deploy's `method`. | merge, pipeline, manual, other |
+| `broadcast_channels` | Channel names whose messages expect no reply. A new message on one of them gets `expects_reply=0`, unless you set `expects_reply` yourself. The list may be empty. | empty |
 | `work_classes` | Which work classes go to which model for `trk route`. Keys are `haiku`, `sonnet`, `opus` and `fable`; each is a list of class names. A tier's list replaces the default list for that tier. | See the class table below |
 | `roa_hour_value` | What one of your hours is worth, in the same units as an item's worth. A number above zero. | 100 |
 | `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
@@ -253,8 +256,8 @@ Values are checked when you write, so a typo in `category=` fails with the list 
 | `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed |
 | `blocker` | A workstream is blocked |
 | `waiting_too_long` | Waiting on someone else for 2 working days or more (this and the nudge kinds draft a message) |
-| `nudge_due` | A sent message has had no reply for 2 working days or more, fewer than 3 nudges went out, and the last one was 3 working days ago or more |
-| `no_reply` | A sent message has had no reply for 2 working days or more, and no nudge is due (all 3 are used, or one went out recently) |
+| `nudge_due` | A sent message expects a reply, its `next_chase` date has come, and fewer than 3 nudges went out. Messages with no `next_chase` (sent before schema 9) use the old rule: no reply for 2 working days, and the last nudge 3 working days ago or more |
+| `no_reply` | The `next_chase` date has come and all 3 nudges are used (old rows: no nudge is due) |
 | `approval_stuck` | An approval has been pending for 3 working days |
 | `spec_ready` | A workstream's local repo has an OpenSpec change with every task done that is not archived (see [OPENSPEC.md](OPENSPEC.md)) |
 | `approved_not_sent` | A draft is approved and not sent. The action is "Send it (needs you)" |
@@ -301,6 +304,10 @@ A sweep reads every source, but a row can still be wrong: the next step is alrea
 Readers return what they find in the ingest key `evidence` (see [Ingest file](#ingest-file)). Ingest updates refs, but evidence never changes a workstream's status. In a sweep you started, Claude applies the clear cases (for example every ref closed) with `trk set` and logs the evidence. Everything else, and everything in an autopilot pass, is listed as "Proposed close" with the evidence, for you to decide. The sweep's "Gaps" line lists each role that no source is configured for, and each configured source that is not connected. A connected source with no roles (a plain name) is still read for `outbound` evidence and ref states; a state it reports is read as a normalised state where the word matches (case ignored, "In review" is `in_review`), else `unknown`, and the sweep proposes a source object for it.
 
 **No connectors?** Add refs and states by hand: `trk add ref 4 ref=ABC-12 kind=work_item state=open source=me`, then `trk set ref:1 state=done` when it is done (a state you give counts as checked now). Or put an ingest file with `evidence` together from a folder of notes.
+
+**Replies and nudges.** Each message has `expects_reply` (default 1). A message on a channel in the config key `broadcast_channels` starts at 0, and a message with 0 never gets a nudge or a "no reply" suggestion. When a message becomes `sent` (set to sent, or created as sent) and expects a reply, `next_chase` is set to `wait_days` working days after the send (default 2), unless you gave one. The tick raises `nudge_due` when that date comes. After you nudge, run `trk nudge msg:<id>`: it counts the nudge and moves `next_chase` out by `nudge_gap_days`. After `max_nudges` nudges the next suggestion is `no_reply`.
+
+A newer sent message to the same person on the same row supersedes the older one that has no reply: the older one becomes `superseded` and the row gets an event. This happens only when the newer message is sent, never for a row-less message.
 
 **Next step and dates.** `next_step` holds only the next action, its owner and its due date, for example "Sam: review the draft by Thu 4 Dec". It is never a history log. What happened goes into events, one per fact, each starting with its date: `trk event 4 "Tue 2 Dec: draft shared with the team"`. When a sweep finds a `next_step` with more than one dated clause, it moves the old clauses into events and keeps only the current action. In text, write dates as "Thu 4 Dec", with a time and its zone only when the time matters ("Thu 4 Dec 14:00 SAST"). Date fields (`due`, `target_date`, `next_review`) take ISO dates (`2026-12-04`).
 
@@ -377,11 +384,11 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`trk: no database at ...; run: trk init (or: trk demo)`.** trk found no board: no `$TRK_DB`, no `tracker.db` in this folder or a parent, and no default recorded. Run `trk init`, or set `TRK_DB` to the right file, or `cd` to the folder that holds it. `trk doctor` shows what it looked at.
 
-**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to the current schema, version 7. Each upgrade adds its own pieces: v2 the suggestions table and the `runs` routing columns, v3 `waiting_reason` (and splits an old `Name (reason)` waiting-on value), v4 the `spec_ready` kind, v5 the session link columns, v6 the return-on-attention columns and the `over_limit` kind, v7 drops the fixed lists for message channels and deploy methods (they come from the config). Until you run it, commands and the hook refuse to run.
+**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to the current schema, version 9. Each upgrade adds its own pieces: v2 the suggestions table and the `runs` routing columns, v3 `waiting_reason` (and splits an old `Name (reason)` waiting-on value), v4 the `spec_ready` kind, v5 the session link columns, v6 the return-on-attention columns and the `over_limit` kind, v7 drops the fixed lists for message channels and deploy methods (they come from the config), v8 the `refs` table, v9 the reply columns on messages (`expects_reply`, `last_nudge_at`, `next_chase`). Until you run it, commands and the hook refuse to run.
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours` and `roa_hurdle`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours` and `roa_hurdle`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 
