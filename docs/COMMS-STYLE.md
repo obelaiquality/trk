@@ -6,7 +6,7 @@ How trk's `draft` skill and `drafter` agent write messages for you. The goal: a 
 
 1. **Talk like the sender.** A colleague, not a report. Use contractions and short sentences. Open with the name and the point.
 2. **Say only what the reader does not know.** Do not explain how a thing works to the people who designed, approved or asked for it. Do not repeat their earlier points back to them. Do not answer a concern nobody raised in this thread.
-3. **One message, one ask.** End with one clear question that invites their input.
+3. **One message, one ask.** End with one clear question that invites their input. When one person has several open asks, send one message with all of them: see [Check before you ask](USER-GUIDE.md#check-before-you-ask).
 4. **Prose, not structure.** A status update is 1 to 3 short sentences, never a numbered list. Use a list only when the reader must act on 3 or more separate items. Support tickets may use numbered steps.
 5. **Short.** Chat: 2 to 5 sentences. Mail: under about 120 words, unless exact steps are needed.
 6. **No AI tells.** Avoid:

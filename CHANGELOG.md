@@ -4,6 +4,7 @@
 
 Upgrade: run `trk init` once on an existing database (schema 7 to 9). Until then the commands and the hook refuse to run.
 
+- Docs: a "check before you ask" rule for drafts and sweeps. The `draft` skill (and the `drafter` agent) verify each item with read-only access first, drop asks that are done, send one message per person, and mark older drafts `superseded`. The `sweep` and `autopilot` skills point to it; see the user guide. No schema or config change (the `superseded` message status already exists).
 - Docs: new `docs/COMMS-STYLE.md`, a human comms style for drafts (conversational, short, one ask, no AI tells, a check list, a before and after example). The `draft` skill and the `drafter` agent now read it and run its check list; a user voice sample file overrides it. No config key.
 - CLI, `trk doctor` warns when the last tick is more than 1 working day old or never ran. A warning shows as `warn`, is listed in `warnings` in the JSON, and does not change `ok` or the exit code. Tests: `tests/test_today_lint.py`.
 - CLI: new `trk today [--json] [--max N]`, your top actions for today (default 7) in five tiers: overdue, due today, blocked on me, ready draft, reply owed. Each object appears once. Read only.
