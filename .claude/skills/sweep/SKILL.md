@@ -26,7 +26,7 @@ A source entry may also give `ref_patterns` (a regex, or a host name that matche
 
 ## Steps
 
-1. **Snapshot the board.** `trk ls --json` (so findings map to workstream ids), `trk q needs_me --json` and `trk q review_rows --json`. Also run `trk spec --json` (read only) when any workstream has a local repo with `openspec/`, and report changes that are ready to archive.
+1. **Snapshot the board.** `trk misses` first: it lists the known blind spots (claims the user corrected before), so check those sources and kinds of claim first. Then `trk ls --json` (so findings map to workstream ids), `trk q needs_me --json`, `trk q review_rows --json` and `trk q checks_due --json` (refs whose last saved check is too old, oldest and never-checked first: read those first). Also run `trk spec --json` (read only) when any workstream has a local repo with `openspec/`, and report changes that are ready to archive.
 2. **Choose the sources.** Read `trk.config.json` (next to the database, or `$TRK_CONFIG`). If it has `sources_enabled`, read ONLY those; list every other connected source as "not enabled". An empty list means read nothing: say so and stop. To choose sources, use the `connect` skill.
 3. **Map roles to connected tools.** For each role, take the sources that fill it (`trk doctor --json`, key `roles`) and find each one among the tools in this session (match the source name against the server and tool names `/mcp` shows). The **Gaps** line separates two cases:
    - not configured: no `sources` entry has the role ("work_items: not configured; add roles to a sources entry");
@@ -35,7 +35,8 @@ A source entry may also give `ref_patterns` (a regex, or a host name that matche
 4. **Read (parallel, one message).** One `sweep-reader` subagent per connected source. Give each: the source and its roles, the time window (default: since the board's most recent `last_activity`, at most 7 days), the board JSON, the source's `ref_patterns` and `state_map`, and only that source's read and search tools. Ask for:
    - new facts and to-dos, as ingest JSON;
    - row-check evidence for its roles: for `outbound`, what the user sent or published since each row's `last_activity` (search with the row's keywords and its stakeholders); for the other roles, the current state of each ref the row names (find refs in the title, `next_step`, `status_text` and `details` with the source's `ref_patterns`).
-   Evidence comes back in the ingest key `evidence`: `{"ws": <id>, "role": "<role>", "source": "<source name>", "ref": "<ref, if any>", "url": "...", "summary": "<one line>", "proposed_state": "<the tool's state for a ref; done or closed for a row>"}`.
+   Evidence comes back in the ingest key `evidence`: `{"ws": <id>, "role": "<role>", "source": "<source name>", "ref": "<ref, if any>", "url": "...", "summary": "<one line>", "proposed_state": "<the tool's state for a ref; done or closed for a row>", "via": "<optional: the one call that fetched this ref>"}`.
+   Add `via` to an entry only when the reader fetched that exact ref itself (a get by id or key), and say how in `via`, for example `tracker_a get ABC-12`. A summary, an inference or a keyword search result is not a check: leave `via` out and the entry stays a proposal. Ingest saves a check only for an entry that has `via`, a `ref` and a `proposed_state`.
    Give each reader the exact `source` value to use in its entries: a name already in the config `sources` list. Ingest rejects any other name, and one bad entry rejects the whole file. If a source's read tool is not allowed to the subagent, read that source yourself. The orchestrator coordinates and delegates: see "Coordinate, do not do" in `CLAUDE.md`.
 5. **Merge** the results into one file in the scratchpad or `./.sweep/ingest.json` (keys allowed: events, items, workstreams, messages, sessions, runs, deploys, evidence). Drop duplicates of items already on the board. Drop anything about a parked workstream except an event.
 6. **Apply.** Show the user a summary of what will change (counts and the top items). Then run `trk ingest <file.json>`. On a validation error, fix the field and rerun; do not hand-edit the database. Ingest maps each ref's state through the source's `state_map` and records when it was checked. Evidence never changes a workstream's status.
@@ -45,6 +46,16 @@ A source entry may also give `ref_patterns` (a regex, or a host name that matche
 10. Once a week, run `trk learn --json`. If it lists a proposal, mention it once in the status (the sentence and the question). Never accept or dismiss it for the user; the Portfolio page has the buttons.
 11. Output the status table (use the `status` skill), then the **Gaps** line, then the "Proposed close" list.
 12. For each plain source that returned evidence, propose a source object once: its name, the roles it filled and a `state_map` built from the states the reader saw (`trk show` prints a ref's own word next to `unknown`). The user adds it to `trk.config.json`; never write the config yourself.
+
+## Save every check
+
+A check is a direct read of a source: a CLI command, an API call or a message read that you made yourself. Right after each one, save it:
+
+`trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>" [source=..] [kind=..]`
+
+For a ref already on the row, `source` and `kind` come from the stored row; for a new ref give both. `via` is required: without it `trk check` refuses. The command prints `old -> new (verdict)`. A verdict of `reopened` means a done or cancelled ref moved back to open: say so in the status. A subagent's summary or a keyword search is not a check: do not run `trk check` for it, and do not pass `via` for it in the ingest file. A ref that was never saved by a check shows in `trk q checks_due`.
+
+When the user corrects a claim you made, record it at once: `trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<already_done|missed_reply|stale_state|wrong_person|wrong_fact|other> source=<where it would have shown> [since=YYYY-MM-DD]`. Do not change any rule or limit because of a miss: `trk misses` only counts.
 
 ## Row check
 

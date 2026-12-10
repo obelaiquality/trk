@@ -340,7 +340,7 @@ class TestConfig(Base):
     def test_view_names(self):
         self.assertEqual(sorted(self.m.view_names()), sorted(
             ['needs_me', 'my_backlog', 'due_soon', 'stale', 'waiting_on_others', 'drafts_pending', 'sent_no_reply', 'parked',
-             'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws', 'autopilot', 'review_rows']))
+             'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws', 'autopilot', 'review_rows', 'checks_due']))
 
 
 class TestCli(Base):
@@ -424,7 +424,7 @@ class TestCli(Base):
         self.assertTrue(any(r['subject'] == 'Hi' and r['age_days'] == 0 for r in snr))
         for v in self.m.view_names():
             self.assertEqual(self.run_cli('q', v, '--json')[0], 0, v)
-        self.assertEqual(len(self.m.view_names()), 14)
+        self.assertEqual(len(self.m.view_names()), 15)
 
     def test_needs_me_and_my_backlog_definitions(self):
         m, run = self.m, self.run_cli

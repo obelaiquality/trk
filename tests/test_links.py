@@ -745,14 +745,14 @@ class TestMigration(Base):
         db.close()
         cli._cols_cache.clear()
         out = self.ok('init')
-        self.assertIn('schema v9', out)
+        self.assertIn('schema v10', out)
         self.assertIn('was v4', out)
         row = self.q('SELECT * FROM sessions')[0]
         self.assertEqual((row['session_id'], row['title'], row['tokens'], row['item_id'], row['cwd'], row['branch'], row['link_source']),
                          ('keep-me', 'old row', 42, None, None, None, None))
         self.assertIn('ix_ses_item', [r['name'] for r in self.q("SELECT name FROM sqlite_master WHERE type='index'")])
-        self.assertIn('schema v9', self.ok('init'))  # idempotent
-        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 9)
+        self.assertIn('schema v10', self.ok('init'))  # idempotent
+        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 10)
 
     def test_link_source_is_checked_by_the_write_path(self):
         self.ok('add', 'session', 'session_id=s-1')

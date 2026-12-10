@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
@@ -53,6 +53,9 @@ ENUMS = {
     ('events', 'kind'): ['note', 'status', 'field', 'created', 'closed', 'sent', 'reply', 'deploy', 'decision', 'import'],
     ('refs', 'kind'): ['work_item', 'change', 'doc', 'message', 'meeting'],
     ('refs', 'state'): ['open', 'in_review', 'blocked', 'done', 'cancelled', 'unknown'],
+    ('checks', 'verdict'): ['first', 'confirmed', 'changed', 'reopened'],
+    ('misses', 'type'): ['already_done', 'missed_reply', 'stale_state', 'wrong_person', 'wrong_fact', 'other'],
+    ('misses', 'caught_by'): ['user', 'check'],
 }
 # Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
 # a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
@@ -77,7 +80,7 @@ TABLES = {
     'ref': ('refs', 'id'), 'refs': ('refs', 'id'),
 }
 ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', 'decisions', 'dependencies',
-              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'events', 'notes']
+              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'checks', 'misses', 'events', 'notes']
 DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
              'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
              'snooze_until', 'next_chase'}
@@ -94,6 +97,7 @@ DEFAULT_DEPLOY_METHODS = ['merge', 'pipeline', 'manual', 'other']
 DEFAULT_APPROVAL_TYPES = ['legal', 'privacy', 'security', 'manager', 'owner', 'finance', 'other']
 # (table, column) -> config key: these enums come from the config, checked in Python at write time
 CONFIG_ENUMS = {('workstreams', 'category'): 'categories', ('items', 'source'): 'sources', ('refs', 'source'): 'sources',
+                ('misses', 'source'): 'sources',
                 ('approvals', 'type'): 'approval_types', ('messages', 'channel'): 'channels',
                 ('deploys', 'method'): 'deploy_methods'}
 # abstract category marks (drawn in ui/icons.js): the app picks one by the category's position; a stored choice
@@ -249,7 +253,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -258,8 +262,17 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': []}
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [],
+           'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
+        if k == 'check_days':
+            kinds = ['default'] + ENUMS[('refs', 'kind')]
+            if not isinstance(v, dict) or any(x not in kinds for x in v) or not all(
+                    isinstance(d, int) and not isinstance(d, bool) and 1 <= d <= 365 for d in v.values()):
+                raise TrkError('config: check_days must map %s to a number of days (1 to 365)' % ', '.join(kinds))
+            base = v.get('default', REVIEW_DAYS)
+            cfg[k] = {x: v.get(x, base) for x in kinds}
+            continue
         if k == 'sources':
             cfg['sources'], cfg['source_defs'] = parse_sources(v)
             continue
@@ -801,7 +814,27 @@ def ddl_v9(db):
             db.execute('ALTER TABLE messages ADD COLUMN %s %s' % (col, ddl))
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9}
+def ddl_v10(db):
+    """v10: checks (one append-only row per direct read of a ref) and misses (a wrong claim the user corrected). The free
+    text (via, claim, truth) stays in these tables, never in events. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS checks(
+ id INTEGER PRIMARY KEY, ts %s, ws_id INTEGER NOT NULL REFERENCES workstreams(id), ref_id INTEGER NOT NULL REFERENCES refs(id),
+ ref TEXT NOT NULL, prev_state TEXT, state TEXT NOT NULL, raw_state TEXT, verdict TEXT NOT NULL %s,
+ via TEXT NOT NULL, actor TEXT, session_id TEXT)""" % (ts, chk('checks', 'verdict')))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_checks_ref ON checks(ref_id, ts)')
+    db.execute('CREATE INDEX IF NOT EXISTS ix_checks_ws ON checks(ws_id)')
+    for ev in ('UPDATE', 'DELETE'):
+        db.execute("CREATE TRIGGER IF NOT EXISTS tg_checks_%s BEFORE %s ON checks BEGIN "
+                   "SELECT RAISE(ABORT, 'checks is append-only'); END" % (ev.lower(), ev))
+    db.execute("""CREATE TABLE IF NOT EXISTS misses(
+ id INTEGER PRIMARY KEY, ts %s, ws_id INTEGER NOT NULL REFERENCES workstreams(id), item_id INTEGER REFERENCES items(id),
+ claim TEXT NOT NULL, truth TEXT NOT NULL, type TEXT NOT NULL %s, source TEXT NOT NULL, since TEXT, days_wrong INTEGER,
+ caught_by TEXT NOT NULL DEFAULT 'user' %s, actor TEXT, session_id TEXT)""" % (ts, chk('misses', 'type'), chk('misses', 'caught_by')))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_misses_ws ON misses(ws_id)')
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10}
 
 
 def migrate(db):
@@ -1076,7 +1109,7 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
     actor = actor or default_actor()
     session = session or default_session()
     fields = clean_fields(db, table, fields, allow=('id',) if table == 'workstreams' else ())
-    pk = TABLES_PK[table]
+    pk = TABLES_PK.get(table) or LOG_PK[table]
     if table == 'workstreams':
         if not fields.get('title'):
             raise TrkError('title is required')
@@ -1128,6 +1161,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
 TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders': 'id', 'approvals': 'id', 'refs': 'id',
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
+# written only by trk check, ingest evidence with via and trk miss: not in TABLES, so trk add and trk set cannot reach them
+LOG_PK = {'checks': 'id', 'misses': 'id'}
 
 
 def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
@@ -1253,6 +1288,11 @@ def views(db=None):
     review_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - REVIEW_DAYS * 86400))
     p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts, 'review': add_days(-REVIEW_DAYS), 'review_ts': review_ts,
          'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
+    kinds = ['default'] + ENUMS[('refs', 'kind')]
+    limits = config()['check_days'] if db is not False else {k: REVIEW_DAYS for k in kinds}  # names only: no config lookup
+    for k in kinds:
+        p['cdd_' + k] = limits[k]
+        p['cdc_' + k] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - limits[k] * 86400))
     V = {}
     # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
     # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, or a date inside the window) vs the rest.
@@ -1335,6 +1375,22 @@ SELECT * FROM (
   FROM workstreams v) x ON x.id=w.id
  WHERE NOT %s AND NOT (w.next_review IS NOT NULL AND w.next_review > :today)
 ) WHERE reason <> '' ORDER BY priority, last_activity IS NOT NULL, last_activity, id""" % HIDDEN_SQL, {})
+    # checks_due: refs that are not settled (done or cancelled) on live, unparked rows, whose last saved check (the checks
+    # table, by trk check or ingest evidence with via) is older than the limit for their kind, or that have none. A proposal
+    # without via does not count as a check. Limits: config check_days (per kind, plus default), else REVIEW_DAYS.
+    # Oldest first, never-checked first of all.
+    def by_kind(prefix):
+        return 'CASE r.kind ' + ' '.join("WHEN '%s' THEN :%s%s" % (k, prefix, k) for k in kinds[1:]) + ' ELSE :%sdefault END' % prefix
+    V['checks_due'] = ("""
+SELECT * FROM (
+ SELECT r.id AS id, r.ws_id AS ws_id, w.title AS title, COALESCE(w.priority,'P3') AS priority, r.ref AS ref, r.kind AS kind,
+  r.source AS source, r.state AS state, r.raw_state AS raw_state, x.last_checked AS last_checked,
+  CASE WHEN x.last_checked IS NULL THEN NULL ELSE CAST(julianday('now') - julianday(x.last_checked) AS INTEGER) END AS age_days,
+  %s AS limit_days
+ FROM refs r JOIN workstreams w ON w.id=r.ws_id
+ LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
+ WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
+) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -3061,6 +3117,205 @@ def timeline_when(ts, this_year=None):
     return '%s %d %s%s %s' % (time.strftime('%a', t), t.tm_mday, time.strftime('%b', t), year, time.strftime('%H:%M', t))
 
 
+# ---------------------------------------------------------------- saved checks and recorded misses
+
+CHECK_KEYS = ('state', 'via', 'source', 'kind', 'url', 'title')
+MISS_KEYS = ('truth', 'type', 'source', 'item', 'since', 'caught_by')
+MISS_MIN = 5  # below this many misses, `trk misses` lists them and ranks nothing: a count this small is noise
+
+
+def short_text(name, v, n):
+    """One line of required text, at most n characters (line breaks become spaces)."""
+    v = plain(v).strip() if isinstance(v, str) else ''
+    if not v:
+        raise TrkError('%s is required' % name)
+    if len(v) > n:
+        raise TrkError('%s is too long (%d characters at most)' % (name, n))
+    return v
+
+
+def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=None, actor=None, session=None, log=True,
+                 adopt_source=False):
+    """Save one direct read of a ref. Caller owns the transaction. Adds the ref when it is new (then source and kind are
+    needed), else updates its state, raw_state and checked_at through update_row; then appends one row to `checks`.
+    Verdict: reopened (a finished ref moved back to unfinished), else first (no check saved before), confirmed (same state),
+    changed. Returns {check_id, ref_id, prev, state, verdict}. via is what makes it a check: how the source was read.
+    A source or kind that differs from the stored ref is refused (a typo at the command line), unless adopt_source: ingest
+    evidence names the source it read, so it replaces the stored source (as evidence without via always did)."""
+    actor = actor or default_actor()
+    session = session or default_session()
+    via = short_text('via', via, 200)
+    raw = short_text('state', raw, 100)
+    ref = short_text('ref', ref, 200)
+    if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (ws,)).fetchone():
+        raise TrkError('workstream %s not found' % ws)
+    source = (source or '').strip() or None
+    kind = (kind or '').strip() or None
+    if source and source not in config()['sources']:
+        raise TrkError('source %r is not in the config sources (%s)' % (source, ', '.join(config()['sources'])))
+    old = db.execute('SELECT * FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+    if old:
+        for name, given in (('source', source), ('kind', kind)):
+            if given and old[name] and given != old[name] and not (adopt_source and name == 'source'):
+                raise TrkError('ref %s is stored with %s %s, not %s (change it first: trk set ref:%d %s=%s)'
+                               % (ref, name, old[name], given, old['id'], name, given))
+        state = normalise_state(source or old['source'], raw)
+        f = {'state': state, 'raw_state': raw, 'checked_at': now_ts()}
+        for name, given in (('source', source), ('kind', kind), ('url', url), ('title', title)):
+            if given and (not old[name] or (adopt_source and name == 'source')):
+                f[name] = given.strip()
+        update_row(db, 'refs', old['id'], f, actor, session, event=False)
+        ref_id, prev = old['id'], old['state']
+    else:
+        if not source or not kind:
+            raise TrkError('ref %s is not on workstream %s yet: to add it, give source= and kind= (%s)'
+                           % (ref, ws, ', '.join(ENUMS[('refs', 'kind')])))
+        state = normalise_state(source, raw)
+        f = {'ws_id': ws, 'ref': ref, 'kind': kind, 'source': source, 'state': state, 'raw_state': raw, 'checked_at': now_ts()}
+        for name, given in (('url', url), ('title', title)):
+            if given and given.strip():
+                f[name] = given.strip()
+        ref_id, prev = create_row(db, 'refs', f, actor, session, event=False), None
+    first = db.execute('SELECT count(*) FROM checks WHERE ref_id=?', (ref_id,)).fetchone()[0] == 0
+    if prev in REF_DONE and state not in REF_DONE:
+        verdict = 'reopened'
+    elif first:
+        verdict = 'first'
+    else:
+        verdict = 'confirmed' if state == prev else 'changed'
+    cid = create_row(db, 'checks', {'ws_id': ws, 'ref_id': ref_id, 'ref': ref, 'prev_state': prev, 'state': state,
+                                    'raw_state': raw, 'verdict': verdict, 'via': via, 'actor': actor, 'session_id': session},
+                     actor, session, event=False)
+    if log:
+        # no via or tool text in an event: redacted exports keep events. A confirmed check is a field-level event (the
+        # timeline hides it by default); anything else is a note.
+        add_event(db, ws, None, actor, session, 'field' if verdict == 'confirmed' else 'note',
+                  'check %s: %s -> %s (%s)' % (trunc(ref, 60), prev or 'new', state, verdict))
+    return {'check_id': cid, 'ref_id': ref_id, 'prev': prev, 'state': state, 'verdict': verdict}
+
+
+def cmd_check(args):
+    usage = 'usage: trk check <ws> <ref> state="<the tool\'s own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]'
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if len(pos) < 2 or not is_id(pos[0]):
+        raise UsageError(usage)
+    f = kv(pos[2:])
+    bad = set(f) - set(CHECK_KEYS)
+    if bad:
+        raise UsageError('unknown field(s) %s; %s' % (', '.join(sorted(bad)), usage))
+    if not (f.get('via') or '').strip():
+        raise TrkError('a check needs via="<how you read the source>": a direct read (a CLI command, an API call, a message '
+                       'read). A summary from a subagent or a keyword search is not a check.')
+    if not (f.get('state') or '').strip():
+        raise TrkError('a check needs state="<the tool\'s own word>"')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        r = record_check(db, int(pos[0]), pos[1], f['state'], f['via'], f.get('source'), f.get('kind'), f.get('url'),
+                         f.get('title'), actor, session)
+        raw = db.execute('SELECT raw_state FROM checks WHERE id=?', (r['check_id'],)).fetchone()[0]
+    print('ok check %d: %s %s -> %s%s (%s)' % (r['check_id'], trunc(pos[1], 60), r['prev'] or 'new', r['state'],
+                                              ' [%s]' % trunc(raw, 40) if raw != r['state'] else '', r['verdict']))
+
+
+def cmd_miss(args):
+    usage = ('usage: trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<%s> source=<where it would have shown> '
+             '[item=<id>] [since=YYYY-MM-DD] [caught_by=%s]' % ('|'.join(ENUMS[('misses', 'type')]), '|'.join(ENUMS[('misses', 'caught_by')])))
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if len(pos) < 2 or not is_id(pos[0]):
+        raise UsageError(usage)
+    f = kv(pos[2:])
+    bad = set(f) - set(MISS_KEYS)
+    if bad:
+        raise UsageError('unknown field(s) %s; %s' % (', '.join(sorted(bad)), usage))
+    claim = short_text('claim', pos[1], 500)
+    truth = short_text('truth', f.get('truth'), 500)
+    for k in ('type', 'source'):
+        if not (f.get(k) or '').strip():
+            raise UsageError('a miss needs %s=; %s' % (k, usage))
+    ws = int(pos[0])
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (ws,)).fetchone():
+            raise TrkError('workstream %d not found' % ws)
+        item = f.get('item')
+        if item is not None:
+            if not is_id(item) or not db.execute('SELECT 1 FROM items WHERE id=? AND ws_id=?', (int(item), ws)).fetchone():
+                raise TrkError('item %r is not an item of workstream %d' % (item, ws))
+            item = int(item)
+        row = {'ws_id': ws, 'item_id': item, 'claim': claim, 'truth': truth, 'type': f['type'].strip(),
+               'source': f['source'].strip(), 'caught_by': (f.get('caught_by') or 'user').strip(), 'actor': actor, 'session_id': session}
+        since = (f.get('since') or '').strip()
+        if since:
+            row['since'] = since
+            row = clean_fields(db, 'misses', row)  # validates the date, the type, the source and caught_by
+            if row['since'] > today():
+                raise TrkError('since: %s is in the future' % row['since'])
+            row['days_wrong'] = (parse_date(today()) - parse_date(row['since'])).days
+        new = create_row(db, 'misses', row, actor, session, event=False)
+        # the claim and the truth stay in the misses table: events are kept by a redacted export
+        add_event(db, ws, item, actor, session, 'note', 'miss %d (%s, source: %s%s)' % (
+            new, row['type'], row['source'], ', %d days wrong' % row['days_wrong'] if 'days_wrong' in row else ''))
+    print('ok miss %d (%s)' % (new, row['type']))
+
+
+def misses_report(db):
+    """Plain counts of the recorded misses. Rankings (by type, source, week) only from MISS_MIN misses on."""
+    import datetime
+    rows = [dict(r) for r in db.execute('SELECT * FROM misses ORDER BY id')]
+
+    def tally(keyf, order):
+        d = {}
+        for r in rows:
+            e = d.setdefault(keyf(r), {'count': 0, 'user': 0, 'check': 0})
+            e['count'] += 1
+            e[r['caught_by']] += 1
+        return [dict(key=k, **v) for k, v in sorted(d.items(), key=order)]
+
+    def week(r):
+        d = parse_date(r['ts'][:10])
+        return (d - datetime.timedelta(days=d.weekday())).isoformat()
+    ranked = len(rows) >= MISS_MIN
+    recent = [{k: r[k] for k in ('id', 'ws_id', 'item_id', 'type', 'source', 'claim', 'truth', 'since', 'days_wrong', 'caught_by')}
+              for r in rows[::-1][:MISS_MIN]]
+    for rec, r in zip(recent, rows[::-1]):
+        rec['date'] = r['ts'][:10]
+    return {'total': len(rows), 'ranked': ranked, 'min_for_ranking': MISS_MIN,
+            'by_type': tally(lambda r: r['type'], lambda kv_: (-kv_[1]['count'], kv_[0])) if ranked else [],
+            'by_source': tally(lambda r: r['source'], lambda kv_: (-kv_[1]['count'], kv_[0])) if ranked else [],
+            'by_week': tally(week, lambda kv_: kv_[0])[::-1] if ranked else [], 'recent': recent}
+
+
+def cmd_misses(args):
+    pos, opts = parse(args, bools=('json',))
+    if pos:
+        raise UsageError('usage: trk misses [--json]')
+    rep = misses_report(connect())
+    if opts.get('json'):
+        return jprint(rep)
+    if not rep['total']:
+        print('No misses recorded yet. When the user corrects a claim, record it: trk miss <ws> "<claim>" truth=.. type=.. source=..')
+        return
+    if rep['ranked']:
+        print('Known blind spots (%d misses). Check these first, before you report.' % rep['total'])
+        for title, key, rows in (('By type', 'type', rep['by_type']), ('By source (where the answer was)', 'source', rep['by_source']),
+                                 ('By week (week starting Monday, newest first)', 'week', rep['by_week'])):
+            print('\n%s:' % title)
+            for r in rows:
+                print('  %-16s %3d  (user %d, check %d)' % (r['key'], r['count'], r['user'], r['check']))
+        print('\nLast %d:' % len(rep['recent']))
+    else:
+        print('%d miss%s recorded. Rankings start at %d, so no pattern is shown yet. Check these first:\n'
+              % (rep['total'], '' if rep['total'] == 1 else 'es', MISS_MIN))
+    for r in rep['recent']:
+        print('  m%d %s ws %d%s, %s, source %s, caught by %s%s' % (
+            r['id'], r['date'], r['ws_id'], ' item %d' % r['item_id'] if r['item_id'] else '', r['type'], plain(r['source']),
+            r['caught_by'], ', wrong %d days' % r['days_wrong'] if r['days_wrong'] is not None else ''))
+        print('      claimed: %s' % trunc(r['claim'], 200))
+        print('      truth:   %s' % trunc(r['truth'], 200))
+
+
 def cmd_timeline(args):
     pos, opts = parse(args, bools=('all', 'json'))
     if len(pos) != 1:
@@ -3298,6 +3553,11 @@ def board_export(db, redact=False):
             r.pop('result_path', None)
         for r in out['refs']:
             r.pop('url', None)
+        for r in out['checks']:
+            r.pop('via', None)
+        for r in out['misses']:
+            r.pop('claim', None)
+            r.pop('truth', None)
     return out
 
 
@@ -3574,7 +3834,7 @@ def _ingest_rows(db, data, actor, session):
     return n
 
 
-EVIDENCE_KEYS = {'ws', 'role', 'source', 'ref', 'url', 'title', 'summary', 'proposed_state'}
+EVIDENCE_KEYS = {'ws', 'role', 'source', 'ref', 'url', 'title', 'summary', 'proposed_state', 'via'}
 
 
 def ingest_evidence(db, ev, actor, session):
@@ -3593,7 +3853,7 @@ def ingest_evidence(db, ev, actor, session):
     for k in ('source', 'summary'):
         if not isinstance(ev.get(k), str) or not ev[k].strip():
             raise TrkError('ingest: evidence needs %s (text)' % k)
-    for k in ('ref', 'url', 'title', 'proposed_state'):
+    for k in ('ref', 'url', 'title', 'proposed_state', 'via'):
         if ev.get(k) is not None and not isinstance(ev[k], str):
             raise TrkError('ingest: evidence %s must be text' % k)
     if APPROVAL_MARK in ev['summary']:
@@ -3603,7 +3863,17 @@ def ingest_evidence(db, ev, actor, session):
         raise TrkError('ingest: evidence source %r is not in the config sources (%s)' % (src, ', '.join(config()['sources'])))
     proposed = (ev.get('proposed_state') or '').strip() or None
     ref = (ev.get('ref') or '').strip() or None
-    if ref:
+    if ev.get('via') is not None:
+        # via says the reader fetched this ref itself: the evidence is a saved check, not a proposal
+        if not ev['via'].strip() or not ref or not proposed:
+            raise TrkError('ingest: evidence via needs a ref, a proposed_state and a via that is not blank')
+        known = db.execute('SELECT source FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+        old_src = known['source'] if known else None
+        res = record_check(db, ws, ref, proposed, ev['via'], src, None if known else ROLES[role], ev.get('url'), ev.get('title'),
+                            actor, session, log=False, adopt_source=True)
+        text = 'evidence (%s, %s) %s: %s [%s, %s%s]' % (role, src, ref, summary, res['state'], res['verdict'],
+                                                      ', source was %s' % old_src if old_src and old_src != src else '')
+    elif ref:
         f = {'kind': ROLES[role], 'source': src, 'checked_at': now_ts()}
         for k in ('url', 'title'):
             if (ev.get(k) or '').strip():
@@ -4564,9 +4834,11 @@ USAGE = """usage: trk <command> [args]
   work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
+  check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..] (save one direct read of a ref)
+  miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
@@ -4574,7 +4846,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
             'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
-            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge}
+            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
 
 
 def main(argv=None):
