@@ -170,7 +170,7 @@ class Check(Base):
     def test_the_ref_row_is_written_through_the_normal_path(self):
         self.add_ref()
         self.run_sql("UPDATE refs SET checked_at='2026-01-01T00:00:00Z'")
-        self.check(state='Closed', via='tracker_a get ABC-1', *())
+        self.check(state='Closed', via='tracker_a get ABC-1')
         r = self.q('SELECT * FROM refs')[0]
         self.assertEqual((r['state'], r['raw_state'], r['source'], r['kind']), ('done', 'Closed', 'tracker_a', 'work_item'))
         self.assertGreater(r['checked_at'], '2026-01-01T00:00:00Z')
@@ -316,10 +316,15 @@ class Ingest(Base):
         self.ingest([self.ev(via='x', role='changes', proposed_state='Closed')])
         self.assertEqual(self.q('SELECT kind, state FROM refs')[0], {'kind': 'work_item', 'state': 'done'})
 
-    def test_a_different_source_for_a_known_ref_is_refused(self):
-        self.add_ref()
-        self.ingest([self.ev(via='x', source='code_host', proposed_state='merged')], code=1)
-        self.assertEqual(len(self.checks()), 1)
+    def test_ingest_takes_the_source_it_names_for_a_known_ref(self):
+        self.ok('add', 'ref', '1', 'ref=ABC-1', 'kind=work_item', 'state=open', 'source=me')      # added by hand
+        self.ingest([self.ev(via='x')])
+        self.assertEqual(self.q('SELECT source, state FROM refs')[0], {'source': 'tracker_a', 'state': 'open'})
+        self.assertEqual([c['verdict'] for c in self.checks()], ['first'])
+        self.assertTrue([e for e in self.q('SELECT text FROM events') if '[open, first, source was me]' in e['text']])
+        self.ingest([self.ev(via='x', source='code_host', proposed_state='merged')])               # normalised by the new source
+        self.assertEqual(self.q('SELECT source, state FROM refs')[0], {'source': 'code_host', 'state': 'done'})
+        self.assertEqual(len(self.checks()), 2)
 
     def test_url_and_title_are_kept_for_a_new_ref(self):
         self.ingest([self.ev(via='x', url='https://tracker.example.org/ABC-1', title='A title')])

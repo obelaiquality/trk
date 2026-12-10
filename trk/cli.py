@@ -3134,11 +3134,14 @@ def short_text(name, v, n):
     return v
 
 
-def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=None, actor=None, session=None, log=True):
+def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=None, actor=None, session=None, log=True,
+                 adopt_source=False):
     """Save one direct read of a ref. Caller owns the transaction. Adds the ref when it is new (then source and kind are
     needed), else updates its state, raw_state and checked_at through update_row; then appends one row to `checks`.
     Verdict: reopened (a finished ref moved back to unfinished), else first (no check saved before), confirmed (same state),
-    changed. Returns {check_id, ref_id, prev, state, verdict}. via is what makes it a check: how the source was read."""
+    changed. Returns {check_id, ref_id, prev, state, verdict}. via is what makes it a check: how the source was read.
+    A source or kind that differs from the stored ref is refused (a typo at the command line), unless adopt_source: ingest
+    evidence names the source it read, so it replaces the stored source (as evidence without via always did)."""
     actor = actor or default_actor()
     session = session or default_session()
     via = short_text('via', via, 200)
@@ -3153,13 +3156,13 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
     old = db.execute('SELECT * FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
     if old:
         for name, given in (('source', source), ('kind', kind)):
-            if given and old[name] and given != old[name]:
+            if given and old[name] and given != old[name] and not (adopt_source and name == 'source'):
                 raise TrkError('ref %s is stored with %s %s, not %s (change it first: trk set ref:%d %s=%s)'
                                % (ref, name, old[name], given, old['id'], name, given))
         state = normalise_state(source or old['source'], raw)
         f = {'state': state, 'raw_state': raw, 'checked_at': now_ts()}
         for name, given in (('source', source), ('kind', kind), ('url', url), ('title', title)):
-            if given and not old[name]:
+            if given and (not old[name] or (adopt_source and name == 'source')):
                 f[name] = given.strip()
         update_row(db, 'refs', old['id'], f, actor, session, event=False)
         ref_id, prev = old['id'], old['state']
@@ -3864,10 +3867,12 @@ def ingest_evidence(db, ev, actor, session):
         # via says the reader fetched this ref itself: the evidence is a saved check, not a proposal
         if not ev['via'].strip() or not ref or not proposed:
             raise TrkError('ingest: evidence via needs a ref, a proposed_state and a via that is not blank')
-        known = db.execute('SELECT 1 FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+        known = db.execute('SELECT source FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+        old_src = known['source'] if known else None
         res = record_check(db, ws, ref, proposed, ev['via'], src, None if known else ROLES[role], ev.get('url'), ev.get('title'),
-                            actor, session, log=False)
-        text = 'evidence (%s, %s) %s: %s [%s, %s]' % (role, src, ref, summary, res['state'], res['verdict'])
+                            actor, session, log=False, adopt_source=True)
+        text = 'evidence (%s, %s) %s: %s [%s, %s%s]' % (role, src, ref, summary, res['state'], res['verdict'],
+                                                      ', source was %s' % old_src if old_src and old_src != src else '')
     elif ref:
         f = {'kind': ROLES[role], 'source': src, 'checked_at': now_ts()}
         for k in ('url', 'title'):
