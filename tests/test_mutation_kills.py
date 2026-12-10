@@ -683,10 +683,10 @@ class TestViews(Base):
     def test_view_names(self):
         self.assertEqual(sorted(cli.view_names()), sorted(['needs_me', 'my_backlog', 'due_soon', 'stale', 'waiting_on_others', 'drafts_pending',
                                                             'sent_no_reply', 'parked', 'approvals_pending', 'commitments_open', 'decisions_open', 'cost_by_ws',
-                                                            'autopilot', 'review_rows']))
+                                                            'autopilot', 'review_rows', 'checks_due']))
         db = cli.connect()
         try:
-            with self.assertRaisesRegex(UsageError, r"^unknown view 'zzz'; views: approvals_pending autopilot commitments_open cost_by_ws "):
+            with self.assertRaisesRegex(UsageError, r"^unknown view 'zzz'; views: approvals_pending autopilot checks_due commitments_open cost_by_ws "):
                 cli.run_view(db, 'zzz')
         finally:
             db.close()

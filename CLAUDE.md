@@ -34,7 +34,9 @@ trk today [--json] [--max N]                        your top actions for today (
 trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, old drafts)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
-trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows
+trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due
+trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
+trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
@@ -54,6 +56,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 6. Check the board (`trk q needs_me`, then the last messages on the relevant connectors) before claiming a status or that something was "not sent".
 7. Do small tracker upkeep without asking (close finished items, fix a status, add a note). Ask before anything that reaches another person or removes data.
 8. Test each live row against the evidence, not only the sources (the row check in the `sweep` skill; `trk q review_rows`). `done` is delivered work; `closed` is superseded, dropped or taken over, with the reason in `status_reason`.
+9. Save every direct read: right after you read a ref at its source, run `trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>"`. A subagent's summary or a keyword search is not a check. Start a sweep or a status with `trk misses` and `trk q checks_due`. When the user corrects a claim you made, run `trk miss`.
 
 ## Delegation
 

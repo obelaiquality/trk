@@ -63,6 +63,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 | `decisions_open` | Decisions not made yet. |
 | `cost_by_ws` | Tokens, AI cost and days per workstream. |
 | `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
+| `checks_due` | Refs that are not settled (not `done` or `cancelled`) on live, unparked rows, whose last saved check is older than the limit for their kind, or that were never checked. Never-checked first, then oldest. Columns: `ref`, `kind`, `source`, `state`, `last_checked`, `age_days`, `limit_days`. The limit is 7 days unless the config key `check_days` says otherwise. Only a saved check counts (see [Saved checks](#saved-checks-and-recorded-misses)); a state set by hand or proposed by ingest without `via` does not. Command line only. |
 | `review_rows` | Live workstreams that need a row check (see [Row check](#row-check)). The `reason` column names each cause: `idle`, `items all closed`, `refs all closed`, `refs partly closed`, `ref not checked`, `next step unchanged`. `open_refs` lists the refs that are not closed. Snoozed rows are left out. Command line only for now: the app's sidebar does not list it. |
 
 "Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
@@ -138,7 +139,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk timeline <ws-id> [--all] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
-| `trk export --json [--redact]` | The whole board as JSON on stdout. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, and draft file paths. |
+| `trk export --json [--redact]` | The whole board as JSON on stdout, including `checks` and `misses`. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, draft file paths, ref URLs, and the free text of checks and misses (`via`, `claim`, `truth`). |
 | `trk ui [--port 7317] [--open] [--url]` | Serve the app on 127.0.0.1. `--url` prints the sign-in link and exits. |
 | `trk tick [--dry-run] [--json] [--record]` | Check the board and refresh the suggestions (see [Autopilot](#autopilot)). `--dry-run` shows what it would do and writes nothing. `--record` also stores the current UTC time in the note `autopilot.last_run`; `--json` includes `last_run` (that note, or null) and `sources_enabled` (from the config, or null). |
 | `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
@@ -153,6 +154,9 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk lint [--json] [--draft-days N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
+| `trk check <ws> <ref> state="<the tool's own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]` | Save one direct read of a ref (see [Saved checks](#saved-checks-and-recorded-misses)). Prints `ok check 12: ABC-1 open -> done [Closed] (changed)`. `via` is required. For a ref already on the row, `source` and `kind` come from the stored row; a new ref needs both. Needs no network. |
+| `trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user\|check]` | Record a claim the user corrected. Types: `already_done`, `missed_reply`, `stale_state`, `wrong_person`, `wrong_fact`, `other`. Prints `ok miss 3 (stale_state)`. |
+| `trk misses [--json]` | The known blind spots: counts by type, source and week (split by who caught it), most frequent first, and the last 5 claims. Read only. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
@@ -202,7 +206,7 @@ For the full column list see [ARCHITECTURE.md](ARCHITECTURE.md).
 }
 ```
 
-`evidence` holds row-check findings. `ws`, `role` (`outbound`, `work_items`, `changes`, `docs`, `calendar`), `source` (a name in the config `sources`) and `summary` are required. With a `ref`, the ref is added or updated: its kind comes from the role, `proposed_state` (the tool's own word) goes through the source's `state_map` (a normalised state passes as is; an unmapped word becomes `unknown` and is kept in `raw_state`), and `checked_at` is set to now. Without a `ref`, `proposed_state` may only be `done` or `closed`, and it is logged as a note: a proposal for you, never a change. Each entry also adds a note event with the summary.
+`evidence` holds row-check findings. `ws`, `role` (`outbound`, `work_items`, `changes`, `docs`, `calendar`), `source` (a name in the config `sources`) and `summary` are required. With a `ref`, the ref is added or updated: its kind comes from the role, `proposed_state` (the tool's own word) goes through the source's `state_map` (a normalised state passes as is; an unmapped word becomes `unknown` and is kept in `raw_state`), and `checked_at` is set to now. Without a `ref`, `proposed_state` may only be `done` or `closed`, and it is logged as a note: a proposal for you, never a change. Each entry also adds a note event with the summary. An optional `via` (text) says you fetched this exact ref yourself, for example `"via": "tracker_a get ABC-12"`: the entry is then saved as a check (see [Saved checks](#saved-checks-and-recorded-misses)). `via` needs a `ref` and a `proposed_state`. Without `via` nothing changes: the entry stays a proposal and saves no check.
 
 All keys are optional. Anything unknown fails the whole file and nothing is applied. Items are matched by `id`, or by workstream plus title, and updated; otherwise they are inserted. Messages match by `id` or by `body_path` plus subject. A workstream id that does not exist is created only if `set` has a `title`.
 
@@ -224,7 +228,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "work_classes": {"opus": ["triage", "design"], "sonnet": ["draft", "docs"]},
   "roa_hour_value": 100,
   "roa_budget_hours": 20,
-  "roa_hurdle": 1.0
+  "roa_hurdle": 1.0,
+  "check_days": {"default": 7, "change": 2}
 }
 ```
 
@@ -241,6 +246,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `work_classes` | Which work classes go to which model for `trk route`. Keys are `haiku`, `sonnet`, `opus` and `fable`; each is a list of class names. A tier's list replaces the default list for that tier. | See the class table below |
 | `roa_hour_value` | What one of your hours is worth, in the same units as an item's worth. A number above zero. | 100 |
 | `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
+| `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 
@@ -331,6 +337,33 @@ Readers return what they find in the ingest key `evidence` (see [Ingest file](#i
 
 **No connectors?** Add refs and states by hand: `trk add ref 4 ref=ABC-12 kind=work_item state=open source=me`, then `trk set ref:1 state=done` when it is done (a state you give counts as checked now). Or put an ingest file with `evidence` together from a folder of notes.
 
+### Saved checks and recorded misses
+
+A sweep reads sources but, without this, does not keep what it read: refs go stale and the next sweep starts from nothing. Two commands fix that.
+
+**`trk check`.** A check is a direct read of a source that you made yourself: a CLI command, an API call, a message read. Right after the read, save it:
+
+```
+trk check 4 ABC-12 state="In Progress" via="tracker_a get ABC-12" source=tracker_a kind=work_item
+trk check 4 ABC-12 state="Closed" via="tracker_a get ABC-12"
+```
+
+The state goes through the same path as ingest (the source's `state_map`), `checked_at` is set, and one row is appended to the `checks` table: ref, previous state, new state, a verdict, `via`, actor, session and time. The verdict is `first` (no check saved before), `confirmed` (same state), `changed`, or `reopened` (a `done` or `cancelled` ref moved back to an open state, including to `unknown`). `trk check` needs no network and refuses without `via`. It refuses an unknown workstream, an unknown source, a `source` or `kind` that differs from the stored ref, and an unknown ref given without `source=` and `kind=`. A subagent's summary or a keyword search is not a check. The `checks` table cannot be updated or deleted.
+
+`trk ingest` evidence can save a check too: add `via` to an entry that has a `ref` and a `proposed_state`. An entry without `via` keeps its old behaviour (it updates the ref and `checked_at`, and saves no check row).
+
+**Which refs are due.** A finished ref (`done` or `cancelled`) is settled and never due again. Every other ref expires: `trk q checks_due` lists those on live, unparked rows whose last saved check is older than the limit for their kind (7 days, or the config key `check_days`), and those never checked, oldest first. This is a different clock from `review_rows`, whose `ref not checked` reason reads `checked_at`, which any state change sets. After you upgrade to schema 10 every unsettled ref shows as never checked, because no check was saved before.
+
+**`trk miss`.** When the user corrects a wrong claim, record it:
+
+```
+trk miss 4 "Said the reply to Sam was still owed" truth="Sent Tuesday in chat" type=already_done source=chat since=2026-12-02
+```
+
+`source` is a name from the config `sources`: where the true answer would have shown. `item=` links an item of that workstream. `since` gives the date the claim became wrong, and `days_wrong` is computed from it. `caught_by` is `user` (default) or `check`. The claim and the truth stay in the `misses` table; the row gets a short event that holds only the miss id, type and source.
+
+`trk misses` lists the counts by type, source and week, each split by `caught_by`, and the last 5 claims. Read it as a "known blind spots" list: check those sources and claim types first. Below 5 misses it prints the claims and no rankings, so a pattern is not read into noise. It only counts: nothing changes a rule or a limit by itself.
+
 **Replies and nudges.** Each message has `expects_reply` (default 1). A message on a channel in the config key `broadcast_channels` starts at 0, and a message with 0 never gets a nudge or a "no reply" suggestion. When a message becomes `sent` (set to sent, or created as sent) and expects a reply, `next_chase` is set to `wait_days` working days after the send (default 2), unless you gave one. The tick raises `nudge_due` when that date comes. After you nudge, run `trk nudge msg:<id>`: it counts the nudge and moves `next_chase` out by `nudge_gap_days`. After `max_nudges` nudges the next suggestion is `no_reply`.
 
 A newer sent message to the same person on the same row supersedes the older one that has no reply: the older one becomes `superseded` and the row gets an event. This happens only when the newer message is sent, never for a row-less message.
@@ -412,7 +445,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`trk: no database at ...; run: trk init (or: trk demo)`.** trk found no board: no `$TRK_DB`, no `tracker.db` in this folder or a parent, and no default recorded. Run `trk init`, or set `TRK_DB` to the right file, or `cd` to the folder that holds it. `trk doctor` shows what it looked at.
 
-**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to the current schema, version 9. Each upgrade adds its own pieces: v2 the suggestions table and the `runs` routing columns, v3 `waiting_reason` (and splits an old `Name (reason)` waiting-on value), v4 the `spec_ready` kind, v5 the session link columns, v6 the return-on-attention columns and the `over_limit` kind, v7 drops the fixed lists for message channels and deploy methods (they come from the config), v8 the `refs` table, v9 the reply columns on messages (`expects_reply`, `last_nudge_at`, `next_chase`). Until you run it, commands and the hook refuse to run.
+**`trk: schema is old; run: trk init`.** Run `trk init`. It upgrades in place, to the current schema, version 10. Each upgrade adds its own pieces: v2 the suggestions table and the `runs` routing columns, v3 `waiting_reason` (and splits an old `Name (reason)` waiting-on value), v4 the `spec_ready` kind, v5 the session link columns, v6 the return-on-attention columns and the `over_limit` kind, v7 drops the fixed lists for message channels and deploy methods (they come from the config), v8 the `refs` table, v9 the reply columns on messages (`expects_reply`, `last_nudge_at`, `next_chase`), v10 the `checks` and `misses` tables. Until you run it, commands and the hook refuse to run.
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
