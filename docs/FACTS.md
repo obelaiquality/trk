@@ -41,8 +41,10 @@ With more than 8 parts the sidebar needs a shape. The optional config key `part_
 - The sidebar shows one closed line for each group with its count of current facts; a click opens it and shows its parts. The group of the open part is open, and the open groups are remembered in the browser. With more than 8 parts and no groups it shows one line, "Notes". The round letter of a part shows only in the narrow rail (the first word that is not "the", "a" or "an").
 - `#/notes` is the overview: each group a small section, each part a row with its count and its newest fact, and a filter box (name and `part_words`).
 - `trk facts groups [--json]` prints the groups and their counts.
-- `trk facts groups --suggest [--n K] [--json]` proposes groups from the words of each part's name, `part_words` and current facts (tf-idf, cosine, average-link clustering, K defaults to the rounded square root of the parts). It prints JSON to paste into the config, with a name idea for each group (its two most typical words). A part that shares no word with any other is left out and stays under Other. It never writes the config, and the same input gives the same output.
+- `trk facts groups --suggest [--n K] [--json]` proposes groups from the words of each part's name, `part_words` and current facts (tf-idf, cosine, average-link clustering, K defaults to the rounded square root of the parts; no group is larger than twice the average, so a few common words cannot pull most parts into one group). It prints JSON to paste into the config, with a name idea for each group (its two most typical words). A part that shares no word with any other is left out and stays under Other. It never writes the config, and the same input gives the same output.
 - `trk lint` warns `ungrouped_parts` when there are more than 8 parts and some are in no group.
+
+`trk dupes` lists current facts of one part that say nearly the same (the test of `trk fact add`), so that one can replace the other.
 
 ## Where facts show
 

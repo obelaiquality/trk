@@ -122,6 +122,13 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 **Live refresh.** The app listens to the server. When the CLI, ingest or Claude writes to the database, the page updates within a second without losing your place.
 
+### Short lists
+
+- **Eight lines at most in each sidebar section.** Views, Categories and Notes follow one rule. A longer section keeps its first lines and puts the rest under one closed "More" line (a click opens it, and the open lines are remembered in the browser). Notes with many parts show one closed line for each group, or one line "Notes" that leads to the overview (see [FACTS.md](FACTS.md)). Arriving at a line inside a closed group opens that group once.
+- **Earlier.** In All workstreams and in a category, `done` and `closed` rows are not in the list; they sit under a closed "Earlier" part after it, newest first, and a filter opens it. They are not counted in the header number. The decisions page shows the open decisions first and the answered ones (`decided`, `reversed`) under a closed "Earlier". The board keeps its Done column. No data changes.
+- **The log tells the story.** On the Log page a run of field changes of one workstream on one day is one line (`changed status, next step and 2 more`) that opens to show each change; the button at the top shows every change at once. `trk log` does the same on the command line (`--all` for every change).
+
+
 ## Command reference
 
 Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
@@ -164,6 +171,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
 | `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
+| `trk log [--limit N] [--ws ID] [--all] [--json]` | The newest events of the board (default 100), newest first. Consecutive `field` changes of one workstream on one day show as one line, for example `changed status, next step and 2 more`; `--all` lists every change. The database keeps every event. |
+| `trk dupes [--json]` | Pairs of live workstreams (by title), and of current facts in one part, that say nearly the same: the test of `trk fact add` (half the content words shared), with the shared words as the reason. Only prints; nothing is merged. |
 | `trk lint [--json] [--draft-days N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
@@ -310,6 +319,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `missing_media`: a picture or video in the text of a live row that names no file.
 - `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
 - `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.
+- `too_many_in_progress`: more than 8 live workstreams and more than half of them in progress. The message asks which really move this week; set the others to `waiting` or park them.
 - `thin_row` (only with `"story_required": true`): a live row with neither `problem` nor `details`.
 - `no_question` (only with `"story_required": true`): a live row that waits on you with no open decision and no pending approval.
 
