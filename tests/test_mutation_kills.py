@@ -811,7 +811,7 @@ class TestViews(Base):
             b = cli.api_board(db)
         finally:
             db.close()
-        self.assertEqual(sorted(b), ['category_icons', 'config', 'counts', 'generated_at', 'last_tick', 'tick_schedule', 'views', 'workstreams'])
+        self.assertEqual(sorted(b), ['category_icons', 'config', 'counts', 'generated_at', 'last_tick', 'needs_cut', 'tick_schedule', 'views', 'workstreams'])
         self.assertEqual(b['config'], {'me': 'Alex', 'product_name': 'Orchestrator', 'categories': cli.DEFAULT_CATEGORIES})
         self.assertEqual(b['views']['needs_me'], 7)
         self.assertEqual(b['views']['my_backlog'], 2)
@@ -1574,7 +1574,7 @@ class TestHttp(Base):
     def test_board_ws_views(self):
         s, _, b = self.get('/api/board')
         self.assertEqual(s, 200)
-        self.assertEqual(sorted(b), ['category_icons', 'config', 'counts', 'generated_at', 'last_tick', 'tick_schedule', 'views', 'workstreams'])
+        self.assertEqual(sorted(b), ['category_icons', 'config', 'counts', 'generated_at', 'last_tick', 'needs_cut', 'tick_schedule', 'views', 'workstreams'])
         self.assertEqual(b['config']['me'], 'Alex')
         s, _, b = self.get('/api/ws/1')
         self.assertEqual(s, 200)

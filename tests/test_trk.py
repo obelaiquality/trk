@@ -646,6 +646,7 @@ class TestApi(Base):
         self.assertEqual(set(b['counts']), {'by_status', 'by_category', 'by_priority'})
         self.assertEqual(set(b['views']), {'needs_me', 'my_backlog', 'due_soon', 'stale', 'drafts_pending', 'sent_no_reply', 'approvals_pending', 'autopilot'})
         self.assertIn('generated_at', b)
+        self.assertEqual(b['needs_cut'], trk_cli.add_workdays(2))  # the page uses the window of trk q needs_me
         self.assertEqual(b['config'], {'me': 'Alex', 'product_name': 'Orchestrator',
                                        'categories': ['Product', 'Engineering', 'Operations', 'People', 'Admin']})
         self.assertLess(ms, 200)

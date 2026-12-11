@@ -7,6 +7,9 @@ import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, 
 import { renderPanel, nextHintHtml } from './js/panel.js';
 import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
+import { noteHref, overviewResultsHtml } from './js/notes.js';
+const notesResults = () => overviewResultsHtml(S.notes.parts, S.notes.groups, S.noteFilter);
+import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
 const VIEW_NAMES = VIEWS.map((v) => v.id);
@@ -20,6 +23,11 @@ function applyTheme() {
 const effectiveTheme = () => document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 function toggleTheme() { S.theme = effectiveTheme() === 'dark' ? 'light' : 'dark'; trySet('theme', S.theme); applyTheme(); }
 function setDensity(d) { S.density = d; trySet('density', d); document.documentElement.setAttribute('data-density', d); toast(`Row height set to ${d}px`); }
+function toggleNoteGroup(name) {
+  if (S.noteGroups.has(name)) S.noteGroups.delete(name); else S.noteGroups.add(name);
+  try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ }
+  renderSidebar();
+}
 function toggleSidebar() { S.collapsedSb = !S.collapsedSb; try { localStorage.setItem('trk.sidebarCollapsed', S.collapsedSb ? '1' : '0'); } catch { /* storage unavailable */ } $('#app').dataset.collapsed = S.collapsedSb ? '1' : '0'; applySidebarW(); renderHeader(currentModel()); }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -31,16 +39,18 @@ function parseHash() {
   let name = segs[0] || 'view', arg = segs[1] ?? null;
   if (name === 'view' && !arg) arg = 'needs_me';
   if (name === 'ws') arg = Number(arg);
+  if (name === 'notes' && arg) { try { arg = decodeURIComponent(arg); } catch { /* keep the raw text */ } }
+  S.fact = Number(p.get('fact')) || null;
   S.route = { name, arg }; if (p.get('mode') === 'board' || p.get('mode') === 'list') S.mode = p.get('mode'); S.peek = Number(p.get('peek')) || null; S.q = p.get('q') || ''; S.group = p.get('group') || null;
 }
-function hashFor(route, { peek, q, group, mode } = {}) {
-  let h = `#/${route.name}${route.arg != null ? '/' + route.arg : ''}`; const p = new URLSearchParams();
-  if (peek) p.set('peek', peek); if (q) p.set('q', q); if (group) p.set('group', group); if (mode === 'board') p.set('mode', 'board');
+function hashFor(route, { peek, q, group, mode, fact } = {}) {
+  let h = `#/${route.name}${route.arg != null ? '/' + (route.name === 'notes' ? encodeURIComponent(route.arg) : route.arg) : ''}`; const p = new URLSearchParams();
+  if (peek) p.set('peek', peek); if (q) p.set('q', q); if (group) p.set('group', group); if (fact) p.set('fact', fact); if (mode === 'board') p.set('mode', 'board');
   const s = p.toString(); return s ? h + '?' + s : h;
 }
 const go = (h) => { if (location.hash === h) applyRoute(); else location.hash = h; };
 function setParams(patch) {
-  const next = { peek: S.peek, q: S.q, group: S.group, mode: S.mode, ...patch };
+  const next = { peek: S.peek, q: S.q, group: S.group, mode: S.mode, fact: S.fact, ...patch };
   const h = hashFor(S.route, next);
   history.replaceState(null, '', h); parseHash(); afterRoute();
 }
@@ -54,6 +64,7 @@ async function afterRoute() {
   if (id && S.loaded) loadDetail(id);
   if (S.loaded && isAggregate(S.route.name)) { await loadAggregate(S.route.name); renderAll(); }
   if (S.loaded && S.route.name === 'cost') loadCost();
+  if (S.loaded && S.route.name === 'notes') await loadNotes();
 }
 async function loadUnlinked() { try { S.unlinked = await get('/api/sessions?unlinked=1'); } catch { /* the note is optional */ } }
 async function loadTimeline(id) { try { S.tl.set(id, await get(`/api/events?ws=${Number(id)}&limit=1000`)); } catch { /* the timeline shows a skeleton until the next refresh */ } }
@@ -62,6 +73,14 @@ async function loadDetail(id) {
   loadUnlinked().then(() => { if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll(); });
   try { const d = await get('/api/ws/' + id); S.details.set(id, d); if (d.workstream && S.ws.has(id)) S.ws.set(id, { ...S.ws.get(id), ...d.workstream }); } catch { return; }
   if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll();
+}
+// the notes of the part on the page; a bare #/notes is the overview of all parts
+async function loadNotes() {
+  const N = S.notes;
+  if (S.route.name !== 'notes') return;
+  const part = S.route.arg; if (!part) { renderAll(); return; }
+  try { N.data = await get('/api/facts?part=' + encodeURIComponent(part)); N.err = null; } catch (e) { N.data = null; N.err = e.message; }
+  renderAll();
 }
 async function loadCost() { try { S.costRows = await get('/api/views/cost_by_ws'); renderAll(); } catch { S.costRows = null; } }
 
@@ -72,14 +91,15 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [board, ap, roa, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
-    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
+    const [board, ap, roa, notes, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
+    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; if (notes) { S.notes.parts = notes.parts; S.notes.groups = notes.groups || null; } S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
     VIEW_NAMES.forEach((n, i) => { S.viewRows[n] = rows[i]; });
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
     const jobs = [];
     if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked(), loadTimeline(id));
     if (isAggregate(S.route.name)) jobs.push(loadAggregate(S.route.name));
+    if (S.route.name === 'notes') jobs.push(loadNotes());
     refreshFiles();
     if (S.route.name === 'cost') jobs.push(get('/api/views/cost_by_ws').then((r) => { S.costRows = r; }).catch(() => {}));
     await Promise.all(jobs);
@@ -90,8 +110,28 @@ async function refresh() {
     else if (!S.offline) { S.offline = true; toast('Lost contact with the tracker server. Retrying.', { error: true }); }
   } finally { refreshing = false; if (again) { again = false; refresh(); } }
 }
+// A page left open keeps its old files after the server restarts. The stream names the version of the files first on every
+// connection; when it changes the page reloads (the route and the open panel are in the address), but never over the user's work.
+function renewBusy() {
+  if (inflight > 0 || S.layer || S.nextEdit) return true;                       // a write, a dialog or menu, the next-step editor
+  const on = document.activeElement; if (isTyping(on) && on.id !== 'filter-input') return true;
+  return [...document.querySelectorAll('#app textarea, #app input[type=text], #app input:not([type]), #app input[type=number], #app [contenteditable=true]')]
+    .some((f) => f.id !== 'filter-input' && (f.isContentEditable ? f.textContent : f.value || '').trim() !== '');  // unsaved text in a field
+}
+function renewNote(on) {
+  let el = document.getElementById('renew-note');
+  if (!on) { if (el) el.remove(); return; }
+  if (el) return;
+  el = document.createElement('div'); el.id = 'renew-note'; el.className = 'renew-note'; el.setAttribute('role', 'status');
+  el.innerHTML = '<span>This page has a new version</span><button type="button">Reload</button>';
+  el.querySelector('button').addEventListener('click', () => renew.reloadNow());
+  document.body.appendChild(el);
+}
+const renew = createRenew({ busy: renewBusy, reload: () => location.reload(), storage: sessionStorage, note: renewNote });
 function connectStream() {
   const es = new EventSource('/api/stream');
+  es.addEventListener('version', (e) => { try { renew.onVersion(JSON.parse(e.data).version); } catch { /* an event that is not ours */ } });
+  setInterval(() => renew.tick(), 2000);
   let t = null; es.addEventListener('change', () => { clearTimeout(t); t = setTimeout(refresh, 40); });
   es.onerror = () => { /* the browser reconnects on its own */ };
   setInterval(() => { if (!document.hidden) refresh(); }, 60000);
@@ -448,7 +488,9 @@ S.fn.render = () => renderAll();
 S.fn.catCommands = () => [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => ({ label: `Open category: ${c}`, run: () => go('#/cat/' + slug(c)), icon: 'folder' }));
 S.fn.go = go; S.fn.undo = undo; S.fn.ctxWs = ctxWs; S.fn.addItem = addItem; S.fn.addNote = addNote; S.fn.newWs = newWs;
 S.fn.openWs = (id) => go(`#/view/all?peek=${id}`);
-S.fn.search = async (q) => (await get('/api/search?q=' + encodeURIComponent(q))).map((r) => ({ ...r, ws_id: r.ws_id ?? (r.kind === 'ws' ? Number(r.ref) : undefined) })).filter((r) => r.ws_id);
+S.fn.search = async (q) => (await get('/api/search?q=' + encodeURIComponent(q))).map((r) => ({ ...r, ws_id: r.ws_id ?? (r.kind === 'ws' ? Number(r.ref) : undefined) })).filter((r) => r.ws_id || r.kind === 'fact');
+S.fn.openFact = (part, id) => go(noteHref(part, id));
+S.fn.noteCommands = () => [{ label: 'Notes: all parts', sub: `${S.notes.parts.length} parts`, run: () => go('#/notes'), icon: 'log' }].concat(S.notes.parts.map((p) => ({ label: `Notes: ${p.name}`, sub: `${p.count} current`, run: () => go(noteHref(p.name)), icon: 'log' })));
 
 // ------------------------------------------------------------------ pointer handling
 function onClick(e) {
@@ -471,12 +513,15 @@ function onClick(e) {
   const act = a.dataset.act; const id = a.dataset.id ? Number(a.dataset.id) : null;
   switch (act) {
     case 'sb': toggleSidebar(); break;
+    case 'note-group': toggleNoteGroup(a.dataset.ngroup); break;
     case 'filter': focusFilter(); break;
     case 'theme': toggleTheme(); break;
     case 'palette': openPalette(); break;
     case 'nav': S.navOpen = !S.navOpen; $('#app').dataset.nav = S.navOpen ? 'open' : ''; if (!S.navOpen) $('#app').removeAttribute('data-nav'); renderSidebar(); break;
     case 'showparked': S.showParked = !S.showParked; renderAll(); break;
     case 'snoozed': S.showSnoozed = !S.showSnoozed; renderAll(); break;
+    case 'log-fold': { const id = Number(a.dataset.fold); if (S.logOpen.has(id)) S.logOpen.delete(id); else S.logOpen.add(id); renderAll(); break; }
+    case 'log-all': S.logAll = !S.logAll; renderAll(); break;
     case 'log-more': loadEvents({ more: true }).then(renderAll); renderAll(); break;
     case 'tab': S.tab = Number(a.dataset.i); S.zone = 'panel'; renderAll(); break;
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
@@ -649,13 +694,14 @@ function boot() {
   $('#list').innerHTML = Array.from({ length: 8 }, () => '<div class="skeleton"></div>').join('');
   parseHash();
   document.addEventListener('keydown', onKey);
-  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
+  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'n-filter') { S.noteFilter = e.target.value; const r = $('#n-results'); if (r) r.innerHTML = notesResults(); } if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
   document.addEventListener('change', (e) => { const f = e.target.dataset && e.target.dataset.tl; if (f === 'actor' || f === 'kind') { S[f === 'actor' ? 'tlActor' : 'tlKind'] = e.target.value; renderAll(); } });
   document.addEventListener('mousedown', (e) => { if (e.target.closest && e.target.closest('[data-keepfocus]')) e.preventDefault(); });
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('textarea.grow')) autoGrow(n); else n.querySelectorAll?.('textarea.grow').forEach(autoGrow); } }).observe(document.body, { childList: true, subtree: true });
   new ResizeObserver(() => growAll()).observe(document.body);
   document.addEventListener('contextmenu', onContextMenu);
   initDrag();
+  document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.note) { if (d.open) S.noteOpen.add(d.dataset.note); else S.noteOpen.delete(d.dataset.note); } }, true);
   initMedia(() => { if (S.panelDirty) renderAll(); });
   initSidebarResize();
   document.addEventListener('click', onClick);
@@ -666,7 +712,7 @@ function boot() {
   document.addEventListener('focusout', (e) => { const t = e.target; if (t && t.id === 'next-input' && S.nextEdit && t.value.trim() === (t.dataset.orig || '')) setTimeout(() => { if (document.activeElement !== t) { S.nextEdit = null; renderAll(); } }, 0); });
   $('#scrim').addEventListener('click', closePeek);
   const fi = $('#filter-input');
-  fi.addEventListener('input', () => { S.q = fi.value; history.replaceState(null, '', hashFor(S.route, { peek: S.peek, q: S.q, group: S.group, mode: S.mode })); renderAll(); });
+  fi.addEventListener('input', () => { S.q = fi.value; history.replaceState(null, '', hashFor(S.route, { peek: S.peek, q: S.q, group: S.group, mode: S.mode, fact: S.fact })); renderAll(); });
   fi.addEventListener('blur', () => { if (!S.q) { S.filterOpen = false; renderHeader(currentModel()); } });
   refresh().then(() => { if (S.loaded) afterRoute(); });
   connectStream();

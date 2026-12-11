@@ -136,5 +136,60 @@ class Timeline(unittest.TestCase):
         self.assertEqual(json.loads(self.ok('timeline', '2', '--json')), [])
 
 
+class Fold(unittest.TestCase):
+    """The same fixture and words as ui/timeline-test.mjs: a run of field changes is one line."""
+    def ev(self, id, ts, ws_id, kind, text, actor='a'):
+        return {'id': id, 'ts': '2026-12-0%sZ' % ts, 'ws_id': ws_id, 'kind': kind, 'text': text, 'actor': actor}
+
+    def fixture(self):
+        e = self.ev
+        return [e(9, '3T10:00:00', 1, 'field', 'status: waiting -> in_progress'),
+                e(8, '3T09:00:00', 1, 'field', 'next_step: Call; then wait -> Book the call; priority: P3 -> P2'),
+                e(7, '3T08:00:00', 1, 'field', 'items 4: due: 2026-12-01 -> 2026-12-05'), e(6, '3T07:00:00', 1, 'field', 'owner: x -> y'),
+                e(5, '3T06:00:00', 1, 'note', 'called'), e(4, '3T05:00:00', 1, 'field', 'status: a -> b'),
+                e(3, '3T04:00:00', 2, 'field', 'status: a -> b', 'b'), e(2, '3T03:00:00', 2, 'field', 'priority: P1 -> P2', 'c'),
+                e(1, '2T23:00:00', 2, 'field', 'owner: a -> b')]
+
+    def test_field_names(self):
+        self.assertEqual(cli.field_names('next_step: Call; then wait -> Book the call; priority: P3 -> P2'), ['next_step', 'priority'])
+        self.assertEqual(cli.field_names('items 4: due: 2026-12-01 -> 2026-12-05'), ['due'])
+        self.assertEqual(cli.field_names('session ab12cd34 linked'), [])
+        self.assertEqual(cli.field_names('last_activity: a -> b; status: c -> d'), ['status'])
+
+    def test_a_run_is_one_line_and_the_rest_stays(self):
+        rows = self.fixture()
+        out = cli.fold_events(rows, lambda ts: ts[:10])
+        self.assertEqual([(e['ids'], e['text']) if e.get('fold') else (e['id'], e['kind']) for e in out],
+                         [([9, 8, 7, 6], 'changed status, next step and 3 more'), (5, 'note'), (4, 'field'),
+                          ([3, 2], 'changed status and priority'), (1, 'field')])
+        self.assertEqual((out[0]['actor'], out[3]['actor'], out[0]['ts']), ('a', '', rows[0]['ts']))
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(cli.fold_events([], str), [])
+        self.assertEqual(cli.fold_text([], 2), 'made 2 changes')
+
+
+class LogCommand(Timeline):
+    def test_log_folds_field_changes_and_all_lists_each(self):
+        wid = 1
+        for v in ('P1', 'P2', 'P3'):
+            self.ok('set', str(wid), 'priority=' + v)
+        self.ok('set', str(wid), 'next_step=Call the sample vendor')
+        self.ok('event', str(wid), 'a note')
+        out = self.ok('log')
+        self.assertIn('changed next step and priority', out)
+        self.assertIn('a note', out)
+        self.assertRegex(out, r'events are \d+ lines: trk log --all lists every change')
+        every = self.ok('log', '--all')
+        self.assertEqual((every.count('priority: '), every.count('next_step: ')), (3, 1))
+        self.assertNotIn('trk log --all', every)
+        db = sqlite3.connect(self.db_file)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='field'").fetchone()[0], 4, 'the database keeps every event')
+        rows = json.loads(self.ok('log', '--json'))
+        self.assertTrue(any(r.get('fold') for r in rows))
+        self.assertEqual(self.cli('log', 'x')[0], 64)
+        self.assertEqual(self.cli('log', '--limit', 'x')[0], 64)
+
+
 if __name__ == '__main__':
     unittest.main()

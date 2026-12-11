@@ -38,7 +38,8 @@ trk learn [--json]                                  weekly note: how your hour g
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
-trk search "<text>"
+trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts ["<part>"] reads them
+trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
 trk ui [--port 7317] [--open] [--url]               local web UI on 127.0.0.1 (sign-in link with a token)
@@ -58,6 +59,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 7. Do small tracker upkeep without asking (close finished items, fix a status, add a note). Ask before anything that reaches another person or removes data.
 8. Test each live row against the evidence, not only the sources (the row check in the `sweep` skill; `trk q review_rows`). `done` is delivered work; `closed` is superseded, dropped or taken over, with the reason in `status_reason`.
 9. Save every direct read: right after you read a ref at its source, run `trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>"`. A subagent's summary or a keyword search is not a check. Start a sweep or a status with `trk misses` and `trk q checks_due`. When the user corrects a claim you made, run `trk miss`.
+10. Facts: read `trk facts "<part>"` before you work on a part. Save a fact only when someone decides, a test proves something, or something was tried and dropped, with `trk fact add` and a proof. A new fact replaces the old one (`replaces=ID`). Working papers are not facts. See `docs/FACTS.md`.
 
 ## Delegation
 

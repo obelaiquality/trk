@@ -117,15 +117,15 @@ class Schema(Base):
         self.run_sql("INSERT INTO messages(id, ws_id, to_person, status, sent_at) VALUES(5, 1, 'Sam', 'sent', ?)", SENT)
         out = self.ok('init')
         self.assertIn('was v8', out)
-        self.assertIn('schema v10', out)
+        self.assertIn('schema v11', out)
         r = self.row(5)
         self.assertEqual((r['expects_reply'], r['last_nudge_at'], r['next_chase']), (1, None, None))
         with self.assertRaises(sqlite3.IntegrityError):
             self.run_sql('UPDATE messages SET expects_reply=2 WHERE id=5')
-        self.assertIn('schema v10', self.ok('init'))  # idempotent
+        self.assertIn('schema v11', self.ok('init'))  # idempotent
 
     def test_a_fresh_database_has_the_columns(self):
-        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 10)
+        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 11)
         names = [r['name'] for r in self.q('PRAGMA table_info(messages)')]
         self.assertTrue({'expects_reply', 'last_nudge_at', 'next_chase'} <= set(names))
 

@@ -381,6 +381,13 @@ class TestSetAdd(Env):
             self.assertEqual(code, 0, err)
 
     @settings(**SET)
+    @given(q=text)
+    def test_search_with_a_fact_never_raises(self, q):
+        db = self.db
+        db.execute("INSERT INTO facts(part,kind,text,proof) SELECT 'P','learned','needle fact text','p' WHERE NOT EXISTS (SELECT 1 FROM facts)")
+        self.assertIsInstance(cli.do_search(db, q), list)
+
+    @settings(**SET)
     @given(who=text.filter(lambda s: s.strip() != '' and '\x00' not in s))
     def test_like_metacharacters_in_me_match_literally(self, who):
         cfg = dict(self.CFG, me=who)

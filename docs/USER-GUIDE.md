@@ -123,6 +123,13 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 **Live refresh.** The app listens to the server. When the CLI, ingest or Claude writes to the database, the page updates within a second without losing your place.
 
+### Short lists
+
+- **Eight lines at most in each sidebar section.** Views, Categories and Notes follow one rule. A longer section keeps its first lines and puts the rest under one closed "More" line (a click opens it, and the open lines are remembered in the browser). Notes with many parts show one closed line for each group, or one line "Notes" that leads to the overview (see [FACTS.md](FACTS.md)). Arriving at a line inside a closed group opens that group once.
+- **Earlier.** In All workstreams and in a category, `done` and `closed` rows are not in the list; they sit under a closed "Earlier" part after it, newest first, and a filter opens it. They are not counted in the header number. The decisions page shows the open decisions first and the answered ones (`decided`, `reversed`) under a closed "Earlier". The board keeps its Done column. No data changes.
+- **The log tells the story.** On the Log page a run of field changes of one workstream on one day is one line (`changed status, next step and 2 more`) that opens to show each change; the button at the top shows every change at once. `trk log` does the same on the command line (`--all` for every change).
+
+
 ## Command reference
 
 Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
@@ -136,6 +143,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
 | `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. |
 | `trk q <view> [--json]` | Run a view (see Views above). |
+| `trk facts groups [--json]` | The parts by group (config key `part_groups`; parts in no group are under Other) with the count of current facts. |
+| `trk facts groups --suggest [--n K] [--json]` | Propose groups for the parts from the words of their facts. Prints JSON to paste into the config, never writes it. |
 | `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
 | `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
 | `trk add item <ws> "<title>" [field=value ...]` | New item on a workstream. |
@@ -152,7 +161,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
 | `trk export --json [--redact]` | The whole board as JSON on stdout, including `checks` and `misses`. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, draft file paths, ref URLs, and the free text of checks and misses (`via`, `claim`, `truth`). |
-| `trk ui [--port N] [--open] [--url]` | Serve the app on 127.0.0.1. Without `--port` it takes 7317, or the next free port when another board is open there. `--url` prints the sign-in link and exits. |
+| `trk ui [--port N] [--open] [--url]` | Serve the app on 127.0.0.1. Without `--port` it takes 7317, or the next free port when another board is open there. `--url` prints the sign-in link for the port where this board's page runs (it reads `.trk-ui-addr` next to the database) and exits. |
 | `trk tick [--dry-run] [--json] [--record]` | Check the board and refresh the suggestions (see [Autopilot](#autopilot)). `--dry-run` shows what it would do and writes nothing. `--record` also stores the current UTC time in the note `autopilot.last_run`; `--json` includes `last_run` (that note, or null) and `sources_enabled` (from the config, or null). |
 | `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
@@ -163,12 +172,19 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
 | `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
+| `trk log [--limit N] [--ws ID] [--all] [--json]` | The newest events of the board (default 100), newest first. Consecutive `field` changes of one workstream on one day show as one line, for example `changed status, next step and 2 more`; `--all` lists every change. The database keeps every event. |
+| `trk dupes [--json]` | Pairs of live workstreams (by title), and of current facts in one part, that say nearly the same: the test of `trk fact add` (half the content words shared), with the shared words as the reason. Only prints; nothing is merged. |
 | `trk lint [--json] [--draft-days N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
 | `trk check <ws> <ref> state="<the tool's own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]` | Save one direct read of a ref (see [Saved checks](#saved-checks-and-recorded-misses)). Prints `ok check 12: ABC-1 open -> done [Closed] (changed)`. `via` is required. For a ref already on the row, `source` and `kind` come from the stored row; a new ref needs both. Needs no network. |
 | `trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user\|check]` | Record a claim the user corrected. Types: `already_done`, `missed_reply`, `stale_state`, `wrong_person`, `wrong_fact`, `other`. Prints `ok miss 3 (stale_state)`. |
 | `trk misses [--json]` | The known blind spots: counts by type, source and week (split by who caught it), most frequent first, and the last 5 claims. Read only. |
+| `trk fact add "<text>" part=.. kind=decided\|learned\|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]` | Save a fact: a small, clean note that outlives tasks (see [FACTS.md](FACTS.md)). The part must be in the config key `parts`. Writes one row and no event. Refuses a missing proof or kind, a text over 25 words, more than 8 search words, and a text almost the same as a current fact (use `replaces=ID` or `--new`). |
+| `trk fact retire <id> why=".."` | Take a fact out of the current set, with the reason. |
+| `trk fact show <id> [--json]` | One fact with the chain of facts it replaced. |
+| `trk facts ["<part>"] [--all] [--json]` | The current facts by part, newest first. `--all` adds the replaced and retired facts, marked. |
+| `trk search "<text>" [--limit N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
@@ -267,6 +283,9 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
+| `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
+| `part_groups` | Groups for the Notes sidebar and overview: an ordered object of group name to part names, for example `{"Money": ["Checkout", "Billing"]}`. A part is in at most one group; a part in no group is under Other. See [FACTS.md](FACTS.md). | `{}` |
+| `part_words` | Other words that people use for a part, so search finds its facts: an object of part name to a list of at most 20 words, for example `{"Checkout": ["till", "basket", "pay"]}`. Every part must be in `parts`. | `{}` |
 | `story_required` | `true` or `false`. When `true`, `trk lint` also reports rows that say or ask too little (see [Lint](#lint)). | `false` |
 | `media_dirs` | Folders whose pictures and videos the app may show: an object of name (`a-z`, `0-9`, `-`) to absolute or `~` path, for example `{"shots": "~/Pictures/refit"}`. | `media` next to the database |
 | `hide` | Pages and tabs that this project does not use. Any of: `my backlog`, `due soon`, `stale`, `waiting on others`, `drafts pending`, `sent no reply`, `parked`, `not clear`, `autopilot`, `portfolio`, `all workstreams`, `items`, `drafts`, `people`, `approvals`, `decisions`, `risks`, `deploys`, `timeline`, `log`, `cost`. A name that is both a page and a tab hides both. | nothing |
@@ -299,6 +318,9 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 - `missing_media`: a picture or video in the text of a live row that names no file.
+- `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
+- `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.
+- `too_many_in_progress`: more than 8 live workstreams and more than half of them in progress. The message asks which really move this week; set the others to `waiting` or park them.
 - `thin_row` (only with `"story_required": true`): a live row with neither `problem` nor `details`.
 - `no_question` (only with `"story_required": true`): a live row that waits on you with no open decision and no pending approval.
 
@@ -506,7 +528,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof` and `due_group_min`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts`, `part_words` and `part_groups`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 
@@ -519,6 +541,8 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 **The server fails with "Address already in use".** Another `trk ui` is running on that port. Stop it, or choose another port with `--port`.
 
 **The app shows "bad Host header" or a blank page.** Open it at `http://127.0.0.1:<port>/` or `http://localhost:<port>/`. Other host names are refused on purpose.
+
+**The page shows "This page has a new version".** The server restarted with newer files. Press Reload, or wait: the page reloads by itself when nothing is open or unsaved.
 
 **The app asks for a sign-in link, or the API answers "not signed in".** Run `trk ui --url` and open the link it prints. The cookie is per port, so a new `--port` needs the link once.
 

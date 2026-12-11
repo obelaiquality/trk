@@ -1,8 +1,8 @@
 # trk: a personal work orchestrator for Claude Code. SQLite is the source of truth; the markdown file is a rendered view.
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
-import sqlite3, sys, json, os, time
+import re, sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -57,6 +57,7 @@ ENUMS = {
     ('checks', 'verdict'): ['first', 'confirmed', 'changed', 'reopened'],
     ('misses', 'type'): ['already_done', 'missed_reply', 'stale_state', 'wrong_person', 'wrong_fact', 'other'],
     ('misses', 'caught_by'): ['user', 'check'],
+    ('facts', 'kind'): ['decided', 'learned', 'dropped'],
 }
 # Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
 # a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
@@ -81,7 +82,7 @@ TABLES = {
     'ref': ('refs', 'id'), 'refs': ('refs', 'id'),
 }
 ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', 'decisions', 'dependencies',
-              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'checks', 'misses', 'events', 'notes']
+              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'checks', 'misses', 'facts', 'events', 'notes']
 DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
              'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
              'snooze_until', 'next_chase'}
@@ -268,7 +269,7 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
-             'media_dirs', 'hide', 'story_required'}
+             'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -277,7 +278,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False,
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -307,6 +308,20 @@ def config():
             if not isinstance(v, list) or not all(isinstance(x, str) and x in HIDE_NAMES for x in v):
                 raise TrkError('config: hide must be a list of names of pages and tabs: %s' % ', '.join(HIDE_NAMES))
             cfg[k] = list(dict.fromkeys(v))
+            continue
+        if k == 'parts':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and '\0' not in x for x in v):
+                raise TrkError('config: parts must be a list of part names (it may be empty)')
+            names = [x.strip() for x in v]
+            if len({x.lower() for x in names}) != len(names):
+                raise TrkError('config: parts must not repeat a name (case does not count)')
+            cfg[k] = names
+            continue
+        if k == 'part_words':
+            cfg[k] = parse_part_words(v, [x.strip() for x in data['parts'] if isinstance(x, str)] if isinstance(data.get('parts'), list) else [])
+            continue
+        if k == 'part_groups':
+            cfg[k] = parse_part_groups(v, [x.strip() for x in data['parts'] if isinstance(x, str)] if isinstance(data.get('parts'), list) else [])
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -344,6 +359,49 @@ def config():
         cfg['me'] = os.environ['TRK_ME']
     _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
     return cfg
+
+
+def parse_part_words(v, parts):
+    """Config key part_words: {part: [other words people use for it]}, at most 20 words a part. -> {part (config spelling): words}."""
+    if not isinstance(v, dict) or not all(isinstance(ws, list) and all(isinstance(x, str) and x.strip() for x in ws) for ws in v.values()):
+        raise TrkError('config: part_words must map a part name to a list of words, for example {"Checkout": ["till", "basket"]}')
+    by_low = {p.lower(): p for p in parts}
+    out = {}
+    for name, ws in v.items():
+        part = by_low.get(str(name).strip().lower())
+        if part is None:
+            raise TrkError('config: part_words names the part %r, which is not in "parts": add it there first' % name)
+        if len(ws) > 20:
+            raise TrkError('config: part_words for %s has %d words; the limit is 20' % (part, len(ws)))
+        out[part] = list(dict.fromkeys(x.strip() for x in ws))
+    return out
+
+
+def parse_part_groups(v, parts):
+    """Config key part_groups: an ordered {group name: [part names]}. A part is in at most one group; a part in none shows under
+    "Other". -> {group: [part (config spelling)]}, in the order written."""
+    eg = 'for example {"Money": ["Checkout", "Billing"], "Data": ["Sync"]}'
+    if not isinstance(v, dict) or not all(isinstance(ps, list) and ps and all(isinstance(x, str) and x.strip() for x in ps) for ps in v.values()):
+        raise TrkError('config: part_groups must map a group name to a non-empty list of part names, %s' % eg)
+    by_low = {p.lower(): p for p in parts}
+    out, home, seen = {}, {}, set()
+    for name, ps in v.items():
+        g = str(name).strip()
+        if not g or '\0' in g or len(g) > 40:
+            raise TrkError('config: a group name must be 1 to 40 characters')
+        if g.lower() == 'other' or g.lower() in seen:
+            raise TrkError('config: part_groups has the group name %r twice or uses "Other", which is kept for parts in no group' % g)
+        seen.add(g.lower())
+        out[g] = []
+        for x in ps:
+            part = by_low.get(x.strip().lower())
+            if part is None:
+                raise TrkError('config: part_groups names the part %r, which is not in "parts": add it there first' % x.strip())
+            if part in home:
+                raise TrkError('config: part %s is in two groups (%s and %s): put it in one' % (part, home[part], g))
+            home[part] = g
+            out[g].append(part)
+    return out
 
 
 SOURCE_KEYS = {'name', 'roles', 'ref_patterns', 'state_map'}
@@ -871,7 +929,26 @@ def ddl_v10(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix_misses_ws ON misses(ws_id)')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10}
+FACT_BODY = "new.text||' '||coalesce(new.words,'')"
+FACT_IN_SEARCH = "INSERT INTO search(kind,ref,title,body) SELECT 'fact',CAST(new.id AS TEXT),new.part,%s WHERE new.replaced_by IS NULL AND new.retired_why IS NULL" % FACT_BODY
+
+
+def ddl_v11(db):
+    """v11: facts, small clean notes that outlive tasks (see docs/FACTS.md). One table, written only by trk fact, with no
+    events. Only a current fact (not replaced, not retired) is in the search index. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS facts(
+ id INTEGER PRIMARY KEY, ts %s, part TEXT NOT NULL, kind TEXT NOT NULL %s, text TEXT NOT NULL, words TEXT, proof TEXT NOT NULL,
+ picture TEXT, ws_id INTEGER REFERENCES workstreams(id), replaced_by INTEGER REFERENCES facts(id), retired_why TEXT,
+ actor TEXT, session_id TEXT)""" % (ts, chk('facts', 'kind')))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_facts_part ON facts(part)')
+    db.execute('CREATE TRIGGER IF NOT EXISTS tg_fact_ai AFTER INSERT ON facts BEGIN %s; END' % FACT_IN_SEARCH)
+    db.execute("CREATE TRIGGER IF NOT EXISTS tg_fact_au AFTER UPDATE OF part,text,words,replaced_by,retired_why ON facts BEGIN "
+               "DELETE FROM search WHERE kind='fact' AND ref=CAST(old.id AS TEXT); %s; END" % FACT_IN_SEARCH)
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
+              11: ddl_v11}
 
 
 def migrate(db):
@@ -1223,14 +1300,14 @@ TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
 # written only by trk check, ingest evidence with via and trk miss: not in TABLES, so trk add and trk set cannot reach them
-LOG_PK = {'checks': 'id', 'misses': 'id'}
+LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id'}
 
 
 def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
     """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
     actor = actor or default_actor()
     session = session or default_session()
-    pk = TABLES_PK[table]
+    pk = TABLES_PK.get(table) or LOG_PK[table]
     fields = clean_fields(db, table, fields)
     if pk in fields:
         raise TrkError('%s cannot be changed' % pk)
@@ -2655,6 +2732,9 @@ def dependency_circles(db):
     return out
 
 
+MAX_LIVE = 8  # lint too_many_in_progress: a board of more live workstreams than this, over half of them in progress
+
+
 def lint_findings(db, today_s, draft_days=3):
     """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
@@ -2690,6 +2770,17 @@ def lint_findings(db, today_s, draft_days=3):
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
     missing_media(db, rows, add)
+    busy = sum(1 for w in rows if w['status'] == 'in_progress')
+    if len(rows) > MAX_LIVE and busy * 2 > len(rows):
+        add('too_many_in_progress', 'board', None, '%d of %d live workstreams are in progress: which really move this week? Set the others to waiting or park them'
+            % (busy, len(rows)))
+    from trk import facts
+    for part, n in facts.crowded_parts(db):
+        add('crowded_part', 'part %s' % part, None, 'part %s has %d current facts: merge some, or split the part' % (part, n))
+    loose = facts.ungrouped_parts(db)
+    if loose:
+        add('ungrouped_parts', 'parts', None, 'parts in no group (%d): %s%s. Add them to "part_groups" in the config; trk facts groups --suggest proposes groups'
+            % (len(loose), ', '.join(loose[:5]), ' and %d more' % (len(loose) - 5) if len(loose) > 5 else ''))
     if config()['story_required']:
         missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
@@ -2973,10 +3064,44 @@ def fts_query(q):
     return ' '.join('"%s"*' % t for t in terms)
 
 
+SEARCH_RANK = "bm25(search, 0.0, 0.0, 1.0, 2.0)"
+SEARCH_SQL = ("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet, " + SEARCH_RANK + " AS rk FROM search "
+              "WHERE search MATCH ? ORDER BY rk LIMIT ?")
+
+
+def search_rows(db, match, limit):
+    """Rows (with their bm25 rank `rk`, lower is better) for one FTS query. A query that FTS5 cannot read gives no rows."""
+    try:
+        return [dict(r) for r in db.execute(SEARCH_SQL, (match, limit))]
+    except sqlite3.OperationalError:
+        return []
+
+
+def search_group(kind):
+    return 0 if kind == 'fact' else (2 if kind == 'event' else 1)
+
+
 def do_search(db, q, limit=30):
-    rows = db.execute("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet FROM search "
-                      "WHERE search MATCH ? ORDER BY rank LIMIT ?", (fts_query(q), limit)).fetchall()
-    return [dict(r) for r in rows]
+    """Stage 1: the AND of all the words, each a prefix (so it works while one types). Stage 2: the content words of the
+    question (stopwords dropped) as whole words, ranked by how many different ones a row has, then bm25; a word that is one
+    of a part's other words (config part_words) also finds that part's facts. Facts first, events last over the whole list,
+    then stage, then rank. Never raises on odd input."""
+    try:
+        rows = search_rows(db, fts_query(q), limit)
+    except TrkError:  # no words at all
+        return []
+    cand = [((search_group(r['kind']), 0, 0.0, r['rk']), r) for r in rows]
+    seen = {(r['kind'], r['ref']) for r in rows}
+    from trk import facts
+    for score, rk, r in facts.or_search(db, q, search_rows, 200):
+        if (r['kind'], r['ref']) not in seen:
+            seen.add((r['kind'], r['ref']))
+            cand.append(((search_group(r['kind']), 1, -score, rk), r))
+    cand.sort(key=lambda c: c[0])
+    out = [r for _, r in cand[:limit]]
+    for r in out:
+        r.pop('rk', None)
+    return out
 
 
 # ---------------------------------------------------------------- arg helpers / output
@@ -3278,6 +3403,99 @@ def timeline_rows(db, wid, all_kinds=False):
         sql += ' AND kind NOT IN (%s)' % ','.join('?' * len(TIMELINE_HIDDEN_KINDS))
         par += list(TIMELINE_HIDDEN_KINDS)
     return [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY ts DESC, id DESC', par)]
+
+
+FIELD_BOOKKEEPING = ('last_activity', 'updated_at')  # set along with every change: not worth a word in the summary
+FIELD_START = re.compile(r'(?:^(?:[a-z_]+ \d+: )?|; )([a-z_]+): ')
+
+
+def field_names(text):
+    """The field names a `field` event text lists ("next_step: a -> b; status: c -> d"), in order, once each. A value may hold "; ",
+    so a name counts only where "; name: " or the start is followed by an arrow before the next such start. [] when none counts."""
+    text = text or ''
+    starts = list(FIELD_START.finditer(text))
+    out = []
+    for i, m in enumerate(starts):
+        chunk = text[m.end():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+        if ' -> ' in chunk and m.group(1) not in out and m.group(1) not in FIELD_BOOKKEEPING:
+            out.append(m.group(1))
+    return out
+
+
+def fold_text(names, n):
+    """One line for a run of field changes: "changed status, next step and 2 more" (names of the whole run; n events)."""
+    names = [x.replace('_', ' ') for x in names]
+    if not names:
+        return 'made %d changes' % n
+    if len(names) <= 3:
+        return 'changed ' + (', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0])
+    return 'changed %s, %s and %d more' % (names[0], names[1], len(names) - 2)
+
+
+def fold_events(rows, day_of):
+    """Rows in display order -> entries. Consecutive `field` events of one workstream on one day (day_of(ts)) become one entry
+    {fold: True, rows, ids, ts, ws_id, actor, text}; any other row stays as it is. The database keeps every event; this only reads."""
+    out, run = [], []
+
+    def close():
+        if len(run) > 1:
+            names = []
+            for r in run:
+                names += [x for x in field_names(r['text']) if x not in names]
+            actors = {r['actor'] or '' for r in run}
+            out.append({'fold': True, 'rows': list(run), 'ids': [r['id'] for r in run], 'ts': run[0]['ts'], 'ws_id': run[0]['ws_id'],
+                        'actor': actors.pop() if len(actors) == 1 else '', 'text': fold_text(names, len(run))})
+        else:
+            out.extend(run)
+        del run[:]
+    for r in rows:
+        if run and not (r['kind'] == 'field' and r['ws_id'] is not None and r['ws_id'] == run[0]['ws_id'] and day_of(r['ts']) == day_of(run[0]['ts'])):
+            close()
+        if r['kind'] == 'field' and r['ws_id'] is not None:
+            run.append(r)
+        else:
+            close()
+            out.append(r)
+    close()
+    return out
+
+
+def local_day(ts):
+    import calendar
+    try:
+        return time.strftime('%Y-%m-%d', time.localtime(calendar.timegm(time.strptime(ts, '%Y-%m-%dT%H:%M:%SZ'))))
+    except (TypeError, ValueError):
+        return str(ts or '')[:10]
+
+
+def cmd_log(args):
+    """trk log: the newest events of the whole board. Field changes of one workstream on one day show as one line (--all: each)."""
+    pos, opts = parse(args, vals=('limit', 'ws'), bools=('all', 'json'))
+    usage = 'usage: trk log [--limit N] [--ws ID] [--all] [--json]'
+    if pos or any(k in opts and not str(opts[k]).isdigit() for k in ('limit', 'ws')):
+        raise UsageError(usage)
+    limit = int(opts.get('limit', 100))
+    db = connect()
+    try:
+        sql = 'SELECT e.id, e.ts, e.ws_id, e.item_id, e.actor, e.kind, e.text, w.title AS ws_title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id'
+        par = []
+        if 'ws' in opts:
+            sql += ' WHERE e.ws_id=?'
+            par.append(int(opts['ws']))
+        rows = [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY e.ts DESC, e.id DESC LIMIT ?', par + [limit])]
+    finally:
+        db.close()
+    entries = rows if opts.get('all') else fold_events(rows, local_day)
+    if opts.get('json'):
+        return jprint(entries)
+    if not entries:
+        return print('(no events)')
+    for e in entries:
+        ws = '#%d %s: ' % (e['ws_id'], trunc(e.get('ws_title') or (e['rows'][0].get('ws_title') if e.get('fold') else ''), 30)) if e['ws_id'] else ''
+        ref = '%s+%d' % (event_ref(e['ids'][0]), len(e['ids']) - 1) if e.get('fold') else e['ref']
+        print('%s  %s  %s  %s%s' % (ref, timeline_when(e['ts']), plain(e['actor'] or '-'), ws, plain(e['text'] or '')))
+    if len(entries) < len(rows):
+        print('(%d events are %d lines: trk log --all lists every change)' % (len(rows), len(entries)))
 
 
 def timeline_when(ts, this_year=None):
@@ -3702,12 +3920,15 @@ def cmd_q(args):
 
 
 def cmd_search(args):
-    pos, opts = parse(args, bools=('json',))
+    pos, opts = parse(args, vals=('limit',), bools=('json',))
     if not pos:
-        raise UsageError('usage: trk search "<text>"')
+        raise UsageError('usage: trk search "<text>" [--limit N] [--json]')
+    lim = opts.get('limit', '30')
+    if not (lim.isascii() and lim.isdigit() and 1 <= int(lim) <= 1000):
+        raise UsageError('--limit needs a whole number from 1 to 1000')
     db = connect()
     try:
-        rows = do_search(db, ' '.join(pos))
+        rows = do_search(db, ' '.join(pos), int(lim))
     except sqlite3.OperationalError as e:
         raise TrkError('search: %s' % e)
     if opts.get('json'):
@@ -3752,6 +3973,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
+        out['facts'] = []  # facts are private prose (text, proof, words): the redacted export has none
         out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
         out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
         for r in out['sessions']:
@@ -4125,7 +4347,7 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 @media(prefers-color-scheme:dark){body{background:#111;color:#ddd}code{background:#333}}</style></head><body>
 <h1>trk</h1><p>The UI (trk/ui/index.html) was not found. The API is live:</p><ul>
 <li><code>GET /api/board</code></li><li><code>GET /api/ws/&lt;id&gt;</code></li><li><code>GET /api/views/&lt;name&gt;</code></li>
-<li><code>GET /api/search?q=</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
+<li><code>GET /api/search?q=</code></li><li><code>GET /api/facts[?part=]</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
 <li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
 <li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
 <li><code>GET /api/roa</code>, <code>POST /api/roa/learn</code></li><li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
@@ -4186,7 +4408,7 @@ def api_board(db):
     vnames = ('needs_me', 'my_backlog', 'due_soon', 'stale', 'drafts_pending', 'sent_no_reply', 'approvals_pending', 'autopilot')
     return {'workstreams': wss,
             'counts': {'by_status': count('status'), 'by_category': count('category'), 'by_priority': count('priority')},
-            'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(),
+            'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(), 'needs_cut': add_workdays(2),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
             'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
                            **({'hide': cfg['hide']} if cfg['hide'] else {}))}
@@ -4423,12 +4645,76 @@ def ui_url(port, token):
     return 'http://127.0.0.1:%d/?t=%s' % (port, token)
 
 
+def ui_version(ui_dir=None):
+    """A short hash over the names and content of every file under trk/ui. A page that stays open compares it with
+    the one that the stream names, so it can tell that the server now has newer files."""
+    import hashlib
+    base = ui_dir or UI_DIR
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(base):
+        dirs.sort()
+        for n in sorted(files):
+            p = os.path.join(d, n)
+            h.update(os.path.relpath(p, base).replace(os.sep, '/').encode() + b'\0')
+            with open(p, 'rb') as f:
+                h.update(f.read() + b'\0')
+    return h.hexdigest()[:12]
+
+
+UI_ADDR_FILE = '.trk-ui-addr'
+
+
+def ui_addr_write(port):
+    """Note which port this tracker's page listens on, beside its database (owner-only), for `trk ui --url`."""
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    tmp = '%s.%d.tmp' % (p, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as f:
+        json.dump({'port': port, 'pid': os.getpid()}, f)
+    os.replace(tmp, p)
+
+
+def ui_addr_remove():
+    """Remove the note, but only our own: another page may have replaced it."""
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    try:
+        with open(p, encoding='ascii') as f:
+            if json.load(f).get('pid') != os.getpid():
+                return
+        os.remove(p)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def ui_addr_read():
+    """The port of the page that runs for this tracker, or None. A note that is unreadable, not owner-only, of a process
+    that is gone, or of a port where nothing listens is stale."""
+    import socket
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    try:
+        if os.name != 'nt' and os.stat(p).st_mode & 0o077:
+            return None
+        with open(p, encoding='ascii') as f:
+            d = json.load(f)
+        port, pid = d['port'], d['pid']
+        if not (isinstance(port, int) and isinstance(pid, int) and 0 < port < 65536 and pid > 0):
+            return None
+        os.kill(pid, 0)
+        socket.create_connection(('127.0.0.1', port), timeout=0.5).close()
+        return port
+    except PermissionError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def serve(port, open_browser=False):
     """Port 0: the first free one from UI_PORT on, so that a second board can be open beside the first."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     import errno, urllib.parse, mimetypes, hmac, threading
     ui_dir = UI_DIR
     token = ui_token()
+    version = ui_version()
     streams = {'n': 0}
     streams_lock = threading.Lock()
 
@@ -4570,6 +4856,9 @@ def serve(port, open_browser=False):
                         if code != 200:
                             return self.err(code, txt)
                         return self.jsend(200, {'path': urllib.parse.parse_qs(u.query)['path'][0], 'text': txt})
+                    if path == '/api/facts':
+                        from trk import facts
+                        return self.jsend(200, facts.api_facts(db, urllib.parse.parse_qs(u.query)))
                     if path == '/api/search':
                         q = urllib.parse.parse_qs(u.query).get('q', [''])[0]
                         if not q.strip():
@@ -4652,7 +4941,7 @@ def serve(port, open_browser=False):
             db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
             try:
                 last = db.execute('PRAGMA data_version').fetchone()[0]
-                self.wfile.write(b'retry: 1000\n: connected\n\n')
+                self.wfile.write(b'retry: 1000\n: connected\n\nevent: version\ndata: {"version":"%s"}\n\n' % version.encode())
                 self.wfile.flush()
                 beat = 0
                 end = time.time() + STREAM_LIFETIME
@@ -4802,17 +5091,26 @@ def serve(port, open_browser=False):
     srv.daemon_threads = True
     p = srv.server_address[1]
     url = ui_url(p, token)
+    ui_addr_write(p)
+    def on_term(*a):
+        raise KeyboardInterrupt
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, on_term)  # so that the note goes on a plain kill
+    except (ValueError, OSError, AttributeError):
+        pass  # not the main thread (tests) or no SIGTERM
     print('trk ui listening on %s' % url)
     sys.stdout.flush()
-    if open_browser:
-        import webbrowser
-        webbrowser.open(url)
     try:
+        if open_browser:
+            import webbrowser
+            webbrowser.open(url)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        ui_addr_remove()
 
 
 # ---------------------------------------------------------------- return on attention (see docs/ROA.md)
@@ -4889,7 +5187,10 @@ def cmd_ui(args):
         raise UsageError('--port must be a number')
     connect().close()
     if opts.get('url'):
-        print(ui_url(port or UI_PORT, ui_token()))
+        live = None if port else ui_addr_read()
+        if not port and live is None:
+            print('no trk ui is running for this tracker; this is the link for port %d' % UI_PORT, file=sys.stderr)
+        print(ui_url(port or live or UI_PORT, ui_token()))
         return
     serve(port, opts.get('open'))
 
@@ -5104,6 +5405,8 @@ def fill_demo(db):
     db.execute('INSERT OR REPLACE INTO notes(key, body, ord) VALUES(?,?,?)',
                ('about', '## About this board\n\nThis is synthetic demo data created by `trk demo`. Delete the database file to start fresh.', 1))
     db.execute("INSERT OR IGNORE INTO notes(key, body, ord) VALUES('tick_schedule', 'weekdays at 08:30', 95)")
+    from trk import facts
+    facts.demo_facts(db, [w(i) for i in range(1, 4)])
     return len(ws)
 
 
@@ -5138,7 +5441,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
@@ -5150,6 +5453,10 @@ USAGE = """usage: trk <command> [args]
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
   check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..] (save one direct read of a ref)
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
+  fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]
+  fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
+  log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
+  dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
@@ -5159,8 +5466,11 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
-            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'log': cmd_log,
+            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
+            'dupes': lambda a: __import__('trk.facts', fromlist=['x']).cmd_dupes(a),
+            'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
+            'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a)}
 
 
 def main(argv=None):

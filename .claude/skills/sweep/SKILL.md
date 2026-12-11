@@ -57,6 +57,8 @@ For a ref already on the row, `source` and `kind` come from the stored row; for 
 
 When the user corrects a claim you made, record it at once: `trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<already_done|missed_reply|stale_state|wrong_person|wrong_fact|other> source=<where it would have shown> [since=YYYY-MM-DD]`. Do not change any rule or limit because of a miss: `trk misses` only counts.
 
+Facts: before you work on a part, read `trk facts "<part>"`. When someone decides, a test proves something, or something was tried and dropped, save one fact with `trk fact add` (see `docs/FACTS.md`); a briefing or a log is not a fact.
+
 ## Row check
 
 The core rules are deterministic and use only the normalised ref states (`trk q review_rows` shows them as reasons): every ref done or cancelled while the row is live (`refs all closed`) is a close candidate; some refs closed and some not (`refs partly closed`) means `next_step` must name the open ones (`open_refs`); a ref not checked for more than 7 days (`ref not checked`) is stale evidence; a row idle for more than 7 days, or with every item closed, needs a look.
