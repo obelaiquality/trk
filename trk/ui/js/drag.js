@@ -11,6 +11,7 @@ function targetAt(x, y) {
   if ((t = el.closest('[data-drop-cat]'))) return { el: t, kind: 'category', value: t.dataset.dropCat };
   if ((t = el.closest('[data-drop-park]'))) return { el: t, kind: 'park' };
   if ((t = el.closest('[data-drop-status]'))) return { el: t, kind: 'field', field: 'status', value: t.dataset.dropStatus };
+  if ((t = el.closest('[data-drop-priority]'))) return { el: t, kind: 'field', field: 'priority', value: t.dataset.dropPriority };
   if (el.closest('#list[data-mode="list"]')) {
     let g = el.closest('.grp');
     if (!g) { g = el.closest('.row'); while (g && !g.classList.contains('grp')) g = g.previousElementSibling; }
@@ -100,13 +101,13 @@ export function panStart(target) {
   const board = target && target.closest && target.closest('#list .board');
   if (!board || target.closest(PAN_SKIP)) return null;
   const col = target.closest('.bcol');
-  return { col: col ? col.dataset.dropStatus : null };
+  return { col: col ? col.querySelector('.bcards')?.dataset.col : null };
 }
 function initBoardPan() {
   let p = null;
   // look the scrollers up again on each move: a live update can replace the board while the pointer is down
   const boardEl = () => document.querySelector('#list .board');
-  const yScroller = () => { const c = p.col && document.querySelector(`#list .bcards[data-col="${p.col}"]`); return canScroll(c, 'y') ? c : boardEl(); };
+  const yScroller = () => { const c = p.col && document.querySelector(`#list .bcards[data-col="${CSS.escape(p.col)}"]`); return canScroll(c, 'y') ? c : boardEl(); };
   const stop = () => { document.body.classList.remove('pan-ready', 'panning'); p = null; };
   const swallow = (e) => { e.stopPropagation(); e.preventDefault(); };
 

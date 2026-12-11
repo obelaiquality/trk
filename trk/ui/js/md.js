@@ -1,7 +1,8 @@
 // Small, safe markdown renderer. No library, no network. Nothing from the source is ever emitted as HTML: every piece of text is
 // escaped, and the only tags that appear are the ones this file writes. Links keep http, https and mailto targets only.
 // Supports: headings (# to ####), paragraphs with single line breaks, **bold**, *italic*, `code`, fenced code, bullet and numbered
-// lists (nested, any start number), blockquotes, horizontal rules, pipe tables, [text](url) and bare http(s) URLs.
+// lists (nested, any start number), blockquotes, horizontal rules, pipe tables, [text](url), bare http(s) URLs, and a picture or
+// video alone on a line: ![caption](NAME/rel/path.png), NAME being a media folder of the tracker. A picture never has another source.
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escape = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 const SAFE_URL = /^(?:https?:\/\/|mailto:)[^\s<>"'`\u0000-\u001f]+$/i;
@@ -67,6 +68,40 @@ function inlineAt(raw, keep, nest) {
 function inline(raw) { return inlineAt(raw, null, 0); }  // one argument: safe to pass to Array.map
 export const mdInline = (text) => inline(text);
 
+// ---- pictures and videos. The path rule is the one of trk/media.py: a path that is not valid, or a web address, is never a source.
+const IMAGE = ['png', 'jpg', 'jpeg', 'webp', 'gif']; const VIDEO = ['mp4', 'webm', 'mov'];
+const EMBED = '!\\[([^\\]\\n]{0,300})\\]\\(([^()\\s]{1,300})\\)';  // bounded, so every scan stays linear
+const EMBED_LINE = new RegExp('^' + EMBED + '$');
+const extOf = (path) => path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+export const isVideo = (path) => VIDEO.includes(extOf(path));
+export function mediaSrc(path) {  // the only place that builds the address of a picture; null when the path is not valid
+  if (typeof path !== 'string' || path.length > 300) return null;
+  const [name, ...segs] = path.split('/');
+  if (!segs.length || !/^[a-z0-9-]{1,30}$/.test(name) || !segs.every((x) => /^[A-Za-z0-9_][A-Za-z0-9_.,@+=~-]*$/.test(x))) return null;
+  const last = segs[segs.length - 1]; const ext = extOf(last);
+  return last.includes('.') && (IMAGE.includes(ext) || VIDEO.includes(ext)) ? '/api/media?path=' + encodeURIComponent(path) : null;
+}
+export function embeds(text) {  // [{caption, path}] of every valid embed in a text
+  return [...String(text ?? '').slice(0, MAX_LEN).matchAll(new RegExp(EMBED, 'g'))].map((m) => ({ caption: m[1].trim(), path: m[2] })).filter((m) => mediaSrc(m.path));
+}
+// the text without its embeds; with keepCaption, the caption stands in for the picture (a log line, a property)
+export const withoutEmbeds = (text, keepCaption) => String(text ?? '').replace(new RegExp(EMBED, 'g'), (all, cap, path) => (mediaSrc(path) ? (keepCaption ? cap : '') : all));
+function embedLine(line) {
+  const t = line.length < 1000 ? line.trim() : ''; const m = t.startsWith('![') ? t.match(EMBED_LINE) : null;
+  return m && mediaSrc(m[2]) ? { caption: m[1].trim(), path: m[2] } : null;
+}
+// a small picture (the first frame of a video): a cover, a thumbnail
+export function thumb(path, alt = '') {
+  const src = mediaSrc(path); if (!src) return '';
+  return isVideo(path) ? `<video src="${src}#t=0.1" preload="metadata" playsinline muted tabindex="-1" aria-label="${escape(alt)}"></video>` : `<img src="${src}" alt="${escape(alt)}" loading="lazy" draggable="false">`;
+}
+export function figure({ caption, path }) {
+  const c = escape(caption); const src = mediaSrc(path); if (!src) return '';
+  const body = isVideo(path) ? `<video src="${src}" controls preload="metadata" playsinline muted aria-label="${c}"></video>`
+    : `<button type="button" class="media-open" data-act="lightbox" data-media="${escape(path)}" data-caption="${c}" aria-label="Open the picture${c ? ': ' + c : ''}"><img src="${src}" alt="${c}" loading="lazy"></button>`;
+  return `<figure class="media">${body}${c ? `<figcaption>${c}</figcaption>` : ''}</figure>`;
+}
+
 // ---- blocks
 const FENCE = /^\s{0,3}(`{3,}|~{3,})(?:[ \t]*[\w+-]+)?[ \t]*$/;
 const HEAD = /^\s{0,3}(#{1,4})[ \t]+([\s\S]*)$/;  // the closing #s are stripped by headText (a regex for them backtracks)
@@ -93,7 +128,7 @@ function cells(line) {
   return out;
 }
 const startsTable = (lines, i) => lines[i].includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && SEP.test(lines[i + 1].trim());
-const startsBlock = (lines, i) => FENCE.test(lines[i]) || HEAD.test(lines[i]) || HR.test(lines[i]) || !!itemOf(lines[i]) || QUOTE.test(lines[i]) || startsTable(lines, i);
+const startsBlock = (lines, i) => FENCE.test(lines[i]) || HEAD.test(lines[i]) || HR.test(lines[i]) || !!itemOf(lines[i]) || QUOTE.test(lines[i]) || startsTable(lines, i) || !!embedLine(lines[i]);
 
 // one list at indent `base`; an item indented 2 or more deeper starts a nested list inside the current item
 function parseList(lines, i, base) {
@@ -147,6 +182,10 @@ function blocks(lines, depth = 0) {
       const inner = [];
       while (i < lines.length && (QUOTE.test(lines[i]) || (!isBlank(lines[i]) && inner.length && !startsBlock(lines, i)))) { inner.push((lines[i].match(QUOTE) || [0, lines[i]])[1]); i++; }
       out.push(`<blockquote>${depth < MAX_DEPTH ? blocks(inner, depth + 1) : `<p>${inner.map(inline).join('<br>')}</p>`}</blockquote>`);
+    } else if (embedLine(l)) {
+      const row = [];
+      for (let e; i < lines.length && (e = embedLine(lines[i])); i++) row.push(figure(e));
+      out.push(row.length > 1 ? `<div class="media-row">${row.join('')}</div>` : row[0]);
     } else if (itemOf(l)) {
       const r = parseList(lines, i, indentOf(l)); out.push(r.html); i = r.i;
     } else {

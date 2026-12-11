@@ -7,6 +7,7 @@ bin/trk            thin shim: puts the repo on sys.path, calls trk.cli.main()
 trk/cli.py         schema, write logic, views, tick, route, usage-sync, CLI commands, HTTP server, demo data
 trk/openspec.py    reads a workstream's openspec/ folder (read only, lazily imported)
 trk/links.py       decides which item a session belongs to (read only, lazily imported)
+trk/media.py       pictures and videos: the path rule, byte ranges, the copy of `trk attach` (lazily imported)
 trk/roa.py         return-on-attention formula, the Fund/Later/Cut call, the budget line (lazily imported)
 .claude-plugin/    plugin.json and marketplace.json (the Claude Code plugin)
 hooks/             hooks.json (the plugin's SessionStart and UserPromptSubmit hook)
@@ -100,7 +101,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 |---|---|
 | `GET /` | `trk/ui/index.html` |
 | `GET /ui/<file>` | Static files from `trk/ui/` |
-| `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd` and omits `details`. |
+| `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd`, `question` (its first open decision) and `cover` (the path of its first picture) and omits `details`. |
 | `GET /api/roa` | The ranked items, the budget line and the weekly estimate notes (what `trk roa --json` prints). Read only |
 | `POST /api/roa/learn` | Accept or dismiss a weekly estimate note |
 | `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. `unlinked=1` here means no item (a session with a workstream but no item is still listed, so the app can offer item links); the CLI's `--unlinked` also needs no workstream. Read only |
@@ -111,12 +112,14 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /api/list/<table>?status=&ws=` | Rows of `items`, `messages`, `approvals`, `decisions`, `risks`, `deploys`, `commitments`, `dependencies` or `stakeholders`, with the workstream title |
 | `GET /api/events?limit=&before=&ws=` | The log, newest first |
 | `GET /api/file?path=` | Text of a draft or note (see guards) |
+| `GET /api/media?path=NAME/rel/path` | A picture or video of a media folder, with an ETag and one `Range` (see guards) |
 | `GET /api/search?q=` | `[{kind, ref, title, snippet}]` |
 | `GET /api/stream` | Server-Sent Events: `event: change` when the data changes |
 | `POST /api/ws`, `PATCH /api/ws/<id>` | Create or update a workstream |
 | `POST /api/items`, `PATCH /api/items/<id>` | Create or update an item |
 | `POST /api/messages`, `PATCH /api/messages/<id>` | Create or update a draft |
 | `POST /api/events` | Add a note: `{text, kind?, ws_id?, item_id?}` |
+| `PATCH /api/decisions/<id>` | Answer a question, or take the answer back: only `status`, `quote`, `decided_by` and `decided_on` |
 | `PATCH /api/suggestions/<id>` | Accept, dismiss or snooze: only `status` and `snooze_until` are allowed, anything else is an error |
 | `POST /api/tick` | Run the check now. Takes no body (an empty `{}` is fine). Returns the counts: new, reopened, still open, expired, done |
 | `PATCH /api/category-icons` | `{category, icon}`: set a category's mark. `icon: null` clears it. The icon must be one of the 24 known names |
@@ -134,6 +137,7 @@ Writes use the same validation as the CLI and log the actor `ui`. Errors return 
 - Request bodies are limited to 2 MB.
 - `/ui/` serves only files inside `trk/ui/` (real paths are compared, so `..` and symlinks cannot escape).
 - `/api/file` reads only `.md` and `.txt` files under `drafts/`, `notes/` and `docs/` next to the database, up to 256 KB, with the same real-path check.
+- `/api/media` sends only png, jpg, webp, gif, mp4, webm and mov files, up to 500 MB, in chunks, from the folders of `media_dirs` and `media/` next to the database, with the real-path check. `media.valid` and `mediaSrc` in `js/md.js` hold the same path rule; the page builds a picture's address nowhere else.
 - Responses send `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - SQL values are bound parameters. Table and column names come from fixed tables or checked against `PRAGMA table_info`.
 
@@ -145,7 +149,7 @@ See [SECURITY.md](../SECURITY.md) for the threat model.
 
 ## The UI
 
-Plain ES modules, no framework, no CDN, no build step. `app.js` holds the wiring; `js/state.js` the store and helpers, `js/list.js` the list, board and Autopilot views, `js/panel.js` the detail panel, `js/roa.js` the Portfolio view, `js/rows.js` per-view rows and captions, `js/sidebar.js` the resizable sidebar, `js/md.js` the markdown renderer (it escapes everything and allows http, https and mailto links only), `js/drag.js` drag and drop, `js/ui.js` menus, toasts and dialogs, and `icons.js` the icons and the 24 category marks. System fonts, so it works offline. Routing is the URL hash (`#/view/needs_me`, `#/view/autopilot`, `#/cat/<slug>`, `#/ws/<id>`, `#/drafts`, `#/log`, `#/cost`, `#/view/portfolio`). Writes are optimistic with rollback and an undo stack. Colours come from CSS tokens with light and dark sets; Layout uses container queries, so the same code fits a full window, a narrow side pane and a phone. There are no global keyboard shortcuts. `make ui-check` runs a contrast check over the token pairs, an audit that bans stray hex colours, `transition: all` and gradients, and the markdown renderer tests (`md-test.mjs`). `trk/ui/walkthrough.mjs` is a mouse walkthrough that needs Chrome and is not part of `make ci`.
+Plain ES modules, no framework, no CDN, no build step. `app.js` holds the wiring; `js/state.js` the store and helpers, `js/list.js` the list, board and Autopilot views, `js/panel.js` the detail panel, `js/roa.js` the Portfolio view, `js/rows.js` per-view rows and captions, `js/sidebar.js` the resizable sidebar, `js/md.js` the markdown renderer (it escapes everything and allows http, https and mailto links only), `js/media.js` the large view of a picture, `js/story.js` the Overview's question card, picture strip and covers, `js/drag.js` drag and drop, `js/ui.js` menus, toasts and dialogs, and `icons.js` the icons and the 24 category marks. System fonts, so it works offline. Routing is the URL hash (`#/view/needs_me`, `#/view/autopilot`, `#/cat/<slug>`, `#/ws/<id>`, `#/drafts`, `#/log`, `#/cost`, `#/view/portfolio`). Writes are optimistic with rollback and an undo stack. Colours come from CSS tokens with light and dark sets; Layout uses container queries, so the same code fits a full window, a narrow side pane and a phone. There are no global keyboard shortcuts. `make ui-check` runs a contrast check over the token pairs, an audit that bans stray hex colours, `transition: all` and gradients, and the tests of the renderer and the story of a row (`md-test.mjs`, `story-test.mjs`). `trk/ui/walkthrough.mjs` is a mouse walkthrough that needs Chrome and is not part of `make ci`.
 
 ## Tests
 

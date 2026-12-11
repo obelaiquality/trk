@@ -215,6 +215,11 @@ def root_dir():
     return os.path.dirname(db_path())
 
 
+def media_dirs():
+    """{name: folder} of the media folders: `media` next to the database, and those of the config key media_dirs."""
+    return dict({'media': os.path.join(root_dir(), 'media')}, **config()['media_dirs'])
+
+
 def config_path():
     p = CONFIG_FILE or os.environ.get('TRK_CONFIG')
     if p:
@@ -237,6 +242,11 @@ def os_user():
 _config_cache = {}
 
 
+# config "hide": the pages of the sidebar and the tabs of a row, by the lower-case name that the page shows. "needs me" and "overview" always show.
+HIDE_NAMES = ('my backlog', 'due soon', 'stale', 'waiting on others', 'drafts pending', 'sent no reply', 'parked', 'not clear', 'autopilot', 'portfolio',
+              'all workstreams', 'items', 'drafts', 'people', 'approvals', 'decisions', 'risks', 'deploys', 'timeline', 'log', 'cost')
+
+
 def config():
     """Merged config: defaults, then the optional JSON file. Cached per (path, mtime)."""
     path = config_path()
@@ -257,7 +267,8 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
+             'media_dirs', 'hide', 'story_required'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -266,7 +277,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0,
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False,
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -280,10 +291,22 @@ def config():
         if k == 'sources':
             cfg['sources'], cfg['source_defs'] = parse_sources(v)
             continue
-        if k == 'done_needs_proof':
+        if k in ('done_needs_proof', 'story_required'):
             if not isinstance(v, bool):
-                raise TrkError('config: done_needs_proof must be true or false')
+                raise TrkError('config: %s must be true or false' % k)
             cfg[k] = v
+            continue
+        if k == 'media_dirs':
+            import re
+            if not isinstance(v, dict) or not all(re.fullmatch('[a-z0-9-]{1,30}', n) and isinstance(d, str) and '\0' not in d
+                                                  and os.path.isabs(os.path.expanduser(d)) for n, d in v.items()):
+                raise TrkError('config: media_dirs must map names (a-z, 0-9 and -, at most 30) to absolute or ~ folder paths')
+            cfg[k] = {n: os.path.expanduser(d) for n, d in v.items()}
+            continue
+        if k == 'hide':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x in HIDE_NAMES for x in v):
+                raise TrkError('config: hide must be a list of names of pages and tabs: %s' % ', '.join(HIDE_NAMES))
+            cfg[k] = list(dict.fromkeys(v))
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -1121,20 +1144,22 @@ def reply_closed_note(ids):
 def require_proof(db, ws_id):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
-    still unsettled, or a decided decision on the row with a quote. ws_id is None for a row that does not exist yet."""
+    still unsettled, or a decided decision with a quote whose question starts with "Done:" (a quote about the plan does not say
+    that the work is finished). ws_id is None for a row that does not exist yet."""
     if ws_id is None:
         raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
-                       '(or record the user\'s decision: trk add decision <id> question="<what>" status=decided quote="<their words>")')
+                       '(or record the user\'s decision: trk add decision <id> question="Done: <what>" status=decided quote="<their words>")')
     refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
                       'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
     open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
     if not open_refs and any(r['last_check'] == 'done' for r in refs):
         return
-    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
+    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
+                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone():
         return
     what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
     raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
-                   '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
+                   '(or record the user\'s decision: trk add decision %d question="Done: <what>" status=decided quote="<their words>")'
                    % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
 
 
@@ -1333,10 +1358,11 @@ def views(db=None):
         p['cdc_' + k] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - limits[k] * 86400))
     V = {}
     # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
-    # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, or a date inside the window) vs the rest.
+    # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, a date inside the window, or an open decision) vs the rest.
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked') AND NOT (w.next_review IS NOT NULL AND w.next_review > :cut)"
     wait_me = "w.waiting_on LIKE :me_like ESCAPE '\\' AND " + live
-    urgent = "(w.priority IN ('P1','P2') OR (w.target_date IS NOT NULL AND w.target_date<=:cut) OR (w.next_review IS NOT NULL AND w.next_review<=:cut))"
+    asked = "(SELECT d.question FROM decisions d WHERE d.ws_id=w.id AND d.status='open' ORDER BY d.id LIMIT 1)"  # a question waits for my answer
+    urgent = "(" + asked + " IS NOT NULL OR w.priority IN ('P1','P2') OR (w.target_date IS NOT NULL AND w.target_date<=:cut) OR (w.next_review IS NOT NULL AND w.next_review<=:cut))"
     V['needs_me'] = ("""
 SELECT * FROM (
  SELECT 'item' AS kind, i.id AS id, i.ws_id AS ws_id, i.title AS title, COALESCE(i.priority,'P3') AS priority, i.due AS due, i.kind AS detail
@@ -1351,9 +1377,9 @@ SELECT * FROM (
  FROM approvals a LEFT JOIN workstreams w ON w.id=a.ws_id
  WHERE a.status='pending' AND a.approver LIKE :me_prefix ESCAPE '\\' AND (w.id IS NULL OR %(live)s)
  UNION ALL
- SELECT 'ws', w.id, w.id, w.title, COALESCE(w.priority,'P3'), COALESCE(w.next_review, w.target_date), w.next_step
+ SELECT 'ws', w.id, w.id, w.title, COALESCE(w.priority,'P3'), COALESCE(w.next_review, w.target_date), COALESCE(%(asked)s, w.next_step)
  FROM workstreams w WHERE %(wait)s AND %(urgent)s
-) ORDER BY priority, due IS NULL, due, kind, id""" % {'live': live, 'wait': wait_me, 'urgent': urgent}, {})
+) ORDER BY priority, due IS NULL, due, kind, id""" % {'live': live, 'wait': wait_me, 'urgent': urgent, 'asked': asked}, {})
     V['my_backlog'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, COALESCE(w.priority,'P3') AS priority,
  COALESCE(w.next_review, w.target_date) AS due, w.next_step AS detail, w.waiting_on AS waiting_on, w.status AS status
@@ -1437,6 +1463,12 @@ FROM workstreams w WHERE NOT %s
  AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
  AND trim(COALESCE(w.waiting_on,''))=''
 ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
+    # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
+    V['unclear'] = ("""
+SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
+FROM events e JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='note' AND e.text LIKE 'Not clear: %'
+ AND NOT EXISTS (SELECT 1 FROM events c WHERE c.ws_id=e.ws_id AND c.kind='note' AND c.id>e.id AND c.text LIKE 'cleared:%')
+ORDER BY e.id DESC""", {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -2657,6 +2689,9 @@ def lint_findings(db, today_s, draft_days=3):
         if age > draft_days:
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
+    missing_media(db, rows, add)
+    if config()['story_required']:
+        missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
                         "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
@@ -2665,6 +2700,34 @@ def lint_findings(db, today_s, draft_days=3):
             add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them'
                 % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's'))
     return out
+
+
+def missing_story(db, rows, add):
+    """Lint, config story_required: a live row that says nothing, and a row that waits on me but asks me nothing."""
+    who = me(db).strip().lower()
+    asked = {r[0] for r in db.execute("SELECT ws_id FROM decisions WHERE status='open' UNION SELECT ws_id FROM approvals WHERE status='pending'")}
+    for w in rows:
+        if not (w['problem'] or '').strip() and not (w['details'] or '').strip():
+            add('thin_row', 'ws %d' % w['id'], w['id'], 'no problem and no details: say what it is about (trk set %d problem="...")' % w['id'])
+    for w in rows:
+        names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
+        if who and w['id'] not in asked and any(n and (n.lower() == who or n.lower().startswith(who + ' ')) for n in names):
+            add('no_question', 'ws %d' % w['id'], w['id'], 'waits on %s but asks nothing: trk add decision %d question="..." options="..."' % (me(db), w['id']))
+
+
+def missing_media(db, rows, add):
+    """Lint: an embed ![..](NAME/path) in the text of a live row that names no file. A web address is not an embed."""
+    from trk import media
+    texts = {w['id']: [w['problem'], w['outcome'], w['details'], w['next_step']] for w in rows}
+    for d in db.execute('SELECT ws_id, question, options, recommendation FROM decisions ORDER BY id'):
+        texts.get(d['ws_id'], []).extend(d[1:])
+    for e in db.execute("SELECT ws_id, text FROM events WHERE kind='note' AND instr(text, '![')>0 ORDER BY id"):
+        texts.get(e['ws_id'], []).append(e['text'])
+    dirs = media_dirs()
+    for wid, parts in texts.items():
+        for path in dict.fromkeys(p for t in parts for _, p in media.embeds(t)):
+            if not path.lower().startswith(('http://', 'https://')) and not media.find(path, dirs):
+                add('missing_media', 'ws %d' % wid, wid, 'no such picture or video: %s' % path)
 
 
 def cmd_lint(args):
@@ -3144,6 +3207,27 @@ def cmd_event(args):
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
     print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
+
+
+def cmd_attach(args):
+    pos, opts = parse(args, vals=('as', 'actor', 'session'))
+    if len(pos) != 3 or not is_id(pos[0]):
+        raise UsageError('usage: trk attach <id> <file> "<caption>" [--as NAME]')
+    from trk import media
+    wid, actor, session = int(pos[0]), *get_actor(opts)
+    caption = ' '.join(plain(pos[2]).replace('[', '(').replace(']', ')').split())[:300]
+    db = connect()
+    if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (wid,)).fetchone():
+        raise TrkError('workstream %s not found' % wid)
+    try:
+        name = media.store(pos[1], os.path.join(media_dirs()['media'], str(wid)), opts.get('as'))
+    except (OSError, ValueError) as e:
+        raise TrkError('attach %s: %s' % (pos[1], getattr(e, 'strerror', None) or e))
+    path = 'media/%d/%s' % (wid, name)
+    with Tx(db):
+        eid = add_event(db, wid, None, actor, session, 'note', '![%s](%s)' % (caption, path))
+        db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), wid))
+    print('ok %s %s' % (event_ref(eid), path))
 
 
 def cmd_nudge(args):
@@ -4048,6 +4132,21 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <p>Writes need <code>Content-Type: application/json</code> and header <code>X-Trk: 1</code>.</p></body></html>"""
 
 
+def covers(db):
+    """{row id: path} of the first picture or video in each row's own text, else in its decisions, else in its newest note that has one."""
+    from trk import media
+    out = {}
+    for sql in ("SELECT id, problem, outcome, details FROM workstreams WHERE instr(COALESCE(problem,'')||COALESCE(outcome,'')||COALESCE(details,''), '![')>0",
+                "SELECT ws_id, question, options, recommendation FROM decisions WHERE instr(COALESCE(question,'')||COALESCE(options,'')||COALESCE(recommendation,''), '![')>0 ORDER BY id",
+                "SELECT ws_id, text FROM events WHERE kind='note' AND ws_id IS NOT NULL AND instr(text, '![')>0 ORDER BY id DESC"):
+        for r in db.execute(sql):
+            if r[0] not in out:
+                path = next(filter(None, map(media.first, r[1:])), None)
+                if path:
+                    out[r[0]] = path
+    return out
+
+
 def api_board(db):
     ws_cols = [c for c in cols(db, 'workstreams') if c != 'details']
     wss = [dict(r) for r in db.execute('SELECT %s FROM workstreams ORDER BY id' % ','.join(ws_cols))]
@@ -4068,6 +4167,10 @@ def api_board(db):
         cat_icons = {}
     if not isinstance(cat_icons, dict):
         cat_icons = {}
+    asks = {}  # the first open question of each row
+    for d in db.execute("SELECT ws_id, question FROM decisions WHERE status='open' ORDER BY id"):
+        asks.setdefault(d['ws_id'], d['question'])
+    cover = covers(db)
     me_l = who.strip().lower()
     cost = {r['id']: r for r in run_view(db, 'cost_by_ws')}
     for w in wss:
@@ -4075,6 +4178,8 @@ def api_board(db):
         names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
         w['wait_people'] = [n for n in names if n]
         w['wait_me'] = bool(me_l) and any(n.lower() == me_l or n.lower().startswith(me_l + ' ') for n in w['wait_people'])
+        w['question'] = asks.get(w['id'])
+        w['cover'] = cover.get(w['id'])
         c = cost.get(w['id'])
         w['tokens'] = c['tokens'] if c else 0
         w['cost_usd'] = round(c['cost_usd'], 4) if c and c['cost_usd'] is not None else 0
@@ -4083,7 +4188,8 @@ def api_board(db):
             'counts': {'by_status': count('status'), 'by_category': count('category'), 'by_priority': count('priority')},
             'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
-            'config': {'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']}}
+            'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
+                           **({'hide': cfg['hide']} if cfg['hide'] else {}))}
 
 
 def api_ws(db, wid):
@@ -4187,6 +4293,27 @@ def patch_suggestion(db, rid, data, actor):
     with Tx(db):
         update_row(db, 'suggestions', rid, data, actor)
     return dict(db.execute(SUG_SELECT + ' WHERE s.id=?', (rid,)).fetchone())
+
+
+DECISION_FIELDS = ('status', 'quote', 'decided_by', 'decided_on')
+
+
+def patch_decision(db, rid, data, actor):
+    """PATCH a decision: the answer to it, or (status open) taking the answer back. Returns the row, or None when the id is unknown."""
+    extra = set(data) - set(DECISION_FIELDS)
+    if extra or not data:
+        raise TrkError('PATCH takes %s, got: %s' % (', '.join(DECISION_FIELDS), ', '.join(sorted(extra)) or 'nothing'))
+    old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
+    if not old:
+        return None
+    with Tx(db):
+        update_row(db, 'decisions', rid, data, actor, event=False)
+        new = dict(db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone())
+        what = {'decided': 'Decided', 'open': 'Opened again'}.get(new['status'], new['status'].capitalize())
+        add_event(db, new['ws_id'], None, actor, None, 'decision', '%s: %s%s' % (what, new['question'], ' Answer: ' + new['quote'] if new['quote'] else ''))
+        if new['ws_id']:
+            db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), new['ws_id']))
+    return new
 
 
 def set_category_icon(db, data):
@@ -4416,6 +4543,8 @@ def serve(port, open_browser=False):
                         return self.send(200, fh.read(), ct)
                 if path == '/api/stream':
                     return self.stream()
+                if path == '/api/media':
+                    return self.media(urllib.parse.parse_qs(u.query).get('path', [''])[0])
                 db = connect()
                 try:
                     if path == '/api/board':
@@ -4453,6 +4582,53 @@ def serve(port, open_browser=False):
                 self.err(404, str(e))
             except (TrkError, sqlite3.Error, ValueError, OverflowError) as e:
                 self.err(400, str(e))
+
+        def media(self, path):
+            """One picture or video, in chunks. Safari plays a video only from a server that answers Range requests."""
+            from trk import media
+            real = media.find(path, media_dirs())
+            try:
+                f = open(real, 'rb') if real else None
+            except OSError:
+                f = None
+            if not f:
+                return self.err(404, 'not found')
+            with f:
+                st = os.fstat(f.fileno())
+                if st.st_size > media.MAX_BYTES:
+                    return self.err(413, 'file too large')
+                etag, size = '"%x-%x"' % (st.st_mtime_ns, st.st_size), st.st_size
+                if_range = self.headers.get('If-Range')
+                rng = media.byte_range(self.headers.get('Range'), size) if if_range in (None, etag) else None
+                code, start, end = 200, 0, size - 1
+                if self.headers.get('If-None-Match') == etag:
+                    code, end = 304, -1
+                elif rng is False:
+                    code, end = 416, -1
+                elif rng:
+                    code, (start, end) = 206, rng
+                self.send_response(code)
+                self.send_header('Content-Type', media.ctype(real))
+                if code != 304:
+                    self.send_header('Content-Length', str(end - start + 1))
+                if code in (206, 416):
+                    self.send_header('Content-Range', 'bytes %s/%d' % ('%d-%d' % (start, end) if rng else '*', size))
+                for k, v in dict(SECURITY_HEADERS, **{'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, max-age=0',
+                                                      'X-Content-Type-Options': 'nosniff'}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    f.seek(start)
+                    left = end - start + 1
+                    while left > 0:
+                        block = f.read(min(media.CHUNK, left))
+                        if not block:  # the file became shorter: the length that was promised cannot be met
+                            self.close_connection = True
+                            break
+                        self.wfile.write(block)
+                        left -= len(block)
+                except OSError:  # the browser closed the connection, or stopped reading (a paused video)
+                    self.close_connection = True
 
         def stream(self):
             with streams_lock:
@@ -4574,6 +4750,9 @@ def serve(port, open_browser=False):
             if res == 'suggestions' and m == 'PATCH' and rid and is_id(rid):
                 d = patch_suggestion(db, int(rid), data, A)
                 return self.jsend(200, d) if d else self.err(404, 'suggestion not found')
+            if res == 'decisions' and m == 'PATCH' and rid and is_id(rid):
+                d = patch_decision(db, int(rid), data, A)
+                return self.jsend(200, d) if d else self.err(404, 'decision not found')
             if res == 'sessions' and m == 'PATCH' and rid and is_uuid(rid):
                 d = patch_session(db, rid, data, A)
                 return self.jsend(200, d) if d else self.err(404, 'session not found')
@@ -4597,7 +4776,7 @@ def serve(port, open_browser=False):
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
-            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'decisions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
                      'no such write endpoint')
 
         do_POST = write
@@ -4961,6 +5140,7 @@ def cmd_demo(args):
 USAGE = """usage: trk <command> [args]
   init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
+  attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
@@ -4972,7 +5152,7 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
@@ -4980,7 +5160,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
             'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
-            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
+            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
 
 
 def main(argv=None):

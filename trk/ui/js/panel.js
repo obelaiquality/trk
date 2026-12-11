@@ -1,10 +1,12 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
-import { md, mdInline } from './md.js';
+import { md, mdInline, embeds, withoutEmbeds } from './md.js';
+import { playing } from './media.js';
+import { detailsHtml, questionsHtml, unclearHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
 import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
 import { findDates } from './dates.js';
-import { CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
+import { isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
 export function keepFocus(root, fn) {
   const ae = document.activeElement; let keep = null;
@@ -15,6 +17,7 @@ export function keepFocus(root, fn) {
 export const blockingEdit = (root) => { const ae = document.activeElement; return root.contains(ae) && ae.matches('input,textarea') && !(ae.dataset && ae.dataset.enter); };
 
 export const TABS = ['Overview', 'Items', 'Drafts', 'People', 'Decisions', 'Risks', 'Deploys', 'Timeline'];
+const tabNow = () => (isHidden(TABS[S.tab - 1]) ? 1 : S.tab);  // a hidden tab shows the Overview
 const TAB_TITLES = ['Overview', 'Items', 'Drafts', 'People', 'Approvals and decisions', 'Dependencies and risks', 'Deploys', 'Timeline: events newest first, each with a reference such as e12'];
 
 function prop(label, field, valueHtml, editable = true) {
@@ -22,22 +25,27 @@ function prop(label, field, valueHtml, editable = true) {
 }
 const none = '<span class="dim3 t">None</span>';
 
-export function propsHtml(w, d) {
+// fold (the side panel): the properties with no value go behind one line, "N more fields"
+export function propsHtml(w, d, fold) {
   const last = d?.events?.[0];
   const cost = `${fmtTok(w.tokens ?? w.tokens_used)} tokens, ${fmtUsd(w.cost_usd ?? w.ai_cost_usd)}${w.actual_days != null ? ', ' + w.actual_days + 'd' : ''}`;
-  return `<dl class="props">
-    ${prop('Status', 'status', pill(w.parked ? 'parked' : w.status))}
-    ${prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)}
-    ${prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)}
-    ${prop('Owner', 'owner', `<span class="t">${esc(w.owner || CFG.me)}</span>`)}
-    ${prop('Waiting on', 'waiting_on', w.waiting_on ? waitChips(w) : none)}
-    ${prop('Waiting for', 'waiting_reason', w.waiting_reason ? `<span class="t wrapt">${esc(w.waiting_reason)}</span>` : none)}
-    ${prop('Due', 'target_date', w.target_date ? `<span class="t" title="${esc(absDate(w.target_date))}">${esc(absDate(w.target_date))}, ${esc(relDue(w.target_date))}</span>` : none)}
-    ${prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)}
-    ${prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)}
-    ${prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)}
-    ${prop('Last event', 'last', last ? `<span class="t" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(last.text)}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)}
-  </dl>`;
+  const rows = [
+    [1, prop('Status', 'status', pill(w.parked ? 'parked' : w.status))],
+    [w.health, prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)],
+    [1, prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)],
+    [1, prop('Owner', 'owner', `<span class="t">${esc(w.owner || CFG.me)}</span>`)],
+    [w.waiting_on, prop('Waiting on', 'waiting_on', w.waiting_on ? waitChips(w) : none)],
+    [w.waiting_reason, prop('Waiting for', 'waiting_reason', w.waiting_reason ? `<span class="t wrapt">${esc(w.waiting_reason)}</span>` : none)],
+    [w.target_date, prop('Due', 'target_date', w.target_date ? `<span class="t" title="${esc(absDate(w.target_date))}">${esc(absDate(w.target_date))}, ${esc(relDue(w.target_date))}</span>` : none)],
+    [w.next_review, prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)],
+    [w.category, prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)],
+    [(w.tokens ?? w.tokens_used) || (w.cost_usd ?? w.ai_cost_usd) || w.actual_days, prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)],
+    [1, prop('Last event', 'last', last ? `<span class="t wrapt" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(withoutEmbeds(last.text, true))}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)],
+  ];
+  const dl = (list) => `<dl class="props">${list.map(([, h]) => h).join('')}</dl>`;
+  const empty = fold ? rows.filter(([has]) => !has) : [];
+  if (!empty.length) return dl(rows);
+  return dl(rows.filter(([has]) => has)) + `<button type="button" class="morefields" data-act="more-fields" aria-expanded="${S.moreFields ? 'true' : 'false'}">${icon('chev')}${S.moreFields ? 'Hide the empty fields' : `${empty.length} more field${empty.length === 1 ? '' : 's'}`}</button>` + (S.moreFields ? dl(empty) : '');
 }
 
 function bodyHtml(path) {
@@ -109,7 +117,7 @@ function timelineHtml(w) {
   const sel = (name, label, vals, cur) => `<label class="tl-f"><span>${label}</span><select data-tl="${name}" aria-label="Filter the timeline by ${label.toLowerCase()}"><option value="">All</option>${vals.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
   const bar = `<div class="tl-bar">${sel('actor', 'Actor', f.actors, S.tlActor)}${sel('kind', 'Kind', f.kinds, S.tlKind)}${f.hidden && !S.tlKind ? `<button class="btn sm" data-act="tl-fields" aria-pressed="${S.tlAll ? 'true' : 'false'}">${S.tlAll ? 'Hide' : 'Show'} field changes <span class="num dim3">${f.hidden}</span></button>` : ''}</div>`;
   const hl = (id) => (S.tlHl && S.tlHl.id === id && Date.now() < S.tlHl.until ? ' ev-hl' : '');
-  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b"><div class="evtext">${mdInline(e.text)}</div><div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
+  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b"><div class="evtext">${embeds(e.text).length ? md(e.text) : mdInline(e.text)}</div><div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
   const list = dayGroups(rows, S.today).map((g) => `<section class="tl-day" aria-label="${esc(g.label)}"><h4 class="tl-dh">${esc(g.label)}</h4><ol class="tl-list">${g.rows.map(entry).join('')}</ol></section>`).join('');
   return add + bar + (list || quiet(all.length ? 'No events match the filter.' : 'No events yet. Add a note above.'));
 }
@@ -119,13 +127,17 @@ function tabBody(w, d, tab, mode) {
   switch (tab) {
     case 1: {
       const edit = (f, t) => `<button class="btn sm" data-act="pick" data-field="${f}" aria-label="Edit ${esc(t.toLowerCase())}">${t === 'Problem' || t === 'Outcome' ? (w[f] ? 'Edit' : 'Add') : 'Edit'}</button>`;
-      const blocks = [['Problem', w.problem, 'problem'], ['Outcome', w.outcome, 'outcome'], ['Why parked', w.status === 'parked' ? w.parked_reason : null], ['Status note', w.status_text || w.status_reason, 'status_text']].filter((b) => b[1] || b[2] === 'problem' || b[2] === 'outcome');
+      const block = (h, t, f) => (t || f === 'problem' || f === 'outcome' ? `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : ''}</div>` : '');
       const aps = (S.viewRows.autopilot || []).filter((r) => r.ws_id === w.id);
       const apHtml = aps.length ? `<div class="sect"><h3>Autopilot</h3>${aps.map((r) => `<div class="prose"><p><strong>${esc((AP_KINDS[r.kind] || {}).label || r.kind)}.</strong> ${esc(r.detail || '')}${r.action ? ' ' + esc(r.action) + '.' : ''}</p>${r.route_model ? `<p class="dim">Autopilot will use ${esc(r.route_model)}.</p>` : ''}</div>`).join('')}</div>` : '';
       const un = unlinkedFor(w);
       const unHtml = un.length ? `<div class="sect"><h3>Unlinked sessions</h3>${un.map(({ s, c }) => li('', `${esc(s.title || String(s.session_id).slice(0, 8))} <button class="btn sm" data-act="session-link" data-session="${esc(s.session_id)}" data-item="${c.item_id ?? ''}" data-ws="${w.id}">${c.item_id != null ? 'Link to item ' + esc(c.item_id) : 'Link to this workstream'}</button>`, esc(c.why))).join('')}</div>` : '';
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
-      return apHtml + unHtml + sp + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d)}</div>` : '') + blocks.map(([h, t, f]) => `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : '<div class="dim3">None</div>'}</div>`).join('') + (w.details ? `<div class="sect"><h3>History</h3><div class="prose">${md(String(w.details).replace(/^\s*#{1,6}\s*History\s*\n/i, '').slice(0, 20000))}</div></div>` : '');
+      // the story first: an open question, what it is about, its pictures, the long text, what done looks like; then the rest
+      const details = 'details' in w ? w.details : d.workstream?.details;
+      return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
+        + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
+        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
     }
     case 2: {
       const closed = (i) => i.status === 'done' || i.status === 'dropped';
@@ -166,8 +178,8 @@ function mainCol(w, d, mode) {
   const counts = { 2: (d?.items || []).filter((i) => i.status === 'open' || i.status === 'waiting').length, 3: (d?.messages || []).length };
   return `<button class="ptitle" data-act="title" aria-label="Edit title">${esc(w.title)}</button>${warn.map((x) => `<div class="warnline">${esc(x)}</div>`).join('')}
     ${nextLine(w)}
-    <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${S.tab === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
-    <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, S.tab, mode)}</div>`;
+    <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => isHidden(t) ? '' : `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${tabNow() === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
+    <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, tabNow(), mode)}</div>`;
 }
 
 // after a render: event references (e12, also with a leading hash) in panel text become links, and dates in event notes become date chips.
@@ -197,13 +209,13 @@ export function renderPanel() {
   }
   const w = wsById(id); const d = S.details.get(id);
   const hasDraft = (d?.messages || []).some((m) => m.status === 'draft' || m.status === 'approved');
-  const bar = w.status === 'done' || w.status === 'closed' ? `<button class="btn primary" data-act="reopen">Reopen</button>` : hasDraft ? `<button class="btn primary" data-act="tab" data-i="3">Review draft</button>` : `<button class="btn primary" data-act="done">Mark done</button>`;
+  const bar = w.status === 'done' || w.status === 'closed' ? `<button class="btn primary" data-act="reopen">Reopen</button>` : hasDraft && !isHidden('Drafts') ? `<button class="btn primary" data-act="tab" data-i="3">Review draft</button>` : `<button class="btn primary" data-act="done">Mark done</button>`;
   const html = `<div class="ph"><span class="id">#${w.id}</span><span class="gap"></span><button class="ibtn" data-act="copylink" aria-label="Copy link to this workstream" title="Copy link">${icon('copy')}</button><button class="ibtn" data-act="full" aria-label="Open full page" title="Open full page">${icon('expand')}</button><button class="ibtn" data-act="close" aria-label="Close panel" title="Close">${icon('close')}</button></div>
     <div class="pbody" id="pbody">${mainCol(w, d, 'panel')}</div>
-    <div class="pbar">${bar}<button class="btn" data-act="snooze">Snooze</button><span class="gap"></span><button class="btn" data-act="park" aria-label="Park this workstream">Park</button></div>`;
+    <div class="pbar">${bar}<button class="btn" data-act="snooze">Snooze</button><span class="gap"></span><button class="btn" data-act="unclear" title="Say what you do not follow on this page">Not clear</button><button class="btn" data-act="park" aria-label="Park this workstream">Park</button></div>`;
   const wasHidden = el.hidden || el._leaving;
   if (wasHidden) { el._leaving = false; el.classList.remove('leave'); el.hidden = false; el.classList.add('enter'); setTimeout(() => el.classList.remove('enter'), 240); }
-  if (blockingEdit(el) && !wasHidden) { S.panelDirty = true; return; }
+  if (!wasHidden && (blockingEdit(el) || (el._id === id && playing(el)))) { S.panelDirty = true; return; }
   const sig = html + '|' + (S.draftEdit ? S.draftEdit.id : '');
   if (el._sig !== sig) {
     el._sig = sig;
@@ -231,5 +243,5 @@ export function wsPageHtml(id) {
   const w = wsById(id);
   if (!w) return emptyState('Workstream not found', 'It may have been removed. Open All workstreams in the sidebar.', 'folder');
   const d = S.details.get(id);
-  return `<div class="page-ws"><div class="main-col"><div class="dim3" style="font-size:12px"><a href="#/view/all" style="color:inherit">All workstreams</a> / <span class="mono">#${w.id}</span></div>${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
+  return `<div class="page-ws"><div class="main-col">${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
 }

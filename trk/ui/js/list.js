@@ -1,18 +1,20 @@
 // Sidebar, list header, list body (keyed rows) and the non-list pages.
-import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
+import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
-import { mdInline } from './md.js';
+import { mdInline, withoutEmbeds } from './md.js';
+import { coverHtml } from './story.js';
+import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
-import { rowInner, myAction, ageClass } from './rows.js';
+import { rowInner } from './rows.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
 // ------------------------------------------------------------ list models
 // Each view answers its own question, so rows differ per view (see rows.js). Generic rows: category lists, All, Waiting on others.
 const CAPTION = {
   needs_me: 'Sorted: reason, then due date', my_backlog: 'Sorted: priority, then oldest first', due_soon: 'Sorted: due date',
-  stale: 'Sorted: longest quiet first, in working days', waiting_on_others: 'Sorted: longest wait first', sent_no_reply: 'Sorted: oldest send first', drafts_pending: 'Sorted: oldest first', parked: 'Sorted: most recently parked',
+  stale: 'Sorted: longest quiet first, in working days', waiting_on_others: 'Sorted: longest wait first', sent_no_reply: 'Sorted: oldest send first', drafts_pending: 'Sorted: oldest first', parked: 'Sorted: most recently parked', unclear: 'What a reader did not follow. Newest first',
 };
-const DEFAULT_GROUP = { waiting_on_others: 'none', my_backlog: 'none', due_soon: 'none', stale: 'none', sent_no_reply: 'none', drafts_pending: 'none' };
+const DEFAULT_GROUP = { waiting_on_others: 'none', my_backlog: 'none', due_soon: 'none', stale: 'none', sent_no_reply: 'none', drafts_pending: 'none', unclear: 'none' };
 export const captionFor = (r) => (r.name === 'view' && CAPTION[r.arg]) || 'Sorted: blocked on you, red health, overdue, priority';
 const PRI = { P1: 0, P2: 1, P3: 2 };
 const byDue = (a, b) => (a.due || '9').localeCompare(b.due || '9') || (PRI[a.w.priority] ?? 2) - (PRI[b.w.priority] ?? 2) || a.w.id - b.w.id;
@@ -34,10 +36,11 @@ function viewRows(name) {
     const w = wsById(r.ws_id ?? r.id); if (!w) continue;
     if (name === 'sent_no_reply') rows.push(msgRow(r, true));
     else if (name === 'drafts_pending') rows.push(msgRow(r, false));
-    else if (name === 'due_soon') rows.push({ v: 'due', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, due: r.due, text: r.kind === 'item' ? r.title : w.next_step || w.title });
+    else if (name === 'due_soon') rows.push({ v: 'due', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, due: r.due, text: r.kind === 'item' ? r.title : w.title });
     else if (name === 'stale') { const n = wkdays(r.last_activity); rows.push({ v: 'stale', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, item: r.kind === 'item', last: r.last_activity, n, text: r.kind === 'item' ? r.title : w.title, lead: r.last_activity ? plural(n, 'day') : 'no activity' }); }
-    else if (name === 'my_backlog') { const days = age(w.started_on || (w.created_at || '').slice(0, 10)); rows.push({ v: 'act', w, key: `ws:${w.id}:w`, text: myAction(w), days, prio: false, leadHtml: `<span class="c-age">open ${plural(days, 'day')}</span>`, people: [] }); }
+    else if (name === 'my_backlog') { const days = age(w.started_on || (w.created_at || '').slice(0, 10)); rows.push({ v: 'act', w, key: `ws:${w.id}:w`, text: w.title, days, prio: false, leadHtml: `<span class="c-age">open ${plural(days, 'day')}</span>`, people: [] }); }
     else if (name === 'parked') { if (r.kind === 'ws') rows.push({ v: 'ws', w, key: 'ws:' + w.id }); }
+    else if (name === 'unclear') rows.push({ v: 'act', w, key: `ws:${w.id}:e${r.id}`, text: w.title, say: r.text, prio: false, leadHtml: `<span>${esc(shortDay(r.date))}</span>`, people: [] });
     else if (name === 'waiting_on_others') rows.push({ v: 'ws', w, key: 'ws:' + w.id, last: r.last_activity || w.last_activity });
     else rows.push({ v: 'ws', w, key: 'ws:' + w.id });
   }
@@ -48,20 +51,22 @@ function matchQ(e) {
   const t = S.q.toLowerCase(); const w = e.w;
   return [w.id, w.title, w.next_step, w.waiting_on, w.category, w.priority, w.status, e.text, e.m && e.m.subject, e.m && e.m.to_person].join(' ').toLowerCase().includes(t);
 }
+const NO_SECTION = 'No section';
+export const groupings = () => [['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
 function bucket(rows, g, cmp) {
   const buckets = new Map();
   for (const e of rows) {
-    const k = g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : 'all';
+    const k = g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : g === 'section' ? (e.w.section || NO_SECTION) : 'all';
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k).push(e);
   }
-  const order = g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : ['all'];
+  const order = g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : g === 'section' ? [...buckets.keys()].sort((a, b) => (a === NO_SECTION) - (b === NO_SECTION) || a.localeCompare(b, undefined, { numeric: true })) : ['all'];
   const groups = [];
   for (const k of [...buckets.keys()].sort((a, b) => ((order.indexOf(a) + 1) || 998) - ((order.indexOf(b) + 1) || 998))) {
     let list = buckets.get(k);
     if (cmp) list = list.slice().sort(cmp);
     else { const seen = new Set(); list = sortWs(list.map((e) => e.w)).map((w) => list.find((x) => x.w === w)).filter((e) => !seen.has(e.w.id) && seen.add(e.w.id)); }
-    groups.push({ id: g + ':' + k, label: g === 'status' ? STATUS_LABEL[k] : g === 'none' || k === 'all' ? '' : k, cat: g === 'category' ? k : null, rows: list });
+    groups.push({ id: g + ':' + k, label: g === 'status' ? STATUS_LABEL[k] : g === 'none' || (k === 'all' && g !== 'section') ? '' : k, cat: g === 'category' ? k : null, rows: list });
   }
   return groups;
 }
@@ -69,7 +74,8 @@ const cap = (t) => { t = String(t || '').trim(); return t.charAt(0).toUpperCase(
 const NO_WS = { id: 0, title: '', priority: 'P3', status: '', category: '' };
 const REASONS = ['Approve', 'Reply or send', 'Decide', 'Due soon', 'Blocked on you'];
 // the reason a row is in Needs me comes from the view's own kind fields
-function reasonOf(r) {
+function reasonOf(r, w) {
+  if (r.kind === 'ws' && w.question) return 'Decide';
   if (r.kind === 'approval' || r.kind === 'msg' || (r.kind === 'item' && r.detail === 'approval')) return 'Approve';
   if (r.kind === 'item' && (r.detail === 'ask' || r.detail === 'followup')) return 'Reply or send';
   if (r.kind === 'item' && (r.detail === 'decision' || r.detail === 'review')) return 'Decide';
@@ -80,17 +86,17 @@ function needsGroups(ignoreQ) {
   const groups = []; let snoozed = 0;
   const others = (w) => waitPeople(w).filter((n) => !isMe(n));
   const NN = S.viewRows.needs_me || [];
-  const itemWs = new Set(NN.filter((r) => r.kind === 'item').map((r) => r.ws_id));  // a workstream row shows only when it has no item of mine in the view
+  const itemWs = new Set(NN.filter((r) => r.kind === 'item').map((r) => r.ws_id));  // a workstream row shows only when it has no item of mine in the view, or when it asks a question
   const by = new Map(REASONS.map((x) => [x, []]));
   for (const r of NN) {
     const w = r.ws_id != null ? wsById(r.ws_id) : (r.kind === 'msg' ? NO_WS : null); if (!w) continue;
-    if (r.kind === 'ws' && itemWs.has(r.ws_id)) continue;
+    if (r.kind === 'ws' && itemWs.has(r.ws_id) && !w.question) continue;
     const tag = r.kind === 'ws' ? 'w' : r.kind[0] + r.id;
-    const text = cap(r.kind === 'item' ? r.title : r.kind === 'approval' ? 'Approve: ' + r.title : r.kind === 'msg' ? 'Approve and send: ' + (r.title || 'draft') : myAction(w));
+    const text = cap(r.kind === 'item' ? r.title : r.kind === 'approval' ? 'Approve: ' + r.title : r.kind === 'msg' ? 'Approve and send: ' + (r.title || 'draft') : w.title);
     const row = { v: 'act', w, key: `ws:${w.id}:${tag}`, text, due: r.kind === 'msg' || r.kind === 'approval' ? null : r.due, people: others(w) };
     if (w.id && isSnoozed(w) && !S.showSnoozed) { snoozed++; continue; }
     if (!ignoreQ && !matchQ(row)) continue;
-    by.get(reasonOf(r)).push(row);
+    by.get(reasonOf(r, w)).push(row);
   }
   for (const label of REASONS) if (by.get(label).length) groups.push({ id: 'r:' + label, label, rows: by.get(label).sort(byDue), bad: label === 'Blocked on you' });
   return { groups, snoozed };
@@ -111,6 +117,8 @@ export function viewModel(name, { ignoreQ = false } = {}) {
   const total = groups.reduce((n, g) => n + g.rows.length, 0);
   return { groups, total, snoozed };
 }
+// the pages of the lists; Not clear shows when it has something
+export const shownViews = () => VIEWS.filter((v) => !isHidden(v.title) && (v.id !== 'unclear' || (S.route.name === 'view' && S.route.arg === 'unclear') || viewCount('unclear')));
 export const viewCount = (id) => viewModel(id, { ignoreQ: true }).total;
 
 // ------------------------------------------------------------ sidebar
@@ -118,23 +126,24 @@ function worstHealth(list) { return list.some((w) => w.health === 'red') ? 'red'
 export function renderSidebar() {
   const sb = $('#sidebar'); const r = S.route;
   const cur = (kind, id) => (r.name === kind && String(r.arg ?? '') === String(id ?? '')) ? ' aria-current="page"' : '';
-  const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
+  const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}" aria-label="${esc(label)}${n ? ', ' + n : ''}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
   let html = `<div class="sb-head"><div class="sb-name"><span class="nm">${esc(CFG.product_name)}</span><button class="ibtn" data-act="sb" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}</button></div>
     <button class="sb-search" data-act="palette" aria-label="Search workstreams and add things" title="Search">${icon('search')}<span>Search or add</span></button></div><div class="sb-scroll">`;
   html += `<div class="sb-label">Views</div>`;
-  for (const v of VIEWS) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
-  html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
-  html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
-  html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
+  for (const v of shownViews()) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
+  if (!isHidden(AUTOPILOT.title)) html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
+  if (!isHidden(PORTFOLIO.title)) html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
+  if (!isHidden('All workstreams')) html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
   html += `<div class="sb-label">Categories</div>`;
   const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])];
   for (const c of cats) {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
   }
-  html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
+  const other = OTHER.filter((o) => !isHidden(o.title));
+  if (other.length) html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
   const apN = S.board?.views?.approvals_pending;
-  for (const o of OTHER) html += link(`#/${o.id}`, o.icon, o.title, o.id === 'approvals' && apN != null ? apN : null, '', cur(o.id, ''));
+  for (const o of other) html += link(`#/${o.id}`, o.icon, o.title, o.id === 'approvals' && apN != null ? apN : null, '', cur(o.id, ''));
   html += `</div>`;
   const stale = S.lastSync && Date.now() - S.lastSync > 10 * 60000;
   const t = S.board?.generated_at ? clock(S.board.generated_at) : '--:--';
@@ -148,7 +157,7 @@ export function renderSidebar() {
 
 // ------------------------------------------------------------ list skeleton (built once)
 export function buildListSkeleton() {
-  $('#listpane').innerHTML = `<header class="lh"><div class="lh-top" id="lh-top"></div><div class="tabs" id="lh-tabs" role="tablist" aria-label="Views"></div>
+  $('#listpane').innerHTML = `<header class="lh"><div class="lh-top" id="lh-top"></div><div class="tabswrap"><div class="tabs" id="lh-tabs" role="tablist" aria-label="Views"></div></div>
     <div class="filterbar" id="filterbar" hidden><label class="dim3" for="filter-input">Filter</label><input id="filter-input" type="search" placeholder="Filter by text" autocomplete="off" spellcheck="false"><span id="filter-chips"></span></div></header>
     <div class="lbody" id="list" tabindex="0" role="listbox" aria-label="Workstreams"></div><div class="bulkbar" id="bulkbar" hidden role="toolbar" aria-label="Selected rows"></div>`;
 }
@@ -168,25 +177,28 @@ const listName = () => (S.route.name === 'cat' ? 'cat:' + S.route.arg : S.route.
 export function renderHeader(model) {
   const r = S.route; const top = $('#lh-top'); const tabs = $('#lh-tabs');
   const lst = isListRoute();
-  const g = S.group || (r.name === 'view' && r.arg === 'needs_me' ? 'reason' : r.name === 'view' && DEFAULT_GROUP[r.arg] ? DEFAULT_GROUP[r.arg] : r.name === 'cat' ? 'status' : 'category');
-  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat([['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ['none', 'None']]);
+  const g = S.mode === 'board' ? boardGroup() : S.group || (r.name === 'view' && r.arg === 'needs_me' ? 'reason' : r.name === 'view' && DEFAULT_GROUP[r.arg] ? DEFAULT_GROUP[r.arg] : r.name === 'cat' ? 'status' : 'category');
+  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat(groupings()).filter(([k]) => S.mode !== 'board' || BOARD_GROUPS.includes(k));
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
-  html += `<h1 class="lh-title">${esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
+  const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
+  html += `<h1 class="lh-title">${onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
-    if (S.mode !== 'board') html += `<div class="seg" role="group" aria-label="Group by">${segs.map(([k, l]) => `<button data-group="${k}" aria-pressed="${g === k}">${l}</button>`).join('')}</div>`;
+    html += `<div class="seg" role="group" aria-label="Group by">${segs.map(([k, l]) => `<button data-group="${k}" aria-pressed="${g === k}">${l}</button>`).join('')}</div>`;
     if (r.name !== 'view' || r.arg === 'all') html += `<button class="btn" data-act="showparked" aria-pressed="${S.showParked}">Show parked</button>`;
     html += `<div class="seg" role="group" aria-label="Layout"><button data-mode="list" aria-pressed="${S.mode !== 'board'}">List</button><button data-mode="board" aria-pressed="${S.mode === 'board'}">Board</button></div>`;
     html += `<button class="btn" data-act="filter" aria-label="Filter the list" title="Filter">${icon('filter')}<span class="bl">Filter</span></button>`;
   }
+  if (onWs) html += `<button class="btn" data-act="unclear" title="Say what you do not follow on this page">Not clear</button>`;
   html += `<button class="btn primary" data-act="newmenu" aria-haspopup="menu" aria-label="New" title="New">${icon('plus')}<span class="bl">New</span></button>`;
   if (top._sig !== html) { top._sig = html; top.innerHTML = html; }
   let th = '';
-  if (r.name === 'view' && r.arg !== 'portfolio') th = VIEWS.map((v, i) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
+  if (r.name === 'view' && r.arg !== 'portfolio') th = shownViews().map((v) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
   tabs.hidden = !th;
   if (tabs._sig !== th) { tabs._sig = th; tabs.innerHTML = th; }
+  tabFade($('#listpane .lh'));
   const fb = $('#filterbar'); const inp = $('#filter-input');
   fb.hidden = !(S.q || S.filterOpen);
   if (inp.value !== S.q && document.activeElement !== inp) inp.value = S.q;
@@ -205,7 +217,7 @@ function rowHtml(w) {
   const next = parked ? (w.next_review ? 'Review ' + shortDay(w.next_review) : '') : w.next_step || '';
   const meta = [STATUS_LABEL[parked ? 'parked' : w.status], due, next].filter(Boolean).join(' · ');
   return `<span class="c-pri">${prioGlyph(w.priority, hot)}</span><span class="c-st">${statusGlyph(parked ? 'parked' : w.status)}</span><span class="c-id">${w.id}</span>
-  <span class="c-title">${esc(w.title)}${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
+  <span class="c-title">${coverHtml(w, 'c-cover')}<span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
   <span class="c-hd">${parked ? '' : healthGlyph(w.health)}</span><span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(due)}</span><span class="c-av avatar" title="Owner: ${esc(w.owner || CFG.me)}">${esc(initials(w.owner || CFG.me))}</span><span class="c-meta">${esc(meta)}</span>
   <span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>`;
 }
@@ -230,21 +242,22 @@ export function renderBody(model) {
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
   if (mode === 'log') return renderLog(body);
-  if (mode === 'ws' && body._sig && blockingEdit(body)) { S.panelDirty = true; return; }
+  if (mode === 'ws' && body._sig && (blockingEdit(body) || (body._ws === r.arg && playing(body)))) { S.panelDirty = true; return; }
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
+  body._ws = r.arg;
   if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); decorate(body); } }
 }
 
 const boardDone = (w) => S.mode === 'board' && w.status === 'done' && !w.parked;  // the board's Done column shows finished work
-// ------------------------------------------------------------ board: one column per status, drag a card to change it
+// ------------------------------------------------------------ board: one column per status (or category, priority, section), drag a card to change it
 export const BOARD_COLS = ['in_progress', 'waiting', 'blocked', 'stale', 'done'];
-function cardHtml(w) {
+function cardHtml(w, withStatus = false) {
   const dd = w.target_date ? diffDays(w.target_date) : null;
   const dcls = dd != null && isLive(w) ? (dd < 0 ? ' over' : dd <= 2 ? ' soon' : '') : '';
   const hot = w.priority === 'P1' && (w.status === 'blocked' || isOverdue(w));
   return `<div class="bcard" role="button" tabindex="0" data-key="ws:${w.id}" data-id="${w.id}" data-drag="ws" aria-label="${esc(w.title)}"><span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>
-    <div class="bc-title">${esc(w.title)}</div>${w.waiting_reason ? `<div class="bc-reason" title="${esc(w.waiting_reason)}">${esc(w.waiting_reason)}</div>` : ''}
-    <div class="bc-meta">${prioGlyph(w.priority, hot)}${healthGlyph(w.health)}<span class="bc-id">#${w.id}</span>${waitChips(w, 1)}<span class="bc-gap"></span>${w.target_date ? `<span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(relDue(w.target_date))}</span>` : ''}</div></div>`;
+    ${coverHtml(w, 'bc-cover')}<div class="bc-title">${esc(w.title)}</div>${w.waiting_reason ? `<div class="bc-reason" title="${esc(w.waiting_reason)}">${esc(w.waiting_reason)}</div>` : ''}
+    <div class="bc-meta">${withStatus ? statusGlyph(w.status) : ''}${prioGlyph(w.priority, hot)}${healthGlyph(w.health)}<span class="bc-id">#${w.id}</span>${waitChips(w, 1)}<span class="bc-gap"></span>${w.target_date ? `<span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(relDue(w.target_date))}</span>` : ''}</div></div>`;
 }
 // stacked board (narrow pane): a section header folds its section; the choice is kept per browser
 export function boardFolds() { try { return new Set(JSON.parse(localStorage.getItem('trk.boardFold') || '[]')); } catch { return new Set(); } }
@@ -253,13 +266,27 @@ export function toggleBoardFold(st, sec) {
   try { localStorage.setItem('trk.boardFold', JSON.stringify([...f])); } catch {}
   if (sec) sec.dataset.fold = f.has(st) ? '1' : '0';
 }
+// the kind of the board's columns: the status, or what the header's group buttons say
+export const BOARD_GROUPS = ['status', 'category', 'priority', 'section'];
+export const boardGroup = () => (BOARD_GROUPS.includes(S.group) ? S.group : 'status');
+export function boardCols(model) {
+  const by = boardGroup();
+  if (by !== 'status') {
+    const got = new Map(model.groups.map((g) => [g.id, g]));
+    const all = by === 'category' && S.route.name !== 'cat' ? CATS.map((c) => got.get('category:' + c) || { id: 'category:' + c, label: c, cat: c, rows: [] }) : [];
+    return [...all, ...model.groups.filter((g) => !all.includes(g))].map((g) => ({ id: g.id, label: g.label, mark: g.cat ? catIcon(g.cat) : '', list: g.rows.map((r) => r.w).filter((w) => w.id),
+      drop: by === 'category' && g.cat && g.cat !== 'Uncategorised' ? ` data-drop-cat="${esc(g.cat)}"` : by === 'priority' ? ` data-drop-priority="${esc(g.id.slice(9))}"` : '' }));
+  }
+  const cols = new Map(BOARD_COLS.map((c) => [c, []]));
+  for (const g of model.groups) for (const r of g.rows) { const st = r.w.parked ? 'parked' : r.w.status; if (cols.has(st)) cols.get(st).push(r.w); }
+  return [...cols].map(([st, list]) => ({ id: st, label: STATUS_LABEL[st], mark: statusGlyph(st), list, drop: ` data-drop-status="${st}"` }));
+}
 function renderBoard(body, model) {
-  const cols = new Map(BOARD_COLS.map((c) => [c, []])); const seen = new Set(); const order = [];
-  for (const g of model.groups) for (const r of g.rows) { if (seen.has(r.w.id)) continue; seen.add(r.w.id); const st = r.w.parked ? 'parked' : r.w.status; if (cols.has(st)) cols.get(st).push(r.w); }
+  const by = boardGroup(); const order = [];
   let html = '';
-  for (const [st, list] of cols) {
-    const ws = sortWs(list); ws.forEach((w) => order.push('ws:' + w.id));
-    html += `<section class="bcol" data-drop-status="${st}" data-fold="${boardFolds().has(st) ? 1 : 0}" aria-label="${esc(STATUS_LABEL[st])}"><header class="bch" data-fold-col="${st}">${statusGlyph(st)}<span class="bt">${esc(STATUS_LABEL[st])}</span><span class="n num">${ws.length}</span></header><div class="bcards" data-col="${st}">${ws.map(cardHtml).join('') || '<div class="bempty">Nothing here</div>'}</div></section>`;
+  for (const c of boardCols(model)) {
+    const ws = sortWs([...new Set(c.list)]); const id = esc(c.id); ws.forEach((w) => order.push('ws:' + w.id));
+    html += `<section class="bcol"${c.drop} data-fold="${boardFolds().has(c.id) ? 1 : 0}" aria-label="${esc(c.label)}"><header class="bch" data-fold-col="${id}">${c.mark}<span class="bt">${esc(c.label)}</span><span class="n num">${ws.length}</span></header><div class="bcards" data-col="${id}">${ws.map((w) => cardHtml(w, by !== 'status')).join('') || '<div class="bempty">Nothing here</div>'}</div></section>`;
   }
   S.rowsOrder = order;
   const sig = html + '|' + S.today;
@@ -452,7 +479,7 @@ function paintLog(body) {
   win.style.top = from * 32 + 'px';
   win.innerHTML = flat.slice(from, to).map((e) => e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
-    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(e.text)}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
+    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }
 
