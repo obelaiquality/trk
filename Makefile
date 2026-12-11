@@ -17,6 +17,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_today_lint.py'
 	$(PY) -m unittest discover -s tests -p 'test_replies.py'
 	$(PY) -m unittest discover -s tests -p 'test_checks.py'
+	$(PY) -m unittest discover -s tests -p 'test_ready.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)

@@ -108,6 +108,9 @@ CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'dia
 # notes keys that hold settings or caches, not prose: render skips them
 SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run', 'roa')
 HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
+# An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
+# Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+OPEN_DEP_SQL = "(COALESCE(d.resolved_on,'')='' AND (d.blocked_by_ws IS NULL OR COALESCE(bw.status,'') NOT IN ('done','closed')))"
 
 
 # ---------------------------------------------------------------- paths and config
@@ -1391,6 +1394,15 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
+    # ready: live rows nothing holds. No open dependency, and a row that is in_progress, blocked or waiting counts only
+    # when waiting_on names no one (a named person holds it).
+    V['ready'] = ("""
+SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
+ w.target_date AS target_date, w.next_step AS next_step
+FROM workstreams w WHERE NOT %s
+ AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
+ AND (w.status NOT IN ('in_progress','blocked','waiting') OR trim(COALESCE(w.waiting_on,''))='')
+ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -2536,6 +2548,35 @@ def date_tokens(text):
     return out
 
 
+def dependency_circles(db):
+    """Circles among open dependencies on live rows: a list of [(id, title), ...], each sorted by id, one per circle.
+    A row that waits on itself is a circle of one. Walks each row's own reach once: no recursion, so no endless loop."""
+    edges, titles = {}, {}
+    for r in db.execute("SELECT d.ws_id, d.blocked_by_ws, w.title FROM dependencies d JOIN workstreams w ON w.id=d.ws_id "
+                        "LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE %s AND d.blocked_by_ws IS NOT NULL "
+                        "AND w.status NOT IN ('done','closed')" % OPEN_DEP_SQL):
+        edges.setdefault(r['ws_id'], set()).add(r['blocked_by_ws'])
+        titles[r['ws_id']] = r['title']
+
+    def reach(start):
+        seen, todo = set(), list(edges.get(start, ()))
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo.extend(edges.get(n, ()))
+        return seen
+    reached = {n: reach(n) for n in edges}
+    out, used = [], set()
+    for n in sorted(edges):
+        if n in used or n not in reached[n]:
+            continue
+        ring = sorted(m for m in reached[n] if m in reached and n in reached[m])
+        used.update(ring)
+        out.append([(m, titles[m]) for m in ring])
+    return out
+
+
 def lint_findings(db, today_s, draft_days=3):
     """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
@@ -2557,6 +2598,9 @@ def lint_findings(db, today_s, draft_days=3):
         who = (w['waiting_on'] or '').strip()  # no name: the row waits on no person, so there is nobody to chase
         if who and w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s) and w['id'] not in chased:
             add('waiting_no_chase', 'ws %d' % w['id'], w['id'], 'waiting on %s with no chase date: set next_review' % who)
+    for ids in dependency_circles(db):
+        names = ['#%d %s' % (i, plain(trunc(t, 40))) for i, t in ids]
+        add('dependency_circle', 'ws %d' % ids[0][0], ids[0][0], 'these rows wait on each other, so none can start: %s' % ', '.join(names))
     for m in db.execute("SELECT m.* FROM messages m LEFT JOIN workstreams w ON w.id=m.ws_id WHERE m.status='draft' AND (w.id IS NULL OR %s) "
                         "ORDER BY m.id" % live):
         created = (m['created_at'] or '')[:10]
@@ -3342,6 +3386,29 @@ def cmd_timeline(args):
 DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
 
 
+def open_dependencies(db, ws_id=None):
+    """{ws_id: [open dependency rows]} (see OPEN_DEP_SQL), each with the blocking row's title and status. Read only."""
+    sql = ('SELECT d.id, d.ws_id, d.item_id, d.blocked_by_ws, bw.title AS blocked_by_ws_title, bw.status AS blocked_by_ws_status, '
+           'd.blocked_by_person, d.blocked_by_text, d.since, d.type FROM dependencies d '
+           'LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE %s' % OPEN_DEP_SQL)
+    out = {}
+    for r in db.execute(sql + (' AND d.ws_id=?' if ws_id is not None else '') + ' ORDER BY d.ws_id, d.id', (ws_id,) if ws_id is not None else ()):
+        out.setdefault(r['ws_id'], []).append({k: r[k] for k in r.keys() if k != 'ws_id'})
+    return out
+
+
+def blocker_text(dep):
+    """One line for an open dependency: who or what holds the row."""
+    who = []
+    if dep['blocked_by_ws'] is not None:
+        who.append('ws #%d %s [%s]' % (dep['blocked_by_ws'], plain(trunc(dep['blocked_by_ws_title'], 50)), dep['blocked_by_ws_status']))
+    if dep['blocked_by_person']:
+        who.append(plain(dep['blocked_by_person']))
+    if dep['blocked_by_text']:
+        who.append(plain(trunc(dep['blocked_by_text'], 90)))
+    return '%s%s' % (' / '.join(who) or '(no detail)', (' since ' + dep['since']) if dep['since'] else '')
+
+
 def cmd_ls(args):
     pos, opts = parse(args, vals=('cat', 'status', 'pri'), bools=('all', 'json'))
     db = connect()
@@ -3359,13 +3426,18 @@ def cmd_ls(args):
         p.append(opts['pri'])
     rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
                       'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
+    deps = open_dependencies(db)
     if opts.get('json'):
-        return jprint([dict(r) for r in rows])
+        return jprint([dict(r, blocked_by=deps.get(r['id'], [])) for r in rows])
     tty = sys.stdout.isatty()
     print('%3s %-2s   %-52s %-11s %-18s %s' % ('id', 'pr', 'title', 'status', 'waiting on', 'last'))
     for r in rows:
         dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
-        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, trunc(r['title'], 52), plain(r['status']),
+        title = trunc(r['title'], 52)
+        if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
+            tag = ' [dep %d]' % len(deps[r['id']])
+            title = trunc(r['title'], 52 - len(tag)) + tag
+        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['status']),
                                                   trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
 
 
@@ -3379,6 +3451,7 @@ def show_data(db, wid):
     d['stakeholders'] = [dict(r) for r in db.execute('SELECT * FROM stakeholders WHERE ws_id=? ORDER BY id', (wid,))]
     d['approvals'] = [dict(r) for r in db.execute('SELECT * FROM approvals WHERE ws_id=? ORDER BY id', (wid,))]
     d['events'] = [dict(r) for r in db.execute('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 10', (wid,))]
+    d['blocked_by'] = open_dependencies(db, wid).get(wid, [])
     return d
 
 
@@ -3409,6 +3482,10 @@ def cmd_show(args):
     print('Approvals (%d)' % len(d['approvals']))
     for a in d['approvals']:
         print('  #%d %s: %s [%s]' % (a['id'], plain(a['approver']), trunc(a['item'], 80), a['status']))
+    if d['blocked_by']:
+        print('Blocked by (%d)' % len(d['blocked_by']))
+        for b in d['blocked_by']:
+            print('  dep:%d %s' % (b['id'], blocker_text(b)))
     refs = [dict(r) for r in db.execute('SELECT * FROM refs WHERE ws_id=? ORDER BY id', (w['id'],))]
     if refs:
         print('Refs (%d)' % len(refs))
@@ -4838,7 +4915,7 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,

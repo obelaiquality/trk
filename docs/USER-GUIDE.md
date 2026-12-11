@@ -64,6 +64,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 | `cost_by_ws` | Tokens, AI cost and days per workstream. |
 | `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
 | `checks_due` | Refs that are not settled (not `done` or `cancelled`) on live, unparked rows, whose last saved check is older than the limit for their kind, or that were never checked. Never-checked first, then oldest. Columns: `ref`, `kind`, `source`, `state`, `last_checked`, `age_days`, `limit_days`. The limit is 7 days unless the config key `check_days` says otherwise. Only a saved check counts (see [Saved checks](#saved-checks-and-recorded-misses)); a state set by hand or proposed by ingest without `via` does not. Command line only. |
+| `ready` | Live rows that nothing holds: no open dependency, and (for status `in_progress`, `blocked` or `waiting`) no person named in `waiting_on`. Ordered by priority, then `target_date` (none last), then id. Columns: `kind`, `id`, `ws_id`, `title`, `status`, `priority`, `target_date`, `next_step`. A dependency is open until `resolved_on` is set, or, when it names a `blocked_by_ws`, until that workstream is `done` or `closed`. |
 | `review_rows` | Live workstreams that need a row check (see [Row check](#row-check)). The `reason` column names each cause: `idle`, `items all closed`, `refs all closed`, `refs partly closed`, `ref not checked`, `next step unchanged`. `open_refs` lists the refs that are not closed. Snoozed rows are left out. Command line only for now: the app's sidebar does not list it. |
 
 "Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
@@ -122,8 +123,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 |---|---|
 | `trk init [--default]` | Create or upgrade the database in place. Safe to repeat. Records the board as the default tracker when none is set; `--default` replaces it. |
 | `trk demo [--force]` | Create the database if needed and fill it with invented sample work (13 workstreams, items, drafts, approvals, events, costs). Also writes three sample files to `drafts/`. Refused if the board already has workstreams, unless `--force`, which adds the sample rows again. |
-| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. |
-| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals and last 10 events. |
+| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
+| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. |
 | `trk q <view> [--json]` | Run a view (see Views above). |
 | `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
 | `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
@@ -273,6 +274,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `multi_date_next_step`: a live workstream whose `next_step` names more than one distinct date (`2026-12-03`, `3 Dec`, `Thu 4 Dec`, `Dec 4`). Times such as 11:14 do not count, and the same date written twice counts once. Move the history to events (`trk event`, then `trk timeline`) and keep one action.
 - `past_target`: a live workstream whose `target_date` has passed.
 - `waiting_no_chase`: a live workstream with status `waiting`, a name in `waiting_on` and no chase date. A waiting row with no name waits on no person and is not flagged. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
+- `dependency_circle`: live rows whose open dependencies lead back to themselves (A waits on B, B waits on A, or a row waits on itself). One finding per circle, naming its rows. None of them can start until one dependency is resolved.
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 
