@@ -159,6 +159,32 @@ class Suggest(Groups):
         self.assertIn('Left out', err)
         self.assertIn('Zebra', err)
 
+    def test_common_words_do_not_chain_most_parts_into_one_group(self):
+        """P115: 17 short notes with a few topic words and some words that many parts share. Average-link alone put 12 parts in one group."""
+        topics = [w.split() for w in ('price cents tax payment', 'route distance bearing terrain', 'audio volume speaker decibel',
+                                      'password token username lockout')]
+        common = 'check saved shown value list rule update screen handle store'.split()
+        state = [12]
+
+        def roll(n):  # a fixed pseudo-random run, the same on every machine
+            state[0] = (state[0] * 1103515245 + 12345) % 2 ** 31
+            return (state[0] >> 16) % n
+        names, docs = [], {}
+        for i in range(17):
+            names.append('P%02d' % i)
+            docs[names[-1]] = [topics[i % 4][roll(4)] for _ in range(2)] + [common[roll(10)] for _ in range(4)]
+        groups = facts.suggest_groups(docs, names)['groups']
+        sizes = [len(g['parts']) for g in groups]
+        self.assertEqual(len(groups), 4)
+        self.assertLessEqual(max(sizes), 8, sizes)  # at most half the parts, twice the average of 17 / 4
+        self.assertEqual(sorted(p for g in groups for p in g['parts']), names)
+        self.assertEqual(groups, facts.suggest_groups(docs, names)['groups'])
+
+    def test_average_link_cap(self):
+        sim = [[1, .9, .8, .1], [.9, 1, .8, .1], [.8, .8, 1, .1], [.1, .1, .1, 1]]
+        self.assertEqual(facts.average_link(sim, 2, 2), [[0, 1], [2, 3]])  # 0, 1, 2 would be one chain; the cap stops it at 2
+        self.assertEqual(facts.average_link(sim, 1, 2), [[0, 1, 2, 3]])  # no pair fits the cap: the two smallest still merge, so k is reached
+
     def test_average_link_alone(self):
         sim = [[1, .9, .1, .1], [.9, 1, .1, .1], [.1, .1, 1, .8], [.1, .1, .8, 1]]
         self.assertEqual(facts.average_link(sim, 2), [[0, 1], [2, 3]])

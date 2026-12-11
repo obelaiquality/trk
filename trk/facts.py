@@ -472,25 +472,32 @@ def cosine(a, b):
     return sum(x * b.get(t, 0.0) for t, x in a.items())
 
 
-def average_link(sim, k):
-    """Merge the two clusters with the highest average similarity until k remain. Ties go to the lower indexes, so the same
-    input always gives the same clusters. -> lists of indexes, each ascending, ordered by their first index."""
+def average_link(sim, k, cap=None):
+    """Merge the two clusters with the highest average similarity until k remain. A merge that would make a cluster larger than
+    `cap` is skipped (average-link on short notes chains: a few common words pull most parts into one group); when no pair fits,
+    the two smallest merge. Ties go to the lower indexes, so the same input always gives the same clusters.
+    -> lists of indexes, each ascending, ordered by their first index."""
     clusters = [[i] for i in range(len(sim))]
     while len(clusters) > k:
-        best = None
+        best = small = None
         for i in range(len(clusters)):
             for j in range(i + 1, len(clusters)):
+                size = len(clusters[i]) + len(clusters[j])
+                if small is None or size < small[0]:
+                    small = (size, i, j)
+                if cap is not None and size > cap:
+                    continue
                 s = sum(sim[a][b] for a in clusters[i] for b in clusters[j]) / (len(clusters[i]) * len(clusters[j]))
                 if best is None or s > best[0] + 1e-12:
                     best = (s, i, j)
-        _, i, j = best
+        _, i, j = best or small
         clusters[i] = sorted(clusters[i] + clusters[j])
         del clusters[j]
     return sorted(clusters, key=lambda c: c[0])
 
 
 def suggest_groups(docs, names, k=None, shown=None):
-    """Propose groups of the parts (k of them, default round(sqrt(parts))). Pure: no database, no config.
+    """Propose groups of the parts (k of them, default round(sqrt(parts)); none larger than twice the average). Pure: no database, no config.
     -> ({'groups': [{'name', 'words', 'parts'}], 'left_out': [parts]}). A part that shares no word with any other part has nothing
     to go on: it is left out of the proposal (it then shows under Other) and does not count toward k."""
     n = len(names)
@@ -503,7 +510,7 @@ def suggest_groups(docs, names, k=None, shown=None):
     k = max(1, min(len(kept), k if k else int(round(math.sqrt(n)))))
     shown = shown or {}
     out, used = [], set()
-    for c in average_link([[sim[i][j] for j in kept] for i in kept], k):
+    for c in average_link([[sim[i][j] for j in kept] for i in kept], k, 2 * len(kept) // k):
         c = [kept[x] for x in c]
         weight = {}
         for i in c:
