@@ -1121,19 +1121,16 @@ def require_proof(db, ws_id):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
     still unsettled, or a decided decision on the row with a quote. ws_id is None for a row that does not exist yet."""
-    if ws_id is not None:
-        refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
-                          'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
-        open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
-        if not open_refs and any(r['last_check'] == 'done' for r in refs):
-            return
-        if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
-            return
-    else:
-        open_refs = []
     if ws_id is None:
         raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
                        '(or record the user\'s decision: trk add decision <id> question="<what>" status=decided quote="<their words>")')
+    refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
+                      'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
+    open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
+    if not open_refs and any(r['last_check'] == 'done' for r in refs):
+        return
+    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
+        return
     what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
     raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
                    '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
@@ -1431,14 +1428,13 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
-    # ready: live rows nothing holds. No open dependency, and a row that is in_progress, blocked or waiting counts only
-    # when waiting_on names no one (a named person holds it).
+    # ready: live rows that nothing holds: no open dependency, and waiting_on names no one.
     V['ready'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
  w.target_date AS target_date, w.next_step AS next_step
 FROM workstreams w WHERE NOT %s
  AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
- AND (w.status NOT IN ('in_progress','blocked','waiting') OR trim(COALESCE(w.waiting_on,''))='')
+ AND trim(COALESCE(w.waiting_on,''))=''
 ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity

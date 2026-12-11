@@ -96,6 +96,7 @@ class ReadyView(Ready):
         self.ws('Waits on Sam', status='waiting', waiting_on='Sam')
         self.ws('Blocked on Sam', status='blocked', waiting_on='Sam')
         self.ws('Busy with Sam', status='in_progress', waiting_on='Sam')
+        self.ws('Stale, and Sam has it', status='stale', waiting_on='Sam')
         self.assertEqual(self.ready_ids(), [ok, first])
 
     def test_nothing_holds_a_waiting_row_with_no_person(self):
