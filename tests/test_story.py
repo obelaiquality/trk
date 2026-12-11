@@ -115,5 +115,89 @@ class Cover(M.Web):
         self.assertEqual(queries(), few)
 
 
+
+class Hide(M.Web):
+    def test_hidden_pages_reach_the_page(self):
+        self.assertNotIn('hide', self.get('/api/board')['config'])
+        self.config(hide=['drafts', 'waiting on others', 'drafts'])
+        self.assertEqual(self.get('/api/board')['config']['hide'], ['drafts', 'waiting on others'])
+
+    def test_the_names_are_checked(self):
+        for bad in ('drafts', ['Drafts'], ['needs me'], ['overview'], ['nothing'], [1], {'drafts': True}):
+            self.config(hide=bad)
+            rc, _, err = self.cli('q', 'needs_me')
+            self.assertEqual(rc, 1, bad)
+            self.assertIn('config: hide must be', err)
+        self.config(hide=list(cli.HIDE_NAMES))
+        self.ok('q', 'needs_me')
+
+    def test_every_name_is_the_title_of_a_page_or_tab(self):
+        src = ''
+        for f in ('js/state.js', 'js/panel.js', 'js/list.js'):
+            with open(os.path.join(REAL, 'trk', 'ui', f), encoding='utf-8') as fh:
+                src += fh.read().lower().replace(',', '')
+        for n in cli.HIDE_NAMES:
+            self.assertIn("'%s'" % n, src)
+
+    def test_the_user_guide_lists_them(self):
+        with open(os.path.join(REAL, 'docs', 'USER-GUIDE.md'), encoding='utf-8') as f:
+            text = f.read()
+        for n in cli.HIDE_NAMES:
+            self.assertIn('`%s`' % n, text)
+
+
+class Unclear(M.Web):
+    def rows(self):
+        return [(r['ws_id'], r['text']) for r in json.loads(self.ok('q', 'unclear', '--json'))]
+
+    def test_until_a_newer_cleared_note(self):
+        a, b = self.ws('A'), self.ws('B')
+        self.ok('event', str(a), 'Not clear: what is a riser?')
+        self.ok('event', str(a), 'It is Not clear: to me')
+        self.ok('event', str(b), 'Not clear: who pays?')
+        self.assertEqual(self.rows(), [(b, 'who pays?'), (a, 'what is a riser?')])
+        self.ok('event', str(a), 'Cleared: a riser is the upright board of a stair')
+        self.assertEqual(self.rows(), [(b, 'who pays?')])
+        self.ok('event', str(a), 'Not clear: how many?')
+        self.assertEqual(self.rows(), [(a, 'how many?'), (b, 'who pays?')])
+
+    def test_a_note_from_the_page(self):
+        w = self.ws('Stairs')
+        st, _ = self.send('POST', '/api/events', {'ws_id': w, 'kind': 'note', 'text': 'Not clear: what is a riser?'})
+        self.assertIn(st, (200, 201))
+        row = self.get('/api/views/unclear')[0]
+        self.assertEqual((row['ws_id'], row['title'], row['text'], len(row['date'])), (w, 'Stairs', 'what is a riser?', 10))
+        self.assertEqual(self.d.execute('SELECT actor FROM events WHERE id=?', (row['id'],)).fetchone()[0], 'ui')
+
+
+class Story(M.Web):
+    def found(self):
+        return sorted((f['rule'], f['ws_id']) for f in json.loads(self.cli('lint', '--json')[1]) if f['rule'] in ('thin_row', 'no_question'))
+
+    def test_only_when_the_config_asks(self):
+        thin = self.ws('Thin')
+        self.ws('Done', status='done')
+        self.ws('Full', problem='It leaks.')
+        self.ws('Long', details='We tried.')
+        asks = self.ws('Asks', problem='x', waiting_on='Alex')
+        waits = self.ws('Waits', problem='x', waiting_on='Alex (tiles), Sam')
+        signs = self.ws('Signs', problem='x', waiting_on='Alex')
+        self.ws('Theirs', problem='x', waiting_on='Alexandra')
+        q = self.ins('decisions', ws_id=asks, question='Which?')
+        self.ins('approvals', ws_id=signs, item='Paint', status='pending')
+        self.assertEqual(self.found(), [])
+        self.config(story_required=True)
+        self.assertEqual(self.found(), [('no_question', waits), ('thin_row', thin)])
+        self.d.execute("UPDATE decisions SET status='decided' WHERE id=?", (q,))
+        self.d.commit()
+        self.assertEqual(self.found(), [('no_question', asks), ('no_question', waits), ('thin_row', thin)])
+
+    def test_the_key_is_checked(self):
+        self.config(story_required='yes')
+        rc, _, err = self.cli('lint')
+        self.assertEqual(rc, 1)
+        self.assertIn('story_required must be true or false', err)
+
+
 if __name__ == '__main__':
     unittest.main()

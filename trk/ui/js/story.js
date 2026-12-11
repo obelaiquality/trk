@@ -70,3 +70,14 @@ export function questionCard(x) {
 export const answerText = (option, words) => [option, String(words ?? '').trim()].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? t + '.' : t)).join(' ');
 // open questions, and those answered in this page view (S.answered), on top of the overview
 export const questionsHtml = (d) => (d?.decisions || []).filter((x) => x.status === 'open' || S.answered.has(Number(x.id))).map(questionCard).join('');
+
+// ---- "Not clear": the notes of a reader that are newer than the row's last note "cleared: ..." (as the view unclear)
+export function unclearNotes(events) {
+  const notes = (events || []).filter((e) => e.kind === 'note').sort((a, b) => b.id - a.id);
+  const end = notes.findIndex((e) => /^cleared:/i.test(e.text));
+  return (end < 0 ? notes : notes.slice(0, end)).filter((e) => /^not clear: /i.test(e.text));
+}
+export function unclearHtml(events) {
+  const list = unclearNotes(events); if (!list.length) return '';
+  return `<div class="unclear" role="note">${icon('unclear')}<div>${list.map((e) => `<p>${mdInline(e.text)}</p>`).join('')}</div><button type="button" class="btn sm" data-act="cleared" data-text="answered on the page" title="Say that this is clear now">Clear now</button></div>`;
+}

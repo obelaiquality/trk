@@ -1,12 +1,12 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
 import { md, mdInline, embeds, withoutEmbeds } from './md.js';
 import { playing } from './media.js';
-import { detailsHtml, questionsHtml, rowPictures, stripHtml } from './story.js';
+import { detailsHtml, questionsHtml, unclearHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
 import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
 import { findDates } from './dates.js';
-import { CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
+import { isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
 export function keepFocus(root, fn) {
   const ae = document.activeElement; let keep = null;
@@ -17,6 +17,7 @@ export function keepFocus(root, fn) {
 export const blockingEdit = (root) => { const ae = document.activeElement; return root.contains(ae) && ae.matches('input,textarea') && !(ae.dataset && ae.dataset.enter); };
 
 export const TABS = ['Overview', 'Items', 'Drafts', 'People', 'Decisions', 'Risks', 'Deploys', 'Timeline'];
+const tabNow = () => (isHidden(TABS[S.tab - 1]) ? 1 : S.tab);  // a hidden tab shows the Overview
 const TAB_TITLES = ['Overview', 'Items', 'Drafts', 'People', 'Approvals and decisions', 'Dependencies and risks', 'Deploys', 'Timeline: events newest first, each with a reference such as e12'];
 
 function prop(label, field, valueHtml, editable = true) {
@@ -134,7 +135,7 @@ function tabBody(w, d, tab, mode) {
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
       // the story first: an open question, what it is about, its pictures, the long text, what done looks like; then the rest
       const details = 'details' in w ? w.details : d.workstream?.details;
-      return questionsHtml(d) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
+      return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
         + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
         + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
     }
@@ -177,8 +178,8 @@ function mainCol(w, d, mode) {
   const counts = { 2: (d?.items || []).filter((i) => i.status === 'open' || i.status === 'waiting').length, 3: (d?.messages || []).length };
   return `<button class="ptitle" data-act="title" aria-label="Edit title">${esc(w.title)}</button>${warn.map((x) => `<div class="warnline">${esc(x)}</div>`).join('')}
     ${nextLine(w)}
-    <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${S.tab === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
-    <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, S.tab, mode)}</div>`;
+    <div class="tabswrap"><div class="tabs" role="tablist" aria-label="Sections">${TABS.map((t, i) => isHidden(t) ? '' : `<button role="tab" data-act="tab" data-i="${i + 1}" aria-selected="${tabNow() === i + 1}" title="${TAB_TITLES[i]} (${i + 1})">${esc(t)}${counts[i + 1] ? `<span class="n num">${counts[i + 1]}</span>` : ''}</button>`).join('')}</div></div>
+    <div class="tabbody" style="display:flex;flex-direction:column;gap:16px">${tabBody(w, d, tabNow(), mode)}</div>`;
 }
 
 // after a render: event references (e12, also with a leading hash) in panel text become links, and dates in event notes become date chips.
@@ -208,10 +209,10 @@ export function renderPanel() {
   }
   const w = wsById(id); const d = S.details.get(id);
   const hasDraft = (d?.messages || []).some((m) => m.status === 'draft' || m.status === 'approved');
-  const bar = w.status === 'done' || w.status === 'closed' ? `<button class="btn primary" data-act="reopen">Reopen</button>` : hasDraft ? `<button class="btn primary" data-act="tab" data-i="3">Review draft</button>` : `<button class="btn primary" data-act="done">Mark done</button>`;
+  const bar = w.status === 'done' || w.status === 'closed' ? `<button class="btn primary" data-act="reopen">Reopen</button>` : hasDraft && !isHidden('Drafts') ? `<button class="btn primary" data-act="tab" data-i="3">Review draft</button>` : `<button class="btn primary" data-act="done">Mark done</button>`;
   const html = `<div class="ph"><span class="id">#${w.id}</span><span class="gap"></span><button class="ibtn" data-act="copylink" aria-label="Copy link to this workstream" title="Copy link">${icon('copy')}</button><button class="ibtn" data-act="full" aria-label="Open full page" title="Open full page">${icon('expand')}</button><button class="ibtn" data-act="close" aria-label="Close panel" title="Close">${icon('close')}</button></div>
     <div class="pbody" id="pbody">${mainCol(w, d, 'panel')}</div>
-    <div class="pbar">${bar}<button class="btn" data-act="snooze">Snooze</button><span class="gap"></span><button class="btn" data-act="park" aria-label="Park this workstream">Park</button></div>`;
+    <div class="pbar">${bar}<button class="btn" data-act="snooze">Snooze</button><span class="gap"></span><button class="btn" data-act="unclear" title="Say what you do not follow on this page">Not clear</button><button class="btn" data-act="park" aria-label="Park this workstream">Park</button></div>`;
   const wasHidden = el.hidden || el._leaving;
   if (wasHidden) { el._leaving = false; el.classList.remove('leave'); el.hidden = false; el.classList.add('enter'); setTimeout(() => el.classList.remove('enter'), 240); }
   if (!wasHidden && (blockingEdit(el) || (el._id === id && playing(el)))) { S.panelDirty = true; return; }
@@ -242,5 +243,5 @@ export function wsPageHtml(id) {
   const w = wsById(id);
   if (!w) return emptyState('Workstream not found', 'It may have been removed. Open All workstreams in the sidebar.', 'folder');
   const d = S.details.get(id);
-  return `<div class="page-ws"><div class="main-col"><div class="dim3" style="font-size:12px"><a href="#/view/all" style="color:inherit">All workstreams</a> / <span class="mono">#${w.id}</span></div>${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
+  return `<div class="page-ws"><div class="main-col"><div class="dim3" style="font-size:12px"><a href="#/view/all" style="color:inherit">All workstreams</a> / <span class="mono">#${w.id}</span><button type="button" class="btn sm uncl" data-act="unclear" title="Say what you do not follow on this page">Not clear</button></div>${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
 }

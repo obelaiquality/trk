@@ -731,3 +731,7 @@ body.dragging * { cursor: grabbing !important; }
 .c-title:has(.c-cover) > :not(.c-cover), .c-main:has(.c-cover) > :not(.c-cover) { grid-column: 2; }
 .c-cover + :last-child { grid-row: 1 / span 2; align-self: center; }
 .row:has(.c-cover) { min-height: 48px; }
+/* a reader's "Not clear" */
+.unclear { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); font-size: 13px; line-height: 1.45; }
+.unclear > .ico { flex: none; margin-top: 2px; color: var(--warn); } .unclear > div { flex: 1; min-width: 0; overflow-wrap: anywhere; } .unclear p { margin: 0; }
+.uncl { float: right; }

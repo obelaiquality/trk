@@ -242,6 +242,11 @@ def os_user():
 _config_cache = {}
 
 
+# config "hide": the pages of the sidebar and the tabs of a row, by the lower-case name that the page shows. "needs me" and "overview" always show.
+HIDE_NAMES = ('my backlog', 'due soon', 'stale', 'waiting on others', 'drafts pending', 'sent no reply', 'parked', 'not clear', 'autopilot', 'portfolio',
+              'all workstreams', 'items', 'drafts', 'people', 'approvals', 'decisions', 'risks', 'deploys', 'timeline', 'log', 'cost')
+
+
 def config():
     """Merged config: defaults, then the optional JSON file. Cached per (path, mtime)."""
     path = config_path()
@@ -263,7 +268,7 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
-             'media_dirs'}
+             'media_dirs', 'hide', 'story_required'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -272,7 +277,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {},
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False,
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -286,9 +291,9 @@ def config():
         if k == 'sources':
             cfg['sources'], cfg['source_defs'] = parse_sources(v)
             continue
-        if k == 'done_needs_proof':
+        if k in ('done_needs_proof', 'story_required'):
             if not isinstance(v, bool):
-                raise TrkError('config: done_needs_proof must be true or false')
+                raise TrkError('config: %s must be true or false' % k)
             cfg[k] = v
             continue
         if k == 'media_dirs':
@@ -297,6 +302,11 @@ def config():
                                                   and os.path.isabs(os.path.expanduser(d)) for n, d in v.items()):
                 raise TrkError('config: media_dirs must map names (a-z, 0-9 and -, at most 30) to absolute or ~ folder paths')
             cfg[k] = {n: os.path.expanduser(d) for n, d in v.items()}
+            continue
+        if k == 'hide':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x in HIDE_NAMES for x in v):
+                raise TrkError('config: hide must be a list of names of pages and tabs: %s' % ', '.join(HIDE_NAMES))
+            cfg[k] = list(dict.fromkeys(v))
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -1451,6 +1461,12 @@ FROM workstreams w WHERE NOT %s
  AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
  AND trim(COALESCE(w.waiting_on,''))=''
 ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
+    # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
+    V['unclear'] = ("""
+SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
+FROM events e JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='note' AND e.text LIKE 'Not clear: %'
+ AND NOT EXISTS (SELECT 1 FROM events c WHERE c.ws_id=e.ws_id AND c.kind='note' AND c.id>e.id AND c.text LIKE 'cleared:%')
+ORDER BY e.id DESC""", {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -2672,6 +2688,8 @@ def lint_findings(db, today_s, draft_days=3):
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
     missing_media(db, rows, add)
+    if config()['story_required']:
+        missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
                         "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
@@ -2680,6 +2698,19 @@ def lint_findings(db, today_s, draft_days=3):
             add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them'
                 % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's'))
     return out
+
+
+def missing_story(db, rows, add):
+    """Lint, config story_required: a live row that says nothing, and a row that waits on me but asks me nothing."""
+    who = me(db).strip().lower()
+    asked = {r[0] for r in db.execute("SELECT ws_id FROM decisions WHERE status='open' UNION SELECT ws_id FROM approvals WHERE status='pending'")}
+    for w in rows:
+        if not (w['problem'] or '').strip() and not (w['details'] or '').strip():
+            add('thin_row', 'ws %d' % w['id'], w['id'], 'no problem and no details: say what it is about (trk set %d problem="...")' % w['id'])
+    for w in rows:
+        names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
+        if who and w['id'] not in asked and any(n and (n.lower() == who or n.lower().startswith(who + ' ')) for n in names):
+            add('no_question', 'ws %d' % w['id'], w['id'], 'waits on %s but asks nothing: trk add decision %d question="..." options="..."' % (me(db), w['id']))
 
 
 def missing_media(db, rows, add):
@@ -4155,7 +4186,8 @@ def api_board(db):
             'counts': {'by_status': count('status'), 'by_category': count('category'), 'by_priority': count('priority')},
             'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
-            'config': {'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']}}
+            'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
+                           **({'hide': cfg['hide']} if cfg['hide'] else {}))}
 
 
 def api_ws(db, wid):
@@ -5118,7 +5150,7 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,

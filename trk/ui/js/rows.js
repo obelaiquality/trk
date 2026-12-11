@@ -11,13 +11,13 @@ const tail = (t) => `<span class="sel" role="checkbox" tabindex="0" aria-checked
 
 export const ageClass = (n) => (n >= 5 ? 'bad' : n >= 2 ? 'warn' : '');
 // the line under a row's title: the workstream it belongs to, or, when the title is the workstream's own, what it says
-const sub = (w, text) => (w.title && text.toLowerCase() !== w.title.toLowerCase() ? { html: wsLink(w), cls: '', pic: '' } : { html: esc(sayOf(w)), cls: ' m-say', pic: coverHtml(w, 'c-cover') });
+const sub = (w, text, say) => (w.title && text.toLowerCase() !== w.title.toLowerCase() ? { html: wsLink(w), cls: '', pic: '' } : { html: esc(say || sayOf(w)), cls: ' m-say', pic: coverHtml(w, 'c-cover') });
 
 export function rowInner(r) {
   const w = r.w;
   switch (r.v) {
     case 'act': {  // Needs me / My backlog: my action, a due chip or an age, the other people involved
-      const red = w.health === 'red' ? healthGlyph('red') : ''; const s = sub(w, r.text);
+      const red = w.health === 'red' ? healthGlyph('red') : ''; const s = sub(w, r.text, r.say);
       return `<span class="c-pri">${prioGlyph(w.priority, false)}</span><span class="c-main">${s.pic}<span class="m-title">${esc(r.text)}</span><span class="m-sub${s.cls}">${s.html}${r.prio === false || s.cls ? '' : ' · ' + esc(w.priority || 'P3')}${red}</span></span>
   <span class="c-lead">${r.leadHtml || dueChip(r.due)}</span><span class="c-wait">${personChips(r.people || [], { accentMe: false })}</span>${tail(r.text)}`;
     }

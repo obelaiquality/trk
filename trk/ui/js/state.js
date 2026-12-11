@@ -10,11 +10,14 @@ export const PRIORITIES = ['P1', 'P2', 'P3'];
 export const DEFAULT_CATS = ['Product', 'Engineering', 'Operations', 'People', 'Admin'];
 // CATS is mutated in place by applyConfig() so every importer sees the configured list.
 export const CATS = DEFAULT_CATS.slice();
-export const CFG = { me: 'me', product_name: 'Orchestrator' };
+export const CFG = { me: 'me', product_name: 'Orchestrator', hide: new Set() };
+// config "hide": a page of the sidebar or a tab of a row that this project does not use, by its title in lower case
+export const isHidden = (title) => CFG.hide.has(title.toLowerCase().replace(/[^a-z ]/g, ''));
 export function applyConfig(c) {
   c = c || {};
   CFG.me = (c.me && String(c.me)) || 'me';
   CFG.product_name = (c.product_name && String(c.product_name)) || 'Orchestrator';
+  CFG.hide = new Set(Array.isArray(c.hide) ? c.hide.map(String) : []);
   CATS.splice(0, CATS.length, ...(Array.isArray(c.categories) && c.categories.length ? c.categories.map(String) : DEFAULT_CATS));
 }
 export const VIEWS = [
@@ -26,6 +29,7 @@ export const VIEWS = [
   { id: 'drafts_pending', title: 'Drafts pending', icon: 'mail' },
   { id: 'sent_no_reply', title: 'Sent, no reply', icon: 'send' },
   { id: 'parked', title: 'Parked', icon: 'parked' },
+  { id: 'unclear', title: 'Not clear', icon: 'unclear' },
 ];
 // Autopilot suggestions (GET /api/views/autopilot): a page of their own, not a workstream list.
 export const PORTFOLIO = { id: 'portfolio', title: 'Portfolio', icon: 'coin' };

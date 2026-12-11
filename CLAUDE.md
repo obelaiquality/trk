@@ -24,6 +24,7 @@ trk set <id> field=value ...                        also item:<id>, msg:<id>, ap
 trk done item:<id> "<reason>"
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history (kind reply closes the recipient's open message)
+trk attach <id> <file> "<caption>"                  show a picture or video on a row (copied into media/)
 trk nudge msg:<id> [--date YYYY-MM-DD]              record that you nudged a sent message (sends nothing)
 trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
 trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
@@ -34,7 +35,7 @@ trk today [--json] [--max N]                        your top actions for today (
 trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, dependency circles, old drafts)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
-trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready
+trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk search "<text>"

@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 globalThis.location = new URL('http://127.0.0.1:1/');
 globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, questionsHtml, answerText } = await import('./js/story.js');
+const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, unclearNotes, unclearHtml, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
-const { viewModel, groupings } = await import('./js/list.js');
-const { S } = await import('./js/state.js');
+const { viewModel, groupings, shownViews } = await import('./js/list.js');
+const { S, applyConfig } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
 const order = (h, list) => { let at = -1; for (const x of list) { const i = h.indexOf(x, at + 1); assert.ok(i > at, `${x} is missing or out of order in ${h}`); at = i; } };
@@ -100,5 +100,22 @@ t('an open question puts its row under Decide, also when an item of the row is i
   S.viewRows.needs_me = [{ kind: 'item', id: 7, ws_id: 1, title: 'Call the shop', detail: 'todo', due: '2026-12-03' }, { kind: 'ws', id: 1, ws_id: 1 }, { kind: 'ws', id: 2, ws_id: 2 }];
   assert.deepEqual(viewModel('needs_me').groups.map((g) => [g.label, g.rows.map((r) => r.text)]), [['Decide', ['Wall']], ['Due soon', ['Call the shop']], ['Blocked on you', ['Door']]]);
   S.viewRows.needs_me = [];
+});
+t('not clear, until it is cleared', () => {
+  const ev = [{ id: 3, kind: 'note', text: 'Not clear: <b>three</b>' }, { id: 1, kind: 'note', text: 'Not clear: one' }, { id: 2, kind: 'note', text: 'Cleared: one' }, { id: 4, kind: 'status', text: 'Not clear: no' }];
+  assert.deepEqual(unclearNotes(ev).map((e) => e.id), [3]); assert.ok(unclearHtml(ev).includes('&lt;b&gt;three'));
+  assert.equal(unclearHtml([]), ''); assert.equal(unclearHtml(null), '');
+  S.ws.set(1, { id: 1, title: 'Wall', status: 'waiting' }); S.route = { name: 'view', arg: 'all' }; S.viewRows.unclear = [];
+  assert.ok(!shownViews().some((v) => v.id === 'unclear'));
+  S.viewRows.unclear = [{ id: 3, ws_id: 1, title: 'Wall', text: 'three', date: '2026-12-01' }];
+  assert.ok(shownViews().some((v) => v.id === 'unclear')); assert.ok(rowInner(viewModel('unclear').groups[0].rows[0]).includes('m-say">three<'));
+});
+t('what a project hides does not show', () => {
+  S.ws.set(1, { id: 1, title: 'A', status: 'waiting' }); S.tab = 4;
+  order(wsPageHtml(1), ['data-i="3"', 'data-i="4" aria-selected="true"']);
+  applyConfig({ me: 'Alex', hide: ['people', 'drafts', 'stale', 'sent no reply'] });
+  const h = wsPageHtml(1); order(h, ['data-i="1" aria-selected="true"', 'data-i="2"', 'data-i="5"']); assert.ok(!h.includes('data-i="3"') && !h.includes('data-i="4"'));
+  assert.deepEqual(shownViews().filter((v) => ['stale', 'sent_no_reply', 'due_soon'].includes(v.id)).map((v) => v.id), ['due_soon']);
+  applyConfig({ me: 'Alex' }); S.tab = 1; assert.ok(shownViews().some((v) => v.id === 'stale'));
 });
 console.log(`story-test: ${n} tests passed`);

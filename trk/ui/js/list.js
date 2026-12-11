@@ -1,5 +1,5 @@
 // Sidebar, list header, list body (keyed rows) and the non-list pages.
-import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
+import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline, withoutEmbeds } from './md.js';
 import { coverHtml } from './story.js';
@@ -12,9 +12,9 @@ import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade
 // Each view answers its own question, so rows differ per view (see rows.js). Generic rows: category lists, All, Waiting on others.
 const CAPTION = {
   needs_me: 'Sorted: reason, then due date', my_backlog: 'Sorted: priority, then oldest first', due_soon: 'Sorted: due date',
-  stale: 'Sorted: longest quiet first, in working days', waiting_on_others: 'Sorted: longest wait first', sent_no_reply: 'Sorted: oldest send first', drafts_pending: 'Sorted: oldest first', parked: 'Sorted: most recently parked',
+  stale: 'Sorted: longest quiet first, in working days', waiting_on_others: 'Sorted: longest wait first', sent_no_reply: 'Sorted: oldest send first', drafts_pending: 'Sorted: oldest first', parked: 'Sorted: most recently parked', unclear: 'What a reader did not follow. Newest first',
 };
-const DEFAULT_GROUP = { waiting_on_others: 'none', my_backlog: 'none', due_soon: 'none', stale: 'none', sent_no_reply: 'none', drafts_pending: 'none' };
+const DEFAULT_GROUP = { waiting_on_others: 'none', my_backlog: 'none', due_soon: 'none', stale: 'none', sent_no_reply: 'none', drafts_pending: 'none', unclear: 'none' };
 export const captionFor = (r) => (r.name === 'view' && CAPTION[r.arg]) || 'Sorted: blocked on you, red health, overdue, priority';
 const PRI = { P1: 0, P2: 1, P3: 2 };
 const byDue = (a, b) => (a.due || '9').localeCompare(b.due || '9') || (PRI[a.w.priority] ?? 2) - (PRI[b.w.priority] ?? 2) || a.w.id - b.w.id;
@@ -40,6 +40,7 @@ function viewRows(name) {
     else if (name === 'stale') { const n = wkdays(r.last_activity); rows.push({ v: 'stale', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, item: r.kind === 'item', last: r.last_activity, n, text: r.kind === 'item' ? r.title : w.title, lead: r.last_activity ? plural(n, 'day') : 'no activity' }); }
     else if (name === 'my_backlog') { const days = age(w.started_on || (w.created_at || '').slice(0, 10)); rows.push({ v: 'act', w, key: `ws:${w.id}:w`, text: w.title, days, prio: false, leadHtml: `<span class="c-age">open ${plural(days, 'day')}</span>`, people: [] }); }
     else if (name === 'parked') { if (r.kind === 'ws') rows.push({ v: 'ws', w, key: 'ws:' + w.id }); }
+    else if (name === 'unclear') rows.push({ v: 'act', w, key: `ws:${w.id}:e${r.id}`, text: w.title, say: r.text, prio: false, leadHtml: `<span>${esc(shortDay(r.date))}</span>`, people: [] });
     else if (name === 'waiting_on_others') rows.push({ v: 'ws', w, key: 'ws:' + w.id, last: r.last_activity || w.last_activity });
     else rows.push({ v: 'ws', w, key: 'ws:' + w.id });
   }
@@ -116,6 +117,8 @@ export function viewModel(name, { ignoreQ = false } = {}) {
   const total = groups.reduce((n, g) => n + g.rows.length, 0);
   return { groups, total, snoozed };
 }
+// the pages of the lists; Not clear shows when it has something
+export const shownViews = () => VIEWS.filter((v) => !isHidden(v.title) && (v.id !== 'unclear' || (S.route.name === 'view' && S.route.arg === 'unclear') || viewCount('unclear')));
 export const viewCount = (id) => viewModel(id, { ignoreQ: true }).total;
 
 // ------------------------------------------------------------ sidebar
@@ -123,23 +126,24 @@ function worstHealth(list) { return list.some((w) => w.health === 'red') ? 'red'
 export function renderSidebar() {
   const sb = $('#sidebar'); const r = S.route;
   const cur = (kind, id) => (r.name === kind && String(r.arg ?? '') === String(id ?? '')) ? ' aria-current="page"' : '';
-  const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
+  const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}" aria-label="${esc(label)}${n ? ', ' + n : ''}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
   let html = `<div class="sb-head"><div class="sb-name"><span class="nm">${esc(CFG.product_name)}</span><button class="ibtn" data-act="sb" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}</button></div>
     <button class="sb-search" data-act="palette" aria-label="Search workstreams and add things" title="Search">${icon('search')}<span>Search or add</span></button></div><div class="sb-scroll">`;
   html += `<div class="sb-label">Views</div>`;
-  for (const v of VIEWS) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
-  html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
-  html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
-  html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
+  for (const v of shownViews()) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
+  if (!isHidden(AUTOPILOT.title)) html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
+  if (!isHidden(PORTFOLIO.title)) html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
+  if (!isHidden('All workstreams')) html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
   html += `<div class="sb-label">Categories</div>`;
   const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])];
   for (const c of cats) {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
   }
-  html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
+  const other = OTHER.filter((o) => !isHidden(o.title));
+  if (other.length) html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
   const apN = S.board?.views?.approvals_pending;
-  for (const o of OTHER) html += link(`#/${o.id}`, o.icon, o.title, o.id === 'approvals' && apN != null ? apN : null, '', cur(o.id, ''));
+  for (const o of other) html += link(`#/${o.id}`, o.icon, o.title, o.id === 'approvals' && apN != null ? apN : null, '', cur(o.id, ''));
   html += `</div>`;
   const stale = S.lastSync && Date.now() - S.lastSync > 10 * 60000;
   const t = S.board?.generated_at ? clock(S.board.generated_at) : '--:--';
@@ -189,7 +193,7 @@ export function renderHeader(model) {
   html += `<button class="btn primary" data-act="newmenu" aria-haspopup="menu" aria-label="New" title="New">${icon('plus')}<span class="bl">New</span></button>`;
   if (top._sig !== html) { top._sig = html; top.innerHTML = html; }
   let th = '';
-  if (r.name === 'view' && r.arg !== 'portfolio') th = VIEWS.map((v, i) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
+  if (r.name === 'view' && r.arg !== 'portfolio') th = shownViews().map((v) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
   tabs.hidden = !th;
   if (tabs._sig !== th) { tabs._sig = th; tabs.innerHTML = th; }
   tabFade($('#listpane .lh'));

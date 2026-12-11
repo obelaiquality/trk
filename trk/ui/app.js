@@ -1,9 +1,9 @@
 // Orchestrator app: boot, routing, data, actions, keyboard. One ES module plus helpers in ./js/.
-import { CFG, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, VIEWS, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
+import { CFG, isHidden, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, VIEWS, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
 import { autoGrow, growAll, openIconGrid, toast, pushUndo, openPicker, openPalette, openMenu, closeLayer } from './js/ui.js';
 import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
-import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, currentModel, listName, isListRoute, applyCursorAttrs, pageTitle, viewCount, toggleBoardFold } from './js/list.js';
+import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, currentModel, shownViews, listName, isListRoute, applyCursorAttrs, pageTitle, viewCount, toggleBoardFold } from './js/list.js';
 import { renderPanel, nextHintHtml } from './js/panel.js';
 import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
@@ -432,10 +432,10 @@ S.fn.commands = () => [
   { label: 'Park', ok: () => targets().length > 0, run: () => askPark(targets(), { x: 240, y: 120 }) },
   { label: 'Copy link to the workstream', ok: () => !!ctxWs(), run: copyLink },
   { label: 'Undo the last change', run: undo }, { label: 'Redo', run: redo },
-  ...VIEWS.map((v) => ({ label: `Go to ${v.title}`, icon: v.icon, run: () => go('#/view/' + v.id) })),
-  { label: `Go to ${AUTOPILOT.title}`, icon: AUTOPILOT.icon, run: () => go('#/autopilot') },
-  { label: 'Go to All workstreams', icon: 'all', run: () => go('#/view/all') },
-  ...OTHER.map((o) => ({ label: `Go to ${o.title}`, run: () => go('#/' + o.id), icon: o.icon })),
+  ...shownViews().map((v) => ({ label: `Go to ${v.title}`, icon: v.icon, run: () => go('#/view/' + v.id) })),
+  ...isHidden(AUTOPILOT.title) ? [] : [{ label: `Go to ${AUTOPILOT.title}`, icon: AUTOPILOT.icon, run: () => go('#/autopilot') }],
+  ...isHidden('All workstreams') ? [] : [{ label: 'Go to All workstreams', icon: 'all', run: () => go('#/view/all') }],
+  ...OTHER.filter((o) => !isHidden(o.title)).map((o) => ({ label: `Go to ${o.title}`, run: () => go('#/' + o.id), icon: o.icon })),
   ...[30, 36, 44].map((d) => ({ label: `Set row height to ${d}px`, run: () => setDensity(String(d)) })),
   { label: 'Show or hide parked rows', run: () => { S.showParked = !S.showParked; renderAll(); } },
   { label: 'Show the list', run: () => setMode('list') }, { label: 'Show the board', run: () => setMode('board') },
@@ -481,6 +481,8 @@ function onClick(e) {
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
     case 'lightbox': openPicture(a); break;
+    case 'unclear': { const ws = ctxWs(); askText(a, 'Not clear', 'What do you not follow?', (v) => addNote(ws, 'Not clear: ' + v)); break; }
+    case 'cleared': addNote(ctxWs(), 'cleared: ' + a.dataset.text); break;
     case 'answer': answer(id, a.dataset.i == null ? null : Number(a.dataset.i)); break;
     case 'answer-undo': answerUndo(id); break;
     case 'more-fields': S.moreFields = !S.moreFields; renderAll(); break;
