@@ -30,3 +30,5 @@ Produce a short, exact status from the database. Read only; no sweep unless the 
 6. Quote the board only. Do not claim a message was or was not sent unless the messages table or a connector shows it. Check the drafts table first.
 
 Do not change the database in this skill, with two exceptions that record what happened: after you read a ref directly at its source (a CLI command, an API call, a message read you made yourself), save it with `trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>"`; and when the user corrects a claim in the status, record it with `trk miss <ws> "<the wrong claim>" truth="<what was true>" type=<already_done|missed_reply|stale_state|wrong_person|wrong_fact|other> source=<where it would have shown>`. A subagent's summary or a keyword search is not a check.
+
+For a part you report on, read `trk facts "<part>"` first; do not save a fact in a status (see `docs/FACTS.md`).
