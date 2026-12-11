@@ -1,5 +1,5 @@
 // The story of a row: its long text, its pictures, its properties in short. Pure HTML builders (tested by ui/story-test.mjs).
-import { esc } from './state.js';
+import { S, esc, icon } from './state.js';
 import { md, mdInline, embeds, thumb, withoutEmbeds } from './md.js';
 
 // the long text (column details): its first line gives the title of the section when it is a markdown heading, else "History"
@@ -40,3 +40,30 @@ export function sayOf(w) {
   const same = (t) => String(t).trim().toLowerCase() === String(w.title || '').trim().toLowerCase();
   return [w.question && withoutEmbeds(w.question), w.next_step, firstSentence(w.problem), w.waiting_reason].map((t) => String(t || '').replace(/\s+/g, ' ').trim()).find((t) => t && !same(t)) || '';
 }
+
+// ---- a question to answer (a row of the table decisions). Its options: one on each line, else split at ";". An embed in an
+// option is its picture. Returns [{text, pics}]; an option that is only a picture is named by its caption.
+export function splitOptions(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  let parts = lines;
+  if (lines.length === 1) {
+    const held = []; const s = lines[0].replace(/\u0000/g, '').replace(/!\[[^\]\n]{0,300}\]\([^()\s]{1,300}\)/g, (x) => `\u0000${held.push(x) - 1}\u0000`);  // a caption may hold a ";"
+    parts = s.split(';').map((x) => x.replace(/\u0000(\d+)\u0000/g, (_, i) => held[i]).trim());
+  } else parts = lines.map((x) => x.replace(/^(?:[-*+]|\d{1,2}[.)])\s+/, ''));
+  return parts.map((x) => { const pics = embeds(x); const words = withoutEmbeds(x).replace(/\s+/g, ' ').trim(); return { text: words || pics.map((p) => p.caption).find(Boolean) || '', pics }; }).filter((o) => o.text);
+}
+const pick = (p) => `<button type="button" class="media-open" data-act="lightbox" data-media="${esc(p.path)}" data-caption="${esc(p.caption)}" aria-label="Open the picture${p.caption ? ': ' + esc(p.caption) : ''}">${thumb(p.path, p.caption)}</button>`;
+export function questionCard(x) {
+  const id = Number(x.id); const done = S.answered.has(id);
+  const q = `<div class="q-text">${md(x.question)}</div>`;
+  if (done) return `<section class="q-card q-done" aria-label="Answered question">${q}<p class="q-say">${icon('check')}<span>You decided: <strong>${esc(x.quote || 'done')}</strong></span><button type="button" class="btn sm" data-act="answer-undo" data-id="${id}">Undo</button></p></section>`;
+  const opts = splitOptions(x.options);
+  const rec = String(x.recommendation ?? '').trim();
+  const opt = (o, i) => `<div class="q-opt">${o.pics.map(pick).join('')}<button type="button" class="q-btn" data-act="answer" data-id="${id}" data-i="${i}">${esc(o.text)}</button></div>`;
+  return `<section class="q-card" aria-label="Question for you">${q}${opts.length ? `<div class="q-opts${opts.some((o) => o.pics.length) ? ' with-pics' : ''}">${opts.map(opt).join('')}</div>` : ''}${rec ? `<div class="q-rec"><span>My pick:</span> ${mdInline(rec)}</div>` : ''}
+    <div class="q-other"><input class="field-input" data-enter="answer" data-id="${id}" value="${esc(S.answerText.get(id) || '')}" placeholder="Other, or add a word" aria-label="Other, or add a word" autocomplete="off"><button type="button" class="btn" data-act="answer" data-id="${id}">Save</button></div></section>`;
+}
+// what the answer is: the option that was clicked, plus the typed words
+export const answerText = (option, words) => [option, String(words ?? '').trim()].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? t + '.' : t)).join(' ');
+// open questions, and those answered in this page view (S.answered), on top of the overview
+export const questionsHtml = (d) => (d?.decisions || []).filter((x) => x.status === 'open' || S.answered.has(Number(x.id))).map(questionCard).join('');

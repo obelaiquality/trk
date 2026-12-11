@@ -1,7 +1,7 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
 import { md, mdInline, embeds, withoutEmbeds } from './md.js';
 import { playing } from './media.js';
-import { detailsHtml, rowPictures, stripHtml } from './story.js';
+import { detailsHtml, questionsHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
 import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
@@ -132,9 +132,9 @@ function tabBody(w, d, tab, mode) {
       const un = unlinkedFor(w);
       const unHtml = un.length ? `<div class="sect"><h3>Unlinked sessions</h3>${un.map(({ s, c }) => li('', `${esc(s.title || String(s.session_id).slice(0, 8))} <button class="btn sm" data-act="session-link" data-session="${esc(s.session_id)}" data-item="${c.item_id ?? ''}" data-ws="${w.id}">${c.item_id != null ? 'Link to item ' + esc(c.item_id) : 'Link to this workstream'}</button>`, esc(c.why))).join('')}</div>` : '';
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
-      // the story first: what it is about, its pictures, the long text, what done looks like; then the rest
+      // the story first: an open question, what it is about, its pictures, the long text, what done looks like; then the rest
       const details = 'details' in w ? w.details : d.workstream?.details;
-      return block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
+      return questionsHtml(d) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
         + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
         + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
     }

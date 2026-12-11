@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 globalThis.location = new URL('http://127.0.0.1:1/');
 globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf } = await import('./js/story.js');
+const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, splitOptions, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
 const { S } = await import('./js/state.js');
@@ -57,5 +57,26 @@ t('the overview tells the story first', () => {
   S.details.set(1, { workstream: { details: '# Long\nDETL' }, decisions: [], events: [{ id: 1, kind: 'note', ts: '2026-12-01T10:00:00Z', text: '![c](media/a.png)' }] });
   S.today = '2026-12-02';
   order(wsPageHtml(1).split('<aside')[0], ['PROB', 'class="strip"', '<h3>Long</h3>', 'DETL', 'OUTC', 'STAT']);
+});
+t('the options of a question', () => {
+  const names = (s) => splitOptions(s).map((o) => o.text);
+  assert.deepEqual(names('Daily; monthly ;none'), ['Daily', 'monthly', 'none']);
+  assert.deepEqual(names('- Daily; by day\n\n2. Monthly\nNone'), ['Daily; by day', 'Monthly', 'None']);
+  assert.deepEqual(names(null), []); assert.deepEqual(names(' ; '), []);
+  const o = splitOptions('Green ![the; green](media/a.png); ![Grey](media/b.png)');
+  assert.deepEqual(o.map((x) => [x.text, x.pics.map((p) => p.path).join()]), [['Green', 'media/a.png'], ['Grey', 'media/b.png']]);
+});
+t('a question card', () => {
+  const X = '<img src=x onerror=alert(1)>';
+  const d = { decisions: [{ id: 4, status: 'open', question: 'Which tiles? ' + X, options: `Green ![g](media/a.png)\nGrey ${X}`, recommendation: 'Green ' + X }, { id: 5, status: 'decided', question: 'Old', quote: 'x' }] };
+  const h = questionsHtml(d);
+  order(h, ['Which tiles?', 'src="/api/media?path=media%2Fa.png"', 'data-i="0">Green</button>', 'data-i="1">Grey', 'My pick:', 'Other, or add a word', '>Save<']);
+  assert.ok(!h.includes(X) && !h.includes('Old')); assert.equal(h.split('<img').length - 1, 1, h);
+  S.answered.add(5); S.answerText.set(4, '"><b>');
+  const h2 = questionsHtml(d); order(h2, ['You decided: <strong>x</strong>', 'data-act="answer-undo" data-id="5"']); assert.ok(h2.includes('value="&quot;&gt;&lt;b&gt;"'));
+  S.answered.clear(); S.answerText.clear();
+});
+t('the words of an answer', () => {
+  assert.equal(answerText('Green', ''), 'Green'); assert.equal(answerText('', ' matt '), 'matt'); assert.equal(answerText('Green', 'but matt'), 'Green. but matt'); assert.equal(answerText(undefined, ''), '');
 });
 console.log(`story-test: ${n} tests passed`);

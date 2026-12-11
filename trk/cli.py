@@ -1346,10 +1346,11 @@ def views(db=None):
         p['cdc_' + k] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - limits[k] * 86400))
     V = {}
     # needs_me: what only the configured "me" can move. Parked, done/closed rows and rows snoozed past the 2-working-day window are out.
-    # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, or a date inside the window) vs the rest.
+    # needs_me and my_backlog split the "waiting on me" workstreams: urgent (P1/P2, a date inside the window, or an open decision) vs the rest.
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked') AND NOT (w.next_review IS NOT NULL AND w.next_review > :cut)"
     wait_me = "w.waiting_on LIKE :me_like ESCAPE '\\' AND " + live
-    urgent = "(w.priority IN ('P1','P2') OR (w.target_date IS NOT NULL AND w.target_date<=:cut) OR (w.next_review IS NOT NULL AND w.next_review<=:cut))"
+    asked = "(SELECT d.question FROM decisions d WHERE d.ws_id=w.id AND d.status='open' ORDER BY d.id LIMIT 1)"  # a question waits for my answer
+    urgent = "(" + asked + " IS NOT NULL OR w.priority IN ('P1','P2') OR (w.target_date IS NOT NULL AND w.target_date<=:cut) OR (w.next_review IS NOT NULL AND w.next_review<=:cut))"
     V['needs_me'] = ("""
 SELECT * FROM (
  SELECT 'item' AS kind, i.id AS id, i.ws_id AS ws_id, i.title AS title, COALESCE(i.priority,'P3') AS priority, i.due AS due, i.kind AS detail
@@ -1364,9 +1365,9 @@ SELECT * FROM (
  FROM approvals a LEFT JOIN workstreams w ON w.id=a.ws_id
  WHERE a.status='pending' AND a.approver LIKE :me_prefix ESCAPE '\\' AND (w.id IS NULL OR %(live)s)
  UNION ALL
- SELECT 'ws', w.id, w.id, w.title, COALESCE(w.priority,'P3'), COALESCE(w.next_review, w.target_date), w.next_step
+ SELECT 'ws', w.id, w.id, w.title, COALESCE(w.priority,'P3'), COALESCE(w.next_review, w.target_date), COALESCE(%(asked)s, w.next_step)
  FROM workstreams w WHERE %(wait)s AND %(urgent)s
-) ORDER BY priority, due IS NULL, due, kind, id""" % {'live': live, 'wait': wait_me, 'urgent': urgent}, {})
+) ORDER BY priority, due IS NULL, due, kind, id""" % {'live': live, 'wait': wait_me, 'urgent': urgent, 'asked': asked}, {})
     V['my_backlog'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, COALESCE(w.priority,'P3') AS priority,
  COALESCE(w.next_review, w.target_date) AS due, w.next_step AS detail, w.waiting_on AS waiting_on, w.status AS status
@@ -4243,6 +4244,27 @@ def patch_suggestion(db, rid, data, actor):
     return dict(db.execute(SUG_SELECT + ' WHERE s.id=?', (rid,)).fetchone())
 
 
+DECISION_FIELDS = ('status', 'quote', 'decided_by', 'decided_on')
+
+
+def patch_decision(db, rid, data, actor):
+    """PATCH a decision: the answer to it, or (status open) taking the answer back. Returns the row, or None when the id is unknown."""
+    extra = set(data) - set(DECISION_FIELDS)
+    if extra or not data:
+        raise TrkError('PATCH takes %s, got: %s' % (', '.join(DECISION_FIELDS), ', '.join(sorted(extra)) or 'nothing'))
+    old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
+    if not old:
+        return None
+    with Tx(db):
+        update_row(db, 'decisions', rid, data, actor, event=False)
+        new = dict(db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone())
+        what = {'decided': 'Decided', 'open': 'Opened again'}.get(new['status'], new['status'].capitalize())
+        add_event(db, new['ws_id'], None, actor, None, 'decision', '%s: %s%s' % (what, new['question'], ' Answer: ' + new['quote'] if new['quote'] else ''))
+        if new['ws_id']:
+            db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), new['ws_id']))
+    return new
+
+
 def set_category_icon(db, data):
     """PATCH /api/category-icons body {category, icon}; icon null clears the choice. Returns the stored map."""
     if set(data) - {'category', 'icon'}:
@@ -4677,6 +4699,9 @@ def serve(port, open_browser=False):
             if res == 'suggestions' and m == 'PATCH' and rid and is_id(rid):
                 d = patch_suggestion(db, int(rid), data, A)
                 return self.jsend(200, d) if d else self.err(404, 'suggestion not found')
+            if res == 'decisions' and m == 'PATCH' and rid and is_id(rid):
+                d = patch_decision(db, int(rid), data, A)
+                return self.jsend(200, d) if d else self.err(404, 'decision not found')
             if res == 'sessions' and m == 'PATCH' and rid and is_uuid(rid):
                 d = patch_session(db, rid, data, A)
                 return self.jsend(200, d) if d else self.err(404, 'session not found')
@@ -4700,7 +4725,7 @@ def serve(port, open_browser=False):
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
-            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'decisions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
                      'no such write endpoint')
 
         do_POST = write

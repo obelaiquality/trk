@@ -5,6 +5,7 @@ import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
 import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, currentModel, listName, isListRoute, applyCursorAttrs, pageTitle, viewCount, toggleBoardFold } from './js/list.js';
 import { renderPanel, nextHintHtml } from './js/panel.js';
+import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
@@ -186,6 +187,23 @@ async function newWs(title, catIn) {
   catch (e) { toast(`The workstream was not created. ${e.message}.`, { error: true, retry: () => newWs(title, catIn) }); }
 }
 async function afterWrite(id) { try { S.details.set(id, await get('/api/ws/' + id)); } catch { /* ignore */ } await loadTimeline(id); await refresh(); }
+// a question: a click on an option, or Save with typed words, stores the answer; Undo takes it back for this page view
+async function patchDecision(id, patch) {
+  const ws = ctxWs(); const x = S.details.get(ws)?.decisions?.find((r) => r.id === id);
+  try { const row = await write('PATCH', '/api/decisions/' + id, patch); if (x) Object.assign(x, row); await afterWrite(ws); return true; }
+  catch (e) { toast(`The answer did not save. ${e.message}.`, { error: true }); return false; }
+}
+async function answer(id, option) {
+  const x = S.details.get(ctxWs())?.decisions?.find((r) => r.id === id); if (!x) return;
+  const quote = answerText(option == null ? '' : splitOptions(x.options)[option]?.text, S.answerText.get(id));
+  if (!quote) { toast('Click an answer, or type one first', { error: true }); return; }
+  S.answered.add(id); S.answerText.delete(id);
+  if (!await patchDecision(id, { status: 'decided', decided_by: CFG.me, decided_on: S.today, quote })) { S.answered.delete(id); renderAll(); }
+}
+async function answerUndo(id) {
+  S.answered.delete(id);
+  if (!await patchDecision(id, { status: 'open', decided_by: null, decided_on: null, quote: null })) { S.answered.add(id); renderAll(); }
+}
 // return on attention: one field of an item, or the answer to the weekly estimate note
 async function roaSet(itemId, field, value) {
   try { await write('PATCH', '/api/items/' + itemId, { [field]: value }); await afterWrite(ctxWs()); }
@@ -399,6 +417,7 @@ function onEnterField(e, t) {
   if (kind === 'next') { S.nextEdit = null; if (v !== (t.dataset.orig || '')) applyPatches([[id, { next_step: v || null }]], `Set next step of "${wsById(id).title}"`); t.blur(); renderAll(); }
   else if (kind === 'add-item') { t.value = ''; addItem(id, v); }
   else if (kind === 'add-note') { t.value = ''; addNote(id, v); }
+  else if (kind === 'answer') answer(Number(t.dataset.id), null);
   else if (kind === 'roa-hours') { if (v) roaSet(Number(t.dataset.id), 'roa_hours', v); }
   else if (kind === 'draft-save') draftAction('draft-save', Number(t.dataset.id), v);
 }
@@ -462,6 +481,8 @@ function onClick(e) {
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
     case 'lightbox': openPicture(a); break;
+    case 'answer': answer(id, a.dataset.i == null ? null : Number(a.dataset.i)); break;
+    case 'answer-undo': answerUndo(id); break;
     case 'more-fields': S.moreFields = !S.moreFields; renderAll(); break;
     case 'next-edit': startNextEdit(); break;
     case 'evref': goToEvent(Number(a.dataset.ev)); break;
@@ -625,7 +646,7 @@ function boot() {
   $('#list').innerHTML = Array.from({ length: 8 }, () => '<div class="skeleton"></div>').join('');
   parseHash();
   document.addEventListener('keydown', onKey);
-  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
+  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
   document.addEventListener('change', (e) => { const f = e.target.dataset && e.target.dataset.tl; if (f === 'actor' || f === 'kind') { S[f === 'actor' ? 'tlActor' : 'tlKind'] = e.target.value; renderAll(); } });
   document.addEventListener('mousedown', (e) => { if (e.target.closest && e.target.closest('[data-keepfocus]')) e.preventDefault(); });
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('textarea.grow')) autoGrow(n); else n.querySelectorAll?.('textarea.grow').forEach(autoGrow); } }).observe(document.body, { childList: true, subtree: true });
