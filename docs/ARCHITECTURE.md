@@ -66,7 +66,7 @@ Foreign keys and indexes cover every `ws_id`, plus `status`, `priority`, `due`, 
 
 Fixed lists (statuses, priority, health, item kind, message status, approval status and so on) are SQL `CHECK` constraints. Five lists come from your config and are checked in Python when you write, not in SQL, so you can change them without a migration: workstream `category`, item `source`, approval `type`, message `channel` (config key `channels`) and deploy `method` (`deploy_methods`).
 
-One config key gates a write: `done_needs_proof` (default false). When true, `update_row` and `create_row` call `require_proof` before a workstream gets the status `done`, so the CLI, ingest and the API share one check. It reads `refs`, `checks` and `decisions` and changes no schema.
+Two config keys change behaviour beyond lists. `due_group_min` (default 0, off) lets the tick raise one `due_soon` suggestion for that many workstreams of one category on one target date (dedupe key `due_soon:workstreams:group:<date>:<category>`). `done_needs_proof` (default false) gates a write: when true, `update_row` and `create_row` call `require_proof` before a workstream gets the status `done`, so the CLI, ingest and the API share one check. It reads `refs`, `checks` and `decisions` and changes no schema.
 
 ## One write path
 

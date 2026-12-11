@@ -231,7 +231,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "roa_budget_hours": 20,
   "roa_hurdle": 1.0,
   "check_days": {"default": 7, "change": 2},
-  "done_needs_proof": true
+  "done_needs_proof": true,
+  "due_group_min": 3
 }
 ```
 
@@ -250,6 +251,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
 | `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
+| `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 
@@ -298,7 +300,7 @@ With `"done_needs_proof": true` in the config, a workstream can become `done` on
 | Kind | Raised when |
 |---|---|
 | `stale` | A live workstream has had no activity for more than 5 working days |
-| `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed |
+| `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed. With the config key `due_group_min`, workstreams of one category on one target date make a single `due_soon` suggestion once there are that many |
 | `blocker` | A workstream is blocked |
 | `waiting_too_long` | Waiting on someone else for 2 working days or more (this and the nudge kinds draft a message) |
 | `nudge_due` | A sent message expects a reply, its `next_chase` date has come, and fewer than 3 nudges went out. Messages with no `next_chase` (sent before schema 9) use the old rule: no reply for 2 working days, and the last nudge 3 working days ago or more |
@@ -463,7 +465,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days` and `done_needs_proof`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof` and `due_group_min`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 

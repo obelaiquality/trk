@@ -256,7 +256,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -265,7 +265,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False,
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0,
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -282,6 +282,11 @@ def config():
         if k == 'done_needs_proof':
             if not isinstance(v, bool):
                 raise TrkError('config: done_needs_proof must be true or false')
+            cfg[k] = v
+            continue
+        if k == 'due_group_min':
+            if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
+                raise TrkError('config: due_group_min must be 0 (off) or a whole number of at least 2')
             cfg[k] = v
             continue
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
@@ -1573,6 +1578,13 @@ def collect_suggestions(db, today_s, cfg):
                         title=title, detail=detail, action=action, route_model=route, comms=comms)
 
     cut = workday_after(today_s, cfg['due_soon_days'])
+    # Config due_group_min: that many live rows of one category on one target date make one due_soon suggestion, not one each.
+    groups, gmin = {}, config()['due_group_min']
+    if gmin:
+        for w in wsr.values():
+            if not hidden(w) and w['target_date'] and today_s <= w['target_date'] <= cut:
+                groups.setdefault((w['target_date'], w['category'] or ''), []).append(w)
+        groups = {k: v for k, v in groups.items() if len(v) >= gmin}
     for w in wsr.values():
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
             if hidden(w):
@@ -1588,7 +1600,7 @@ def collect_suggestions(db, today_s, cfg):
                 if td < today_s:
                     add('overdue', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s has passed' % td,
                         'Re-plan or close it; set a new target date', 'sonnet')
-                elif td <= cut:
+                elif td <= cut and (td, w['category'] or '') not in groups:
                     add('due_soon', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s (%s)' % (td, 'today' if td == today_s else wdays(workdays_between(today_s, td))),
                         'Confirm it lands, or move the date', 'sonnet')
             if w['status'] == 'blocked' and not snoozed:
@@ -1601,6 +1613,11 @@ def collect_suggestions(db, today_s, cfg):
                     'Draft a nudge to %s' % wo, 'sonnet', comms=1)
         except (ValueError, TypeError, IndexError):
             continue
+
+    for (td, cat), rows in sorted(groups.items()):
+        names = ', '.join(w['title'] for w in rows[:5]) + ('' if len(rows) <= 5 else ' and %d more' % (len(rows) - 5))
+        add('due_soon', 'workstreams', 'group:%s:%s' % (td, cat), None, '%d rows are due %s: %s' % (len(rows), td, cat or 'no category'),
+            names, 'Confirm they land, or move the dates', 'sonnet')
 
     for i in db.execute("SELECT * FROM items WHERE status IN ('open','waiting') AND due IS NOT NULL"):
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
