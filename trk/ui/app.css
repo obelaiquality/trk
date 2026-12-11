@@ -193,9 +193,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .logrow .wl { color: var(--text-2); font-size: 12px; flex: none; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logbar { height: 32px; display: flex; align-items: center; justify-content: flex-end; padding: 0 16px; }
 .logrow .fold { display: flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.logrow .fold .n-chev { flex: none; }
+.logrow .fold { min-width: 0; }
+.logrow .fold .n-chev { flex: none; display: block; }  /* the narrow-screen rule for the sidebar hides .n-chev; here it is the only sign that a line opens */
+.logrow .fold .ft { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.logrow .fold .fn { flex: none; }
 .logrow .fold[aria-expanded="true"] .n-chev { transform: rotate(45deg); }
 .logrow.is-child { padding-left: 36px; color: var(--text-2); }
+@media (max-width: 560px) { .logrow { gap: 8px; padding: 0 12px; } .logrow .who { display: none; } .logrow .wl { max-width: 112px; } .logrow.is-child { padding-left: 24px; } }  /* the text keeps room beside the row's link */
 .daysep { height: 32px; display: flex; align-items: flex-end; padding: 0 16px 4px; font-size: 12px; font-weight: 500; color: var(--text-2); }
 .card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 12px 16px; margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
 .card .h { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

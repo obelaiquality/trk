@@ -24,6 +24,12 @@ t('groups the owner made win, even for a few lines; one line to an overview page
   const p = foldPlan(items(30), { overview: true }); assert.equal(p.overview, true); assert.deepEqual(p.head, []);
   assert.equal(foldPlan(items(5), { overview: true }).overview, false);
 });
+t('pinned lines stay in view when the section folds, in their own order', () => {
+  const p = foldPlan(items(12), { pin: ['k10', 'k11'] });
+  assert.deepEqual(p.head.map((x) => x.key), ['k0', 'k1', 'k2', 'k3', 'k4', 'k10', 'k11']); assert.deepEqual(p.groups[0].items.map((x) => x.key), ['k5', 'k6', 'k7', 'k8', 'k9']);
+  assert.equal(lines(planHtml(p, o())), 8);
+  assert.equal(foldPlan(items(5), { pin: ['k4'] }).head.length, 5);
+});
 t('a 200-line section is still 8 lines', () => { assert.equal(lines(planHtml(foldPlan(items(200)), o())), 8); });
 t('the group that holds the current page is found, so the caller can open it', () => {
   const p = foldPlan(items(12)); assert.equal(groupHolding(p, 'k9'), 'More'); assert.equal(groupHolding(p, 'k2'), null); assert.equal(groupHolding(p, 'zz'), null);

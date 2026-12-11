@@ -144,8 +144,8 @@ export function renderSidebar() {
   // each section is at most MAX_LINES lines (js/fold.js): a longer one keeps its first lines and folds the rest under one closed "More" line
   const here0 = r.name === 'view' || r.name === 'cat' ? `${r.name}:${r.arg}` : r.name === 'autopilot' ? 'autopilot' : '';
   const remember = () => { try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ } };
-  const section = (title, items) => {
-    const plan = foldPlan(items); const g = S.sbSeen !== here0 && here0 ? groupHolding(plan, here0) : null;
+  const section = (title, items, pin) => {
+    const plan = foldPlan(items, { pin }); const g = S.sbSeen !== here0 && here0 ? groupHolding(plan, here0) : null;
     if (g && !S.noteGroups.has(title + ':' + g)) { S.noteGroups.add(title + ':' + g); remember(); }  // arriving at a folded line opens its group once; a click can close it again
     return `<div class="sb-label">${title}</div>` + planHtml(plan, { open: S.noteGroups, lineHtml: (x, sub) => (sub ? x.html.replace('class="sb-item"', 'class="sb-item sb-sub-item"') : x.html), groupKey: (n) => title + ':' + n,
       lead: () => icon('more'), count: (grp) => grp.items.reduce((n, x) => n + (Number(x.n) || 0), 0) });
@@ -154,7 +154,7 @@ export function renderSidebar() {
   if (!isHidden(AUTOPILOT.title)) views.push({ key: 'autopilot', n: apCount(), html: link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', '')) });
   if (!isHidden(PORTFOLIO.title)) views.push({ key: 'view:portfolio', n: 0, html: link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio')) });
   if (!isHidden('All workstreams')) { const n = [...S.ws.values()].filter(isLive).length; views.push({ key: 'view:all', n, html: link('#/view/all', 'all', 'All workstreams', n, '', cur('view', 'all')) }); }
-  html += section('Views', views);
+  html += section('Views', views, ['view:needs_me', 'view:all', 'autopilot']);  // the lines people open first stay in view
   const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     return { key: 'cat:' + slug(c), n: list.length, html: link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`) };
@@ -536,7 +536,7 @@ function paintLog(body) {
   win.style.top = from * 32 + 'px';
   win.innerHTML = flat.slice(from, to).map((e) => e.bar ? `<div class="logbar"><button class="btn sm" data-act="log-all" aria-pressed="${S.logAll}">${S.logAll ? 'Group changes' : 'Show every change'}</button></div>` : e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
-    : e.fold ? `<div class="logrow is-fold"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><button type="button" class="tx fold" data-act="log-fold" data-fold="${Number(e.ids[0])}" aria-expanded="${S.logOpen.has(e.ids[0])}" title="${esc(e.ids.length + ' changes')}"><span class="n-chev" aria-hidden="true"></span>${esc(e.text)}<span class="dim3 num"> · ${e.ids.length}</span></button>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || e.rows[0].ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`
+    : e.fold ? `<div class="logrow is-fold"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><button type="button" class="tx fold" data-act="log-fold" data-fold="${Number(e.ids[0])}" aria-expanded="${S.logOpen.has(e.ids[0])}" title="${esc(e.ids.length + ' changes')}"><span class="n-chev" aria-hidden="true"></span><span class="ft">${esc(e.text)}</span><span class="dim3 num fn">${e.ids.length}</span></button>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || e.rows[0].ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`
     : `<div class="logrow${e.child ? ' is-child' : ''}"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }

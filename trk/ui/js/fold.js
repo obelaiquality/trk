@@ -4,14 +4,17 @@
 import { esc } from './state.js';
 
 export const MAX_LINES = 8;
-// items: [{key, ...}] in their own order (never re-sorted). o.groups: [{name, items}] when the owner of the section made groups.
+// items: [{key, ...}] in their own order (never re-sorted); o.pin: keys that stay in view when the section folds. o.groups: [{name, items}] when the owner of the section made groups.
 // -> {head: items shown as lines, groups: [{name, items}] shown as closed lines, overview: true when the section is one line to its page}
-export function foldPlan(items, { max = MAX_LINES, groups = null, overview = false, tail = 'More' } = {}) {
+export function foldPlan(items, { max = MAX_LINES, groups = null, overview = false, tail = 'More', pin = [] } = {}) {
   items = items || [];
   if (groups && groups.length) return { head: [], groups, overview: false };
   if (items.length <= max) return { head: items, groups: [], overview: false };
   if (overview) return { head: [], groups: [], overview: true };
-  return { head: items.slice(0, max - 1), groups: [{ name: tail, items: items.slice(max - 1) }], overview: false };
+  // the lines in `pin` always stay; the rest fill up to max - 1 lines in their own order, and the others go under the closed line
+  const kept = new Set(items.filter((x) => pin.includes(x.key)).map((x) => x.key));
+  for (const x of items) if (kept.size < max - 1) kept.add(x.key);
+  return { head: items.filter((x) => kept.has(x.key)), groups: [{ name: tail, items: items.filter((x) => !kept.has(x.key)) }], overview: false };
 }
 // the group that holds the item `key`, or null; a group that holds the current page opens when the page is reached (the caller does that once)
 export const groupHolding = (plan, key) => (plan.groups.find((g) => g.items.some((x) => x.key === key)) || {}).name || null;
