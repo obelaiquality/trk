@@ -33,7 +33,7 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 | **Cost per workstream** from your Claude Code transcripts. | **Local web app** with list, board, side pane and phone layouts. |
 | **Session links** tie a Claude Code session to the item it works on, by evidence. | **Return on attention** ranks items Fund, Later or Cut against your weekly hours. |
 | **OpenSpec** progress shows on each workstream that has a spec folder. | |
-| **Claude Code skills** for setup, status, sweep, connect, draft, spec and autopilot. | **No dependencies.** Python 3.9 standard library only. |
+| **Claude Code skills** for setup, status, sweep, connect, draft, message, spec and autopilot. | **No dependencies.** Python 3.9 standard library only. |
 
 ## Screenshots
 
