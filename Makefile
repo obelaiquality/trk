@@ -25,6 +25,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_story.py'
 	$(PY) -m unittest discover -s tests -p 'test_page_renews.py'
 	$(PY) -m unittest discover -s tests -p 'test_facts.py'
+	$(PY) -m unittest discover -s tests -p 'test_search_question.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
