@@ -4423,12 +4423,76 @@ def ui_url(port, token):
     return 'http://127.0.0.1:%d/?t=%s' % (port, token)
 
 
+def ui_version(ui_dir=None):
+    """A short hash over the names and content of every file under trk/ui. A page that stays open compares it with
+    the one that the stream names, so it can tell that the server now has newer files."""
+    import hashlib
+    base = ui_dir or UI_DIR
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(base):
+        dirs.sort()
+        for n in sorted(files):
+            p = os.path.join(d, n)
+            h.update(os.path.relpath(p, base).replace(os.sep, '/').encode() + b'\0')
+            with open(p, 'rb') as f:
+                h.update(f.read() + b'\0')
+    return h.hexdigest()[:12]
+
+
+UI_ADDR_FILE = '.trk-ui-addr'
+
+
+def ui_addr_write(port):
+    """Note which port this tracker's page listens on, beside its database (owner-only), for `trk ui --url`."""
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    tmp = '%s.%d.tmp' % (p, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as f:
+        json.dump({'port': port, 'pid': os.getpid()}, f)
+    os.replace(tmp, p)
+
+
+def ui_addr_remove():
+    """Remove the note, but only our own: another page may have replaced it."""
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    try:
+        with open(p, encoding='ascii') as f:
+            if json.load(f).get('pid') != os.getpid():
+                return
+        os.remove(p)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def ui_addr_read():
+    """The port of the page that runs for this tracker, or None. A note that is unreadable, not owner-only, of a process
+    that is gone, or of a port where nothing listens is stale."""
+    import socket
+    p = os.path.join(root_dir(), UI_ADDR_FILE)
+    try:
+        if os.name != 'nt' and os.stat(p).st_mode & 0o077:
+            return None
+        with open(p, encoding='ascii') as f:
+            d = json.load(f)
+        port, pid = d['port'], d['pid']
+        if not (isinstance(port, int) and isinstance(pid, int) and 0 < port < 65536 and pid > 0):
+            return None
+        os.kill(pid, 0)
+        socket.create_connection(('127.0.0.1', port), timeout=0.5).close()
+        return port
+    except PermissionError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def serve(port, open_browser=False):
     """Port 0: the first free one from UI_PORT on, so that a second board can be open beside the first."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     import errno, urllib.parse, mimetypes, hmac, threading
     ui_dir = UI_DIR
     token = ui_token()
+    version = ui_version()
     streams = {'n': 0}
     streams_lock = threading.Lock()
 
@@ -4652,7 +4716,7 @@ def serve(port, open_browser=False):
             db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
             try:
                 last = db.execute('PRAGMA data_version').fetchone()[0]
-                self.wfile.write(b'retry: 1000\n: connected\n\n')
+                self.wfile.write(b'retry: 1000\n: connected\n\nevent: version\ndata: {"version":"%s"}\n\n' % version.encode())
                 self.wfile.flush()
                 beat = 0
                 end = time.time() + STREAM_LIFETIME
@@ -4802,17 +4866,26 @@ def serve(port, open_browser=False):
     srv.daemon_threads = True
     p = srv.server_address[1]
     url = ui_url(p, token)
+    ui_addr_write(p)
+    def on_term(*a):
+        raise KeyboardInterrupt
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, on_term)  # so that the note goes on a plain kill
+    except (ValueError, OSError, AttributeError):
+        pass  # not the main thread (tests) or no SIGTERM
     print('trk ui listening on %s' % url)
     sys.stdout.flush()
-    if open_browser:
-        import webbrowser
-        webbrowser.open(url)
     try:
+        if open_browser:
+            import webbrowser
+            webbrowser.open(url)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        ui_addr_remove()
 
 
 # ---------------------------------------------------------------- return on attention (see docs/ROA.md)
@@ -4889,7 +4962,10 @@ def cmd_ui(args):
         raise UsageError('--port must be a number')
     connect().close()
     if opts.get('url'):
-        print(ui_url(port or UI_PORT, ui_token()))
+        live = None if port else ui_addr_read()
+        if not port and live is None:
+            print('no trk ui is running for this tracker; this is the link for port %d' % UI_PORT, file=sys.stderr)
+        print(ui_url(port or live or UI_PORT, ui_token()))
         return
     serve(port, opts.get('open'))
 

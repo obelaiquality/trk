@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- UI, fix: a page that stays open reloads itself after the server restarts with newer files. `GET /api/stream` sends `event: version` (a short hash over `trk/ui/**`) first on each connection. When it changes, the page reloads once per version (`sessionStorage`), but not while you type, have unsaved text, a dialog or editor is open, or a write is in flight: then a quiet line "This page has a new version" with a Reload button shows, and the page reloads when nothing is open. Tests: `tests/test_page_renews.py`, `trk/ui/renew-test.mjs`.
+- CLI, fix: `trk ui --url` prints the port of the page that runs for this tracker. A running page writes `.trk-ui-addr` (owner-only) beside the database and removes it at exit; a stale file is ignored. With no page running it says so on stderr and prints the link for the default port. `--port` still wins. No schema change.
+
 Upgrade: run `trk init` once on an existing database (schema 7 to 10). Until then the commands and the hook refuse to run.
 
 - Pictures and videos: `![caption](NAME/path.png)` alone on a line shows as a picture, from `media/` next to the database or a folder of the new config key `media_dirs`. New command `trk attach`, new `GET /api/media`, new lint rule `missing_media`. The first picture of a row is its cover on the board and in the lists.

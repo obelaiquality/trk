@@ -151,7 +151,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
 | `trk export --json [--redact]` | The whole board as JSON on stdout, including `checks` and `misses`. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, draft file paths, ref URLs, and the free text of checks and misses (`via`, `claim`, `truth`). |
-| `trk ui [--port N] [--open] [--url]` | Serve the app on 127.0.0.1. Without `--port` it takes 7317, or the next free port when another board is open there. `--url` prints the sign-in link and exits. |
+| `trk ui [--port N] [--open] [--url]` | Serve the app on 127.0.0.1. Without `--port` it takes 7317, or the next free port when another board is open there. `--url` prints the sign-in link for the port where this board's page runs (it reads `.trk-ui-addr` next to the database) and exits. |
 | `trk tick [--dry-run] [--json] [--record]` | Check the board and refresh the suggestions (see [Autopilot](#autopilot)). `--dry-run` shows what it would do and writes nothing. `--record` also stores the current UTC time in the note `autopilot.last_run`; `--json` includes `last_run` (that note, or null) and `sources_enabled` (from the config, or null). |
 | `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
@@ -497,6 +497,8 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 **The server fails with "Address already in use".** Another `trk ui` is running on that port. Stop it, or choose another port with `--port`.
 
 **The app shows "bad Host header" or a blank page.** Open it at `http://127.0.0.1:<port>/` or `http://localhost:<port>/`. Other host names are refused on purpose.
+
+**The page shows "This page has a new version".** The server restarted with newer files. Press Reload, or wait: the page reloads by itself when nothing is open or unsaved.
 
 **The app asks for a sign-in link, or the API answers "not signed in".** Run `trk ui --url` and open the link it prints. The cookie is per port, so a new `--port` needs the link once.
 

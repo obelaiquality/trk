@@ -101,6 +101,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 |---|---|
 | `GET /` | `trk/ui/index.html` |
 | `GET /ui/<file>` | Static files from `trk/ui/` |
+| `GET /api/stream` | Server-sent events. First `event: version` with `{"version": <12 hex of a hash over trk/ui/**>}` (a page that stays open reloads when it changes), then `event: change` when the database changes |
 | `GET /api/board` | `{workstreams, counts: {by_status, by_category, by_priority}, views: {name: n}, generated_at, config: {me, product_name, categories}, category_icons, last_tick, tick_schedule}`. Each workstream has `wait_people`, `wait_me`, `tokens` and `cost_usd`, `question` (its first open decision) and `cover` (the path of its first picture) and omits `details`. |
 | `GET /api/roa` | The ranked items, the budget line and the weekly estimate notes (what `trk roa --json` prints). Read only |
 | `POST /api/roa/learn` | Accept or dismiss a weekly estimate note |

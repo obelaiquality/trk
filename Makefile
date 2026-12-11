@@ -23,6 +23,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_ui_port.py'
 	$(PY) -m unittest discover -s tests -p 'test_media.py'
 	$(PY) -m unittest discover -s tests -p 'test_story.py'
+	$(PY) -m unittest discover -s tests -p 'test_page_renews.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -46,6 +47,7 @@ ui-check:
 	node trk/ui/dates-test.mjs
 	node trk/ui/timeline-test.mjs
 	node trk/ui/story-test.mjs
+	node trk/ui/renew-test.mjs
 
 ci: test fuzz ui-check
 

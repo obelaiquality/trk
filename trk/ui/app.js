@@ -7,6 +7,7 @@ import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, 
 import { renderPanel, nextHintHtml } from './js/panel.js';
 import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
+import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
 const VIEW_NAMES = VIEWS.map((v) => v.id);
@@ -90,8 +91,28 @@ async function refresh() {
     else if (!S.offline) { S.offline = true; toast('Lost contact with the tracker server. Retrying.', { error: true }); }
   } finally { refreshing = false; if (again) { again = false; refresh(); } }
 }
+// A page left open keeps its old files after the server restarts. The stream names the version of the files first on every
+// connection; when it changes the page reloads (the route and the open panel are in the address), but never over the user's work.
+function renewBusy() {
+  if (inflight > 0 || S.layer || S.nextEdit) return true;                       // a write, a dialog or menu, the next-step editor
+  const on = document.activeElement; if (isTyping(on) && on.id !== 'filter-input') return true;
+  return [...document.querySelectorAll('#app textarea, #app input[type=text], #app input:not([type]), #app input[type=number], #app [contenteditable=true]')]
+    .some((f) => f.id !== 'filter-input' && (f.isContentEditable ? f.textContent : f.value || '').trim() !== '');  // unsaved text in a field
+}
+function renewNote(on) {
+  let el = document.getElementById('renew-note');
+  if (!on) { if (el) el.remove(); return; }
+  if (el) return;
+  el = document.createElement('div'); el.id = 'renew-note'; el.className = 'renew-note'; el.setAttribute('role', 'status');
+  el.innerHTML = '<span>This page has a new version</span><button type="button">Reload</button>';
+  el.querySelector('button').addEventListener('click', () => renew.reloadNow());
+  document.body.appendChild(el);
+}
+const renew = createRenew({ busy: renewBusy, reload: () => location.reload(), storage: sessionStorage, note: renewNote });
 function connectStream() {
   const es = new EventSource('/api/stream');
+  es.addEventListener('version', (e) => { try { renew.onVersion(JSON.parse(e.data).version); } catch { /* an event that is not ours */ } });
+  setInterval(() => renew.tick(), 2000);
   let t = null; es.addEventListener('change', () => { clearTimeout(t); t = setTimeout(refresh, 40); });
   es.onerror = () => { /* the browser reconnects on its own */ };
   setInterval(() => { if (!document.hidden) refresh(); }, 60000);
