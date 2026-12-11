@@ -2,6 +2,7 @@
 // A fact is {id, ts, part, kind, text, proof, picture, ws_id, replaced_by, retired_why}. Every stored word goes through esc().
 import { esc, shortDay, STATUS_LABEL } from './state.js';
 import { thumb, mediaSrc } from './md.js';
+import { foldPlan, planHtml, MAX_LINES } from './fold.js';
 
 export const KINDS = [['decided', 'Decided'], ['learned', 'Learned'], ['dropped', 'Tried and dropped']];
 const KIND_ONE = { decided: 'Decided', learned: 'Learned', dropped: 'Tried and dropped' };
@@ -18,7 +19,7 @@ const withPicture = (f) => !!f.picture && !!mediaSrc(f.picture);
 // ---- sidebar. Few parts, no groups: one line for each part. Groups (config part_groups): one line for each group with its count,
 // closed unless `open` holds it; its parts show under it. Many parts and no groups: one line, "Notes", that leads to the overview.
 // The round letter (n-ini) shows only in the narrow rail, where the names are hidden; the stylesheet decides.
-export const FLAT_MAX = 8;
+export const FLAT_MAX = MAX_LINES;
 const ARTICLES = new Set(['the', 'a', 'an']);
 export const initial = (name) => {
   const words = String(name ?? '').trim().split(/\s+/).filter(Boolean);
@@ -35,21 +36,16 @@ function partLine(p, cur, sub) {
 export function sidebarHtml(parts, current, o = {}) {
   if (!parts || !parts.length) return '';
   const cur = String(current ?? '').toLowerCase();
-  const groups = o.groups && o.groups.length ? o.groups : null; const open = o.open || new Set();
-  if (!groups && parts.length > FLAT_MAX) {
+  const byName = new Map(parts.map((p) => [p.name, p]));
+  const groups = o.groups && o.groups.length ? o.groups.map((g) => ({ ...g, items: g.parts.map((n) => byName.get(n)).filter(Boolean) })) : null;
+  const plan = foldPlan(parts, { groups, overview: true });
+  if (plan.overview) {
     const n = total(parts);
     return `<div class="sb-label">Notes</div><a class="sb-item" href="#/notes" title="Notes" aria-label="Notes, ${n} ${noteWord(n)}"${o.overview ? ' aria-current="page"' : ''}><span class="n-ini" aria-hidden="true">N</span><span class="t">Notes</span><span class="n num">${n}</span></a>`;
   }
   const label = `<a class="sb-label sb-label-link" href="#/notes" title="All notes">Notes</a>`;
-  if (!groups) return label + parts.map((p) => partLine(p, cur, false)).join('');
-  const byName = new Map(parts.map((p) => [p.name, p]));
-  const lines = groups.map((g) => {
-    const isOpen = open.has(g.name);
-    const kids = g.parts.map((n) => byName.get(n)).filter(Boolean);
-    return `<button type="button" class="sb-item sb-grp" data-act="note-group" data-ngroup="${esc(g.name)}" aria-expanded="${isOpen}" title="${esc(g.name)}" aria-label="${esc(g.name)}, ${Number(g.count) || 0} ${noteWord(g.count)}"><span class="n-chev" aria-hidden="true"></span><span class="n-ini" aria-hidden="true">${esc(initial(g.name))}</span><span class="t">${esc(g.name)}</span><span class="n num">${Number(g.count) || 0}</span></button>`
-      + (isOpen ? `<div class="sb-sub">${kids.map((p) => partLine(p, cur, true)).join('')}</div>` : '');
-  });
-  return label + lines.join('');
+  return label + planHtml(plan, { open: o.open || new Set(), lineHtml: (p, sub) => partLine(p, cur, sub), groupKey: (name) => name,
+    lead: (name) => `<span class="n-ini" aria-hidden="true">${esc(initial(name))}</span>`, count: (g) => g.count ?? total(g.items), unit: noteWord });
 }
 
 // ---- the overview page (#/notes): each group a small section, each part a row with its count and its newest fact

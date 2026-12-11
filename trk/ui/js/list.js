@@ -7,6 +7,7 @@ import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
+import { foldPlan, planHtml, groupHolding } from './fold.js';
 import { sidebarHtml as notesSidebar, pageHtml as notesHtml, overviewHtml, groupOf, notesEmpty } from './notes.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
@@ -131,17 +132,26 @@ export function renderSidebar() {
   const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}" aria-label="${esc(label)}${n ? ', ' + n : ''}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
   let html = `<div class="sb-head"><div class="sb-name"><span class="nm">${esc(CFG.product_name)}</span><button class="ibtn" data-act="sb" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}</button></div>
     <button class="sb-search" data-act="palette" aria-label="Search workstreams and add things" title="Search">${icon('search')}<span>Search or add</span></button></div><div class="sb-scroll">`;
-  html += `<div class="sb-label">Views</div>`;
-  for (const v of shownViews()) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
-  if (!isHidden(AUTOPILOT.title)) html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
-  if (!isHidden(PORTFOLIO.title)) html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
-  if (!isHidden('All workstreams')) html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
-  html += `<div class="sb-label">Categories</div>`;
-  const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])];
-  for (const c of cats) {
+  // each section is at most MAX_LINES lines (js/fold.js): a longer one keeps its first lines and folds the rest under one closed "More" line
+  const here0 = r.name === 'view' || r.name === 'cat' ? `${r.name}:${r.arg}` : r.name === 'autopilot' ? 'autopilot' : '';
+  const remember = () => { try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ } };
+  const section = (title, items) => {
+    const plan = foldPlan(items); const g = S.sbSeen !== here0 && here0 ? groupHolding(plan, here0) : null;
+    if (g && !S.noteGroups.has(title + ':' + g)) { S.noteGroups.add(title + ':' + g); remember(); }  // arriving at a folded line opens its group once; a click can close it again
+    return `<div class="sb-label">${title}</div>` + planHtml(plan, { open: S.noteGroups, lineHtml: (x, sub) => (sub ? x.html.replace('class="sb-item"', 'class="sb-item sb-sub-item"') : x.html), groupKey: (n) => title + ':' + n,
+      lead: () => icon('more'), count: (grp) => grp.items.reduce((n, x) => n + (Number(x.n) || 0), 0) });
+  };
+  const views = shownViews().map((v) => ({ key: 'view:' + v.id, n: viewCount(v.id), html: link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '') }));
+  if (!isHidden(AUTOPILOT.title)) views.push({ key: 'autopilot', n: apCount(), html: link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', '')) });
+  if (!isHidden(PORTFOLIO.title)) views.push({ key: 'view:portfolio', n: 0, html: link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio')) });
+  if (!isHidden('All workstreams')) { const n = [...S.ws.values()].filter(isLive).length; views.push({ key: 'view:all', n, html: link('#/view/all', 'all', 'All workstreams', n, '', cur('view', 'all')) }); }
+  html += section('Views', views);
+  const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
-    html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
-  }
+    return { key: 'cat:' + slug(c), n: list.length, html: link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`) };
+  });
+  html += section('Categories', cats);
+  S.sbSeen = here0;
   const here = r.name === 'notes' ? r.arg : '';
   if (here && S.noteSeen !== here) {  // arriving at a part opens its group once; a click can close it again
     S.noteSeen = here; const g = groupOf(S.notes.groups, here);

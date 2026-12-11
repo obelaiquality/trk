@@ -53,6 +53,7 @@ ui-check:
 	node trk/ui/renew-test.mjs
 	node trk/ui/notes-test.mjs
 	node trk/ui/notes-groups-test.mjs
+	node trk/ui/fold-test.mjs
 
 ci: test fuzz ui-check
 
