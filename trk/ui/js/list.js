@@ -1,7 +1,8 @@
 // Sidebar, list header, list body (keyed rows) and the non-list pages.
 import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
-import { mdInline } from './md.js';
+import { mdInline, withoutEmbeds } from './md.js';
+import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner, myAction, ageClass } from './rows.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
@@ -230,8 +231,9 @@ export function renderBody(model) {
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
   if (mode === 'log') return renderLog(body);
-  if (mode === 'ws' && body._sig && blockingEdit(body)) { S.panelDirty = true; return; }
+  if (mode === 'ws' && body._sig && (blockingEdit(body) || (body._ws === r.arg && playing(body)))) { S.panelDirty = true; return; }
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
+  body._ws = r.arg;
   if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); decorate(body); } }
 }
 
@@ -452,7 +454,7 @@ function paintLog(body) {
   win.style.top = from * 32 + 'px';
   win.innerHTML = flat.slice(from, to).map((e) => e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
-    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(e.text)}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
+    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }
 

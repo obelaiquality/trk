@@ -5,6 +5,7 @@ import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
 import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, currentModel, listName, isListRoute, applyCursorAttrs, pageTitle, viewCount, toggleBoardFold } from './js/list.js';
 import { renderPanel, nextHintHtml } from './js/panel.js';
+import { initMedia, openPicture } from './js/media.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
 const VIEW_NAMES = VIEWS.map((v) => v.id);
@@ -460,6 +461,7 @@ function onClick(e) {
     case 'tab': S.tab = Number(a.dataset.i); S.zone = 'panel'; renderAll(); break;
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
+    case 'lightbox': openPicture(a); break;
     case 'next-edit': startNextEdit(); break;
     case 'evref': goToEvent(Number(a.dataset.ev)); break;
     case 'tl-fields': S.tlAll = !S.tlAll; renderAll(); break;
@@ -629,6 +631,7 @@ function boot() {
   new ResizeObserver(() => growAll()).observe(document.body);
   document.addEventListener('contextmenu', onContextMenu);
   initDrag();
+  initMedia(() => { if (S.panelDirty) renderAll(); });
   initSidebarResize();
   document.addEventListener('click', onClick);
   document.addEventListener('pointerdown', (e) => { S.zone = e.target.closest('#panel') ? 'panel' : 'list'; });

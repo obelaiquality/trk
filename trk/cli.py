@@ -215,6 +215,11 @@ def root_dir():
     return os.path.dirname(db_path())
 
 
+def media_dirs():
+    """{name: folder} of the media folders: `media` next to the database, and those of the config key media_dirs."""
+    return dict({'media': os.path.join(root_dir(), 'media')}, **config()['media_dirs'])
+
+
 def config_path():
     p = CONFIG_FILE or os.environ.get('TRK_CONFIG')
     if p:
@@ -257,7 +262,8 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
+             'media_dirs'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -266,7 +272,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0,
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -284,6 +290,13 @@ def config():
             if not isinstance(v, bool):
                 raise TrkError('config: done_needs_proof must be true or false')
             cfg[k] = v
+            continue
+        if k == 'media_dirs':
+            import re
+            if not isinstance(v, dict) or not all(re.fullmatch('[a-z0-9-]{1,30}', n) and isinstance(d, str) and '\0' not in d
+                                                  and os.path.isabs(os.path.expanduser(d)) for n, d in v.items()):
+                raise TrkError('config: media_dirs must map names (a-z, 0-9 and -, at most 30) to absolute or ~ folder paths')
+            cfg[k] = {n: os.path.expanduser(d) for n, d in v.items()}
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -2657,6 +2670,7 @@ def lint_findings(db, today_s, draft_days=3):
         if age > draft_days:
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
+    missing_media(db, rows, add)
     for w in db.execute("SELECT w.id, "
                         "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
@@ -2665,6 +2679,21 @@ def lint_findings(db, today_s, draft_days=3):
             add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them'
                 % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's'))
     return out
+
+
+def missing_media(db, rows, add):
+    """Lint: an embed ![..](NAME/path) in the text of a live row that names no file. A web address is not an embed."""
+    from trk import media
+    texts = {w['id']: [w['problem'], w['outcome'], w['details'], w['next_step']] for w in rows}
+    for d in db.execute('SELECT ws_id, question, options, recommendation FROM decisions ORDER BY id'):
+        texts.get(d['ws_id'], []).extend(d[1:])
+    for e in db.execute("SELECT ws_id, text FROM events WHERE kind='note' AND instr(text, '![')>0 ORDER BY id"):
+        texts.get(e['ws_id'], []).append(e['text'])
+    dirs = media_dirs()
+    for wid, parts in texts.items():
+        for path in dict.fromkeys(p for t in parts for _, p in media.embeds(t)):
+            if not path.lower().startswith(('http://', 'https://')) and not media.find(path, dirs):
+                add('missing_media', 'ws %d' % wid, wid, 'no such picture or video: %s' % path)
 
 
 def cmd_lint(args):
@@ -3144,6 +3173,27 @@ def cmd_event(args):
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
     print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
+
+
+def cmd_attach(args):
+    pos, opts = parse(args, vals=('as', 'actor', 'session'))
+    if len(pos) != 3 or not is_id(pos[0]):
+        raise UsageError('usage: trk attach <id> <file> "<caption>" [--as NAME]')
+    from trk import media
+    wid, actor, session = int(pos[0]), *get_actor(opts)
+    caption = ' '.join(plain(pos[2]).replace('[', '(').replace(']', ')').split())[:300]
+    db = connect()
+    if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (wid,)).fetchone():
+        raise TrkError('workstream %s not found' % wid)
+    try:
+        name = media.store(pos[1], os.path.join(media_dirs()['media'], str(wid)), opts.get('as'))
+    except (OSError, ValueError) as e:
+        raise TrkError('attach %s: %s' % (pos[1], getattr(e, 'strerror', None) or e))
+    path = 'media/%d/%s' % (wid, name)
+    with Tx(db):
+        eid = add_event(db, wid, None, actor, session, 'note', '![%s](%s)' % (caption, path))
+        db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), wid))
+    print('ok %s %s' % (event_ref(eid), path))
 
 
 def cmd_nudge(args):
@@ -4416,6 +4466,8 @@ def serve(port, open_browser=False):
                         return self.send(200, fh.read(), ct)
                 if path == '/api/stream':
                     return self.stream()
+                if path == '/api/media':
+                    return self.media(urllib.parse.parse_qs(u.query).get('path', [''])[0])
                 db = connect()
                 try:
                     if path == '/api/board':
@@ -4453,6 +4505,53 @@ def serve(port, open_browser=False):
                 self.err(404, str(e))
             except (TrkError, sqlite3.Error, ValueError, OverflowError) as e:
                 self.err(400, str(e))
+
+        def media(self, path):
+            """One picture or video, in chunks. Safari plays a video only from a server that answers Range requests."""
+            from trk import media
+            real = media.find(path, media_dirs())
+            try:
+                f = open(real, 'rb') if real else None
+            except OSError:
+                f = None
+            if not f:
+                return self.err(404, 'not found')
+            with f:
+                st = os.fstat(f.fileno())
+                if st.st_size > media.MAX_BYTES:
+                    return self.err(413, 'file too large')
+                etag, size = '"%x-%x"' % (st.st_mtime_ns, st.st_size), st.st_size
+                if_range = self.headers.get('If-Range')
+                rng = media.byte_range(self.headers.get('Range'), size) if if_range in (None, etag) else None
+                code, start, end = 200, 0, size - 1
+                if self.headers.get('If-None-Match') == etag:
+                    code, end = 304, -1
+                elif rng is False:
+                    code, end = 416, -1
+                elif rng:
+                    code, (start, end) = 206, rng
+                self.send_response(code)
+                self.send_header('Content-Type', media.ctype(real))
+                if code != 304:
+                    self.send_header('Content-Length', str(end - start + 1))
+                if code in (206, 416):
+                    self.send_header('Content-Range', 'bytes %s/%d' % ('%d-%d' % (start, end) if rng else '*', size))
+                for k, v in dict(SECURITY_HEADERS, **{'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, max-age=0',
+                                                      'X-Content-Type-Options': 'nosniff'}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    f.seek(start)
+                    left = end - start + 1
+                    while left > 0:
+                        block = f.read(min(media.CHUNK, left))
+                        if not block:  # the file became shorter: the length that was promised cannot be met
+                            self.close_connection = True
+                            break
+                        self.wfile.write(block)
+                        left -= len(block)
+                except OSError:  # the browser closed the connection, or stopped reading (a paused video)
+                    self.close_connection = True
 
         def stream(self):
             with streams_lock:
@@ -4961,6 +5060,7 @@ def cmd_demo(args):
 USAGE = """usage: trk <command> [args]
   init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
+  attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
@@ -4980,7 +5080,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
             'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
-            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
+            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
 
 
 def main(argv=None):

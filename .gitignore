@@ -1,6 +1,7 @@
 tracker.db*
 trk.config.json
 drafts/
+media/
 .venv/
 mutants/
 __pycache__/

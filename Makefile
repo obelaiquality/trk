@@ -21,6 +21,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_proof.py'
 	$(PY) -m unittest discover -s tests -p 'test_due_group.py'
 	$(PY) -m unittest discover -s tests -p 'test_ui_port.py'
+	$(PY) -m unittest discover -s tests -p 'test_media.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
