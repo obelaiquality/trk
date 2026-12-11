@@ -95,8 +95,8 @@ class Base(unittest.TestCase):
 
 
 class Schema(Base):
-    def test_fresh_database_is_v10_with_both_tables(self):
-        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 10)
+    def test_fresh_database_is_v11_with_both_tables(self):
+        self.assertEqual(self.q('PRAGMA user_version')[0]['user_version'], 11)
         self.assertEqual(self.q('SELECT count(*) n FROM checks')[0]['n'], 0)
         self.assertEqual(self.q('SELECT count(*) n FROM misses')[0]['n'], 0)
 
@@ -130,10 +130,10 @@ class Schema(Base):
         self.refuse('schema is old', 'check', '1', 'ABC-1', 'state=open', 'via=x')
         out = self.ok('init')
         self.assertIn('was v9', out)
-        self.assertIn('schema v10', out)
+        self.assertIn('schema v11', out)
         self.assertEqual({t: self.q('SELECT count(*) n FROM %s' % t)[0]['n'] for t in before}, before)  # nothing lost
         self.assertEqual(self.q('SELECT count(*) n FROM checks')[0]['n'], 0)
-        self.assertIn('schema v10', self.ok('init'))               # idempotent
+        self.assertIn('schema v11', self.ok('init'))               # idempotent
         self.assertEqual(self.q('SELECT count(*) n FROM refs')[0]['n'], 2)
         # the upgraded file works, and an old ref reads as never checked
         self.assertEqual({r['ref'] for r in self.view('checks_due')}, {'ABC-1', 'D-1'})
