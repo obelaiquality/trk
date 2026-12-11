@@ -16,7 +16,9 @@ How trk's `draft` skill and `drafter` agent write messages for you. The goal: a 
    - words like "leverage", "seamless", "robust"
    - sets of three adjectives
    - a summary line at the end
-7. **Facts first.** Read the thread before drafting. State only what happened. Mark anything you inferred next to the draft (in your reply to the user), not in it.
+7. **Say who else you asked.** When two or more people get a message about the same thing, each one hears in one sentence what you asked the others.
+8. **Space.** One idea per paragraph, and an empty line between paragraphs that the reader can see in their tool.
+9. **Facts first.** Read the thread before drafting. State only what happened. Mark anything you inferred next to the draft (in your reply to the user), not in it.
 
 ## Example
 
@@ -42,6 +44,26 @@ Hi Sam and Lee, the integration is ready for a pilot. Which 5 or 6 users should 
 
 The "before" explains the integration and the approval step to the people who set both up, and it asks nothing. The "after" says what is new and asks once.
 
+## Example: two people, one topic
+
+To Sam:
+
+```
+Hi Sam, I've asked Lee to approve the change, so I can try it as soon as I'm in.
+
+Any luck with the test access? I just need the viewer role.
+```
+
+To Lee:
+
+```
+Hi Lee, I've made the changes you mentioned. I've asked Sam for test access, and I'll try it once I'm in.
+
+Could you take a look and approve it if you're happy?
+```
+
+Both know what the other was asked, and each has one thing to do. The `message` skill has the steps.
+
 ## Check list
 
 Run this on every draft before you show it:
@@ -50,6 +72,8 @@ Run this on every draft before you show it:
 - Does every sentence tell the reader something new?
 - Is there exactly one ask, at the end?
 - Is anything from rule 6 in it?
+- If others were asked too, does it say so?
+- Is there an empty line between paragraphs?
 
 ## Your own voice
 

@@ -419,6 +419,7 @@ The repo is set up for Claude Code. Open Claude Code in the folder and it picks 
 | `setup` | First run: create the database, write your config, optionally load the demo, start the UI. |
 | `status` | Build a short prioritised table from `needs_me`, `due_soon`, `waiting_on_others` and `drafts_pending`. |
 | `draft` | Write a message in your voice and register it as a draft, then wait for your approval. |
+| `message` | Make a message sound like you, say who else was asked, and keep the gaps between paragraphs. |
 | `sweep` | Read your connected tools for news and to-dos, merge them into one ingest file and apply it. |
 | `connect` | Choose which sources the sweep may read. Lists the servers in your session, shows how to add a missing one, tests each with one harmless read, and saves `sources_enabled` in the config. |
 | `autopilot` | One unattended pass: `trk usage-sync` and `trk tick`, read the enabled sources, write drafts for the nudges that are due, leave a digest. Modes: `tick`, `brief`, `wrap`, `weekly`. |
