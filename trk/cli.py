@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -57,6 +57,7 @@ ENUMS = {
     ('checks', 'verdict'): ['first', 'confirmed', 'changed', 'reopened'],
     ('misses', 'type'): ['already_done', 'missed_reply', 'stale_state', 'wrong_person', 'wrong_fact', 'other'],
     ('misses', 'caught_by'): ['user', 'check'],
+    ('facts', 'kind'): ['decided', 'learned', 'dropped'],
 }
 # Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
 # a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
@@ -81,7 +82,7 @@ TABLES = {
     'ref': ('refs', 'id'), 'refs': ('refs', 'id'),
 }
 ALL_TABLES = ['workstreams', 'items', 'messages', 'stakeholders', 'approvals', 'decisions', 'dependencies',
-              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'checks', 'misses', 'events', 'notes']
+              'sessions', 'runs', 'deploys', 'risks', 'commitments', 'suggestions', 'refs', 'checks', 'misses', 'facts', 'events', 'notes']
 DATE_COLS = {'started_on', 'target_date', 'last_activity', 'next_review', 'closed_on', 'parked_on', 'due',
              'last_contact', 'asked_on', 'decided_on', 'since', 'resolved_on', 'by_date', 'started', 'last_active',
              'snooze_until', 'next_chase'}
@@ -268,7 +269,7 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
-             'media_dirs', 'hide', 'story_required'}
+             'media_dirs', 'hide', 'story_required', 'parts'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -277,7 +278,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False,
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [],
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -307,6 +308,14 @@ def config():
             if not isinstance(v, list) or not all(isinstance(x, str) and x in HIDE_NAMES for x in v):
                 raise TrkError('config: hide must be a list of names of pages and tabs: %s' % ', '.join(HIDE_NAMES))
             cfg[k] = list(dict.fromkeys(v))
+            continue
+        if k == 'parts':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and '\0' not in x for x in v):
+                raise TrkError('config: parts must be a list of part names (it may be empty)')
+            names = [x.strip() for x in v]
+            if len({x.lower() for x in names}) != len(names):
+                raise TrkError('config: parts must not repeat a name (case does not count)')
+            cfg[k] = names
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -871,7 +880,26 @@ def ddl_v10(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix_misses_ws ON misses(ws_id)')
 
 
-MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10}
+FACT_BODY = "new.text||' '||coalesce(new.words,'')"
+FACT_IN_SEARCH = "INSERT INTO search(kind,ref,title,body) SELECT 'fact',CAST(new.id AS TEXT),new.part,%s WHERE new.replaced_by IS NULL AND new.retired_why IS NULL" % FACT_BODY
+
+
+def ddl_v11(db):
+    """v11: facts, small clean notes that outlive tasks (see docs/FACTS.md). One table, written only by trk fact, with no
+    events. Only a current fact (not replaced, not retired) is in the search index. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS facts(
+ id INTEGER PRIMARY KEY, ts %s, part TEXT NOT NULL, kind TEXT NOT NULL %s, text TEXT NOT NULL, words TEXT, proof TEXT NOT NULL,
+ picture TEXT, ws_id INTEGER REFERENCES workstreams(id), replaced_by INTEGER REFERENCES facts(id), retired_why TEXT,
+ actor TEXT, session_id TEXT)""" % (ts, chk('facts', 'kind')))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_facts_part ON facts(part)')
+    db.execute('CREATE TRIGGER IF NOT EXISTS tg_fact_ai AFTER INSERT ON facts BEGIN %s; END' % FACT_IN_SEARCH)
+    db.execute("CREATE TRIGGER IF NOT EXISTS tg_fact_au AFTER UPDATE OF part,text,words,replaced_by,retired_why ON facts BEGIN "
+               "DELETE FROM search WHERE kind='fact' AND ref=CAST(old.id AS TEXT); %s; END" % FACT_IN_SEARCH)
+
+
+MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
+              11: ddl_v11}
 
 
 def migrate(db):
@@ -1223,14 +1251,14 @@ TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
 # written only by trk check, ingest evidence with via and trk miss: not in TABLES, so trk add and trk set cannot reach them
-LOG_PK = {'checks': 'id', 'misses': 'id'}
+LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id'}
 
 
 def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
     """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
     actor = actor or default_actor()
     session = session or default_session()
-    pk = TABLES_PK[table]
+    pk = TABLES_PK.get(table) or LOG_PK[table]
     fields = clean_fields(db, table, fields)
     if pk in fields:
         raise TrkError('%s cannot be changed' % pk)
@@ -2690,6 +2718,9 @@ def lint_findings(db, today_s, draft_days=3):
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
     missing_media(db, rows, add)
+    from trk import facts
+    for part, n in facts.crowded_parts(db):
+        add('crowded_part', 'part %s' % part, None, 'part %s has %d current facts: merge some, or split the part' % (part, n))
     if config()['story_required']:
         missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
@@ -2973,10 +3004,37 @@ def fts_query(q):
     return ' '.join('"%s"*' % t for t in terms)
 
 
+SEARCH_ORDER = "CASE kind WHEN 'fact' THEN 0 WHEN 'event' THEN 2 ELSE 1 END, bm25(search, 0.0, 0.0, 1.0, 2.0)"
+SEARCH_SQL = ("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet FROM search "
+              "WHERE search MATCH ? ORDER BY " + SEARCH_ORDER + " LIMIT ?")
+
+
+def search_rows(db, match, limit):
+    """Rows for one FTS query; a query that FTS5 cannot read gives no rows (odd input never raises)."""
+    try:
+        return [dict(r) for r in db.execute(SEARCH_SQL, (match, limit))]
+    except sqlite3.OperationalError:
+        return []
+
+
 def do_search(db, q, limit=30):
-    rows = db.execute("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet FROM search "
-                      "WHERE search MATCH ? ORDER BY rank LIMIT ?", (fts_query(q), limit)).fetchall()
-    return [dict(r) for r in rows]
+    """The AND of all the words (as prefixes) first; then, to fill up, the OR of the content words (stopwords dropped)
+    in title and body. Facts first, events last, by bm25. Never raises on odd input."""
+    try:
+        rows = search_rows(db, fts_query(q), limit)
+    except TrkError:  # no words at all
+        return []
+    seen = {(r['kind'], r['ref']) for r in rows}
+    if len(rows) < limit:
+        from trk import facts
+        words = [w for w in facts.content_words(q) if len(w) <= 60][:12]
+        if len(words) > 1 or (words and not rows):
+            match = '{title body} : (%s)' % ' OR '.join('"%s"*' % w for w in words)
+            for r in search_rows(db, match, limit + len(rows)):
+                if (r['kind'], r['ref']) not in seen and len(rows) < limit:
+                    seen.add((r['kind'], r['ref']))
+                    rows.append(r)
+    return rows
 
 
 # ---------------------------------------------------------------- arg helpers / output
@@ -3702,12 +3760,15 @@ def cmd_q(args):
 
 
 def cmd_search(args):
-    pos, opts = parse(args, bools=('json',))
+    pos, opts = parse(args, vals=('limit',), bools=('json',))
     if not pos:
-        raise UsageError('usage: trk search "<text>"')
+        raise UsageError('usage: trk search "<text>" [--limit N] [--json]')
+    lim = opts.get('limit', '30')
+    if not (lim.isascii() and lim.isdigit() and 1 <= int(lim) <= 1000):
+        raise UsageError('--limit needs a whole number from 1 to 1000')
     db = connect()
     try:
-        rows = do_search(db, ' '.join(pos))
+        rows = do_search(db, ' '.join(pos), int(lim))
     except sqlite3.OperationalError as e:
         raise TrkError('search: %s' % e)
     if opts.get('json'):
@@ -3752,6 +3813,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
+        out['facts'] = []  # facts are private prose (text, proof, words): the redacted export has none
         out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
         out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
         for r in out['sessions']:
@@ -4125,7 +4187,7 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 @media(prefers-color-scheme:dark){body{background:#111;color:#ddd}code{background:#333}}</style></head><body>
 <h1>trk</h1><p>The UI (trk/ui/index.html) was not found. The API is live:</p><ul>
 <li><code>GET /api/board</code></li><li><code>GET /api/ws/&lt;id&gt;</code></li><li><code>GET /api/views/&lt;name&gt;</code></li>
-<li><code>GET /api/search?q=</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
+<li><code>GET /api/search?q=</code></li><li><code>GET /api/facts[?part=]</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
 <li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
 <li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
 <li><code>GET /api/roa</code>, <code>POST /api/roa/learn</code></li><li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
@@ -4634,6 +4696,9 @@ def serve(port, open_browser=False):
                         if code != 200:
                             return self.err(code, txt)
                         return self.jsend(200, {'path': urllib.parse.parse_qs(u.query)['path'][0], 'text': txt})
+                    if path == '/api/facts':
+                        from trk import facts
+                        return self.jsend(200, facts.api_facts(db, urllib.parse.parse_qs(u.query)))
                     if path == '/api/search':
                         q = urllib.parse.parse_qs(u.query).get('q', [''])[0]
                         if not q.strip():
@@ -5180,6 +5245,8 @@ def fill_demo(db):
     db.execute('INSERT OR REPLACE INTO notes(key, body, ord) VALUES(?,?,?)',
                ('about', '## About this board\n\nThis is synthetic demo data created by `trk demo`. Delete the database file to start fresh.', 1))
     db.execute("INSERT OR IGNORE INTO notes(key, body, ord) VALUES('tick_schedule', 'weekdays at 08:30', 95)")
+    from trk import facts
+    facts.demo_facts(db, [w(i) for i in range(1, 4)])
     return len(ws)
 
 
@@ -5214,7 +5281,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>"
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
@@ -5226,6 +5293,8 @@ USAGE = """usage: trk <command> [args]
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
   check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..] (save one direct read of a ref)
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
+  fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]
+  fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
@@ -5236,7 +5305,9 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
             'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
-            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses}
+            'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
+            'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
+            'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a)}
 
 
 def main(argv=None):
