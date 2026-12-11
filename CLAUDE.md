@@ -24,6 +24,7 @@ trk set <id> field=value ...                        also item:<id>, msg:<id>, ap
 trk done item:<id> "<reason>"
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history (kind reply closes the recipient's open message)
+trk attach <id> <file> "<caption>"                  show a picture or video on a row (copied into media/)
 trk nudge msg:<id> [--date YYYY-MM-DD]              record that you nudged a sent message (sends nothing)
 trk spec [<id>] [--json] [--validate]               OpenSpec progress for workstreams with a local repo (read only)
 trk work item:<id> [--print]                        start a Claude Code session on an item (linked by evidence)
@@ -31,10 +32,12 @@ trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
 trk doctor [--json]                                 check the setup: which board, schema, hook, last session
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk today [--json] [--max N]                        your top actions for today (overdue, due today, blocked on you, drafts, replies owed)
-trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, old drafts)
+trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, dependency circles, old drafts)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
-trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows
+trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
+trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
+trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk search "<text>"
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
@@ -54,6 +57,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 6. Check the board (`trk q needs_me`, then the last messages on the relevant connectors) before claiming a status or that something was "not sent".
 7. Do small tracker upkeep without asking (close finished items, fix a status, add a note). Ask before anything that reaches another person or removes data.
 8. Test each live row against the evidence, not only the sources (the row check in the `sweep` skill; `trk q review_rows`). `done` is delivered work; `closed` is superseded, dropped or taken over, with the reason in `status_reason`.
+9. Save every direct read: right after you read a ref at its source, run `trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>"`. A subagent's summary or a keyword search is not a check. Start a sweep or a status with `trk misses` and `trk q checks_due`. When the user corrects a claim you made, run `trk miss`.
 
 ## Delegation
 
@@ -61,7 +65,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 - Split work into independent pieces, one subagent each, launched in parallel in one message.
 - Every subagent returns a short structured result (ingest JSON, or a list of `{id, finding, source}`), or a file path. No long prose.
 - Agents in `.claude/agents/`: `sweep-reader` (haiku, read-only, returns ingest JSON), `tracker-clerk` (sonnet, applies changes with `./bin/trk` only), `drafter` (sonnet, writes drafts per `docs/COMMS-STYLE.md`, never sends), `triager` (opus, read-only judgement and review).
-- Skills in `.claude/skills/`: `status`, `sweep`, `draft`, `setup`, `autopilot` (unattended passes: tick, brief, wrap, weekly; see `docs/AUTOPILOT.md`), `spec` (OpenSpec status; see `docs/OPENSPEC.md`).
+- Skills in `.claude/skills/`: `status`, `sweep`, `draft`, `message` (human tone, who else was asked, paragraph spacing), `setup`, `autopilot` (unattended passes: tick, brief, wrap, weekly; see `docs/AUTOPILOT.md`), `spec` (OpenSpec status; see `docs/OPENSPEC.md`).
 
 ## Coordinate, do not do
 

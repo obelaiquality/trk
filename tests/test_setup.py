@@ -289,6 +289,14 @@ class TestPluginFiles(unittest.TestCase):
             self.assertTrue(os.path.isdir(d))
             self.assertTrue(any(os.path.isfile(os.path.join(d, n, 'SKILL.md')) for n in os.listdir(d)))
 
+    def test_skill_files_name_themselves(self):
+        d = os.path.join(ROOT, '.claude', 'skills')
+        for n in sorted(os.listdir(d)):
+            with open(os.path.join(d, n, 'SKILL.md'), encoding='utf-8') as f:
+                head = f.read().split('---')[1]
+            self.assertIn('\nname: ' + n + '\n', head)
+            self.assertIn('\ndescription: ', head)
+
     def test_marketplace(self):
         m = self.load('.claude-plugin', 'marketplace.json')
         self.assertEqual(set(m) >= {'name', 'owner', 'plugins'}, True)

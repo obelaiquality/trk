@@ -64,7 +64,7 @@ t('portfolio and score section escape stored text', () => {
 // a crafted database can hold text in an INTEGER column (no STRICT tables): a foreign id in an href must go through Number()
 t('no raw id in an href (review ui-3)', () => {
   const allowed = new Set(['w.id', 'href', 'Number(id)', 'Number(r.ws_id)', 'Number(e.ws_id)', 'escape(url)']);
-  for (const f of ['js/list.js', 'js/rows.js', 'js/panel.js', 'js/roa.js', 'js/md.js', 'js/ui.js', 'js/sidebar.js', 'app.js']) {
+  for (const f of ['js/list.js', 'js/rows.js', 'js/panel.js', 'js/roa.js', 'js/md.js', 'js/media.js', 'js/story.js', 'js/ui.js', 'js/sidebar.js', 'app.js']) {
     let src = '';
     try { src = readFileSync(join(here, f), 'utf8'); } catch { continue; }
     for (const mm of src.matchAll(/href="[^"]*\$\{([^}]*)\}/g)) {
