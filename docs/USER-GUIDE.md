@@ -64,6 +64,7 @@ A view is a saved query. Run one with `trk q <name>`. The app shows the same vie
 | `cost_by_ws` | Tokens, AI cost and days per workstream. |
 | `autopilot` | Open suggestions from `trk tick`, most urgent first. Snoozed ones are left out until their date. |
 | `checks_due` | Refs that are not settled (not `done` or `cancelled`) on live, unparked rows, whose last saved check is older than the limit for their kind, or that were never checked. Never-checked first, then oldest. Columns: `ref`, `kind`, `source`, `state`, `last_checked`, `age_days`, `limit_days`. The limit is 7 days unless the config key `check_days` says otherwise. Only a saved check counts (see [Saved checks](#saved-checks-and-recorded-misses)); a state set by hand or proposed by ingest without `via` does not. Command line only. |
+| `ready` | Live rows that nothing holds: no open dependency, and no person named in `waiting_on`. Ordered by priority, then `target_date` (none last), then id. Columns: `kind`, `id`, `ws_id`, `title`, `status`, `priority`, `target_date`, `next_step`. A dependency is open until `resolved_on` is set, or, when it names a `blocked_by_ws`, until that workstream is `done` or `closed`. |
 | `review_rows` | Live workstreams that need a row check (see [Row check](#row-check)). The `reason` column names each cause: `idle`, `items all closed`, `refs all closed`, `refs partly closed`, `ref not checked`, `next step unchanged`. `open_refs` lists the refs that are not closed. Snoozed rows are left out. Command line only for now: the app's sidebar does not list it. |
 
 "Me" is the name in your config (see below). A row matches when its owner, approver or waiting-on text contains that name.
@@ -122,8 +123,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 |---|---|
 | `trk init [--default]` | Create or upgrade the database in place. Safe to repeat. Records the board as the default tracker when none is set; `--default` replaces it. |
 | `trk demo [--force]` | Create the database if needed and fill it with invented sample work (13 workstreams, items, drafts, approvals, events, costs). Also writes three sample files to `drafts/`. Refused if the board already has workstreams, unless `--force`, which adds the sample rows again. |
-| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. |
-| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals and last 10 events. |
+| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
+| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. |
 | `trk q <view> [--json]` | Run a view (see Views above). |
 | `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
 | `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
@@ -140,7 +141,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
 | `trk export --json [--redact]` | The whole board as JSON on stdout, including `checks` and `misses`. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, draft file paths, ref URLs, and the free text of checks and misses (`via`, `claim`, `truth`). |
-| `trk ui [--port 7317] [--open] [--url]` | Serve the app on 127.0.0.1. `--url` prints the sign-in link and exits. |
+| `trk ui [--port N] [--open] [--url]` | Serve the app on 127.0.0.1. Without `--port` it takes 7317, or the next free port when another board is open there. `--url` prints the sign-in link and exits. |
 | `trk tick [--dry-run] [--json] [--record]` | Check the board and refresh the suggestions (see [Autopilot](#autopilot)). `--dry-run` shows what it would do and writes nothing. `--record` also stores the current UTC time in the note `autopilot.last_run`; `--json` includes `last_run` (that note, or null) and `sources_enabled` (from the config, or null). |
 | `trk route <class or text> [--pri P1] [--attempt N] [--json]` | Which Claude model should do a job (see [Model routing and cost](#model-routing-and-cost)). |
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
@@ -229,7 +230,9 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "roa_hour_value": 100,
   "roa_budget_hours": 20,
   "roa_hurdle": 1.0,
-  "check_days": {"default": 7, "change": 2}
+  "check_days": {"default": 7, "change": 2},
+  "done_needs_proof": true,
+  "due_group_min": 3
 }
 ```
 
@@ -248,6 +251,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
 | `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
+| `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
+| `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
@@ -272,11 +277,21 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 
 - `multi_date_next_step`: a live workstream whose `next_step` names more than one distinct date (`2026-12-03`, `3 Dec`, `Thu 4 Dec`, `Dec 4`). Times such as 11:14 do not count, and the same date written twice counts once. Move the history to events (`trk event`, then `trk timeline`) and keep one action.
 - `past_target`: a live workstream whose `target_date` has passed.
-- `waiting_no_chase`: a live workstream with status `waiting` and no chase date. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
+- `waiting_no_chase`: a live workstream with status `waiting`, a name in `waiting_on` and no chase date. A waiting row with no name waits on no person and is not flagged. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
+- `dependency_circle`: live rows whose open dependencies lead back to themselves (A waits on B, B waits on A, or a row waits on itself). One finding per circle, naming its rows. None of them can start until one dependency is resolved.
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 
 Text output is a table of rule, ref and detail with a count line, or `(none)` when the board is clean. `--json` prints a list of `{rule, ref, ws_id, detail}`.
+
+## Proof before done
+
+With `"done_needs_proof": true` in the config, a workstream can become `done` only when one of these holds:
+
+- it has at least one ref whose newest saved check (see [Saved checks](#saved-checks-and-recorded-misses)) says `done`, and no ref on the row is still unsettled (settled means `done` or `cancelled`); or
+- it has a decision on that row with status `decided` and a non-empty `quote`.
+
+`closed` (dropped, superseded) and items are not gated, and a row that is already `done` can still be edited. A new workstream cannot start as `done` either. The refusal says what is missing and the command that gives it, for example: `trk check 7 ABC-1 state="<its word>" via="<how you read it>"` or `trk add decision 7 question="<what>" status=decided quote="<their words>"`. The gate sits behind every write, so `trk set`, `trk done`, `trk ingest` and the web app all meet it. A state set by hand with `trk set ref:N` is not a saved check. `trk demo` is not gated.
 
 ## Autopilot
 
@@ -285,7 +300,7 @@ Text output is a table of rule, ref and detail with a count line, or `(none)` wh
 | Kind | Raised when |
 |---|---|
 | `stale` | A live workstream has had no activity for more than 5 working days |
-| `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed |
+| `due_soon`, `overdue` | A target date or item due date is within 2 working days, or has passed. With the config key `due_group_min`, workstreams of one category on one target date make a single `due_soon` suggestion once there are that many |
 | `blocker` | A workstream is blocked |
 | `waiting_too_long` | Waiting on someone else for 2 working days or more (this and the nudge kinds draft a message) |
 | `nudge_due` | A sent message expects a reply, its `next_chase` date has come, and fewer than 3 nudges went out. Messages with no `next_chase` (sent before schema 9) use the old rule: no reply for 2 working days, and the last nudge 3 working days ago or more |
@@ -450,7 +465,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours` and `roa_hurdle`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof` and `due_group_min`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 

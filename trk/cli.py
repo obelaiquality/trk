@@ -5,6 +5,7 @@ import sqlite3, sys, json, os, time
 SCHEMA_VERSION = 10
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
+UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
 FILE_DIRS = ('drafts', 'notes', 'docs')  # folders (next to the database) that /api/file may read
 
@@ -108,6 +109,9 @@ CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'dia
 # notes keys that hold settings or caches, not prose: render skips them
 SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run', 'roa')
 HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
+# An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
+# Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+OPEN_DEP_SQL = "(COALESCE(d.resolved_on,'')='' AND (d.blocked_by_ws IS NULL OR COALESCE(bw.status,'') NOT IN ('done','closed')))"
 
 
 # ---------------------------------------------------------------- paths and config
@@ -253,7 +257,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -262,7 +266,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [],
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0,
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -275,6 +279,16 @@ def config():
             continue
         if k == 'sources':
             cfg['sources'], cfg['source_defs'] = parse_sources(v)
+            continue
+        if k == 'done_needs_proof':
+            if not isinstance(v, bool):
+                raise TrkError('config: done_needs_proof must be true or false')
+            cfg[k] = v
+            continue
+        if k == 'due_group_min':
+            if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
+                raise TrkError('config: due_group_min must be 0 (off) or a whole number of at least 2')
+            cfg[k] = v
             continue
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e9:
@@ -1104,7 +1118,27 @@ def reply_closed_note(ids):
     return ' (closed %s as replied)' % ', '.join('msg:%d' % i for i in ids) if ids else ''
 
 
-def create_row(db, table, fields, actor=None, session=None, event=True):
+def require_proof(db, ws_id):
+    """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
+    ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
+    still unsettled, or a decided decision on the row with a quote. ws_id is None for a row that does not exist yet."""
+    if ws_id is None:
+        raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
+                       '(or record the user\'s decision: trk add decision <id> question="<what>" status=decided quote="<their words>")')
+    refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
+                      'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
+    open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
+    if not open_refs and any(r['last_check'] == 'done' for r in refs):
+        return
+    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
+        return
+    what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
+    raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
+                   '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
+                   % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
+
+
+def create_row(db, table, fields, actor=None, session=None, event=True, proof=True):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
     session = session or default_session()
@@ -1115,6 +1149,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
             raise TrkError('title is required')
         fields.setdefault('last_activity', today())
         fields.setdefault('owner', me(db))
+        if fields.get('status') == 'done' and proof and config()['done_needs_proof']:
+            require_proof(db, None)
         if fields.get('status') in ('done', 'closed') and not fields.get('closed_on'):
             fields['closed_on'] = today()
     elif table == 'items':
@@ -1183,6 +1219,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
+            if fields['status'] == 'done' and config()['done_needs_proof']:
+                require_proof(db, rid)
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
     elif table == 'refs' and fields.get('state'):
@@ -1391,6 +1429,14 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
+    # ready: live rows that nothing holds: no open dependency, and waiting_on names no one.
+    V['ready'] = ("""
+SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
+ w.target_date AS target_date, w.next_step AS next_step
+FROM workstreams w WHERE NOT %s
+ AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
+ AND trim(COALESCE(w.waiting_on,''))=''
+ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
     V['waiting_on_others'] = ("""
 SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, w.waiting_on AS waiting_on, COALESCE(w.priority,'P3') AS priority, w.last_activity AS last_activity
 FROM workstreams w WHERE w.status IN ('waiting','blocked') AND w.parked=0 AND w.waiting_on IS NOT NULL AND w.waiting_on NOT LIKE :me_like ESCAPE '\\'
@@ -1529,6 +1575,13 @@ def collect_suggestions(db, today_s, cfg):
                         title=title, detail=detail, action=action, route_model=route, comms=comms)
 
     cut = workday_after(today_s, cfg['due_soon_days'])
+    # Config due_group_min: that many live rows of one category on one target date make one due_soon suggestion, not one each.
+    groups, gmin = {}, config()['due_group_min']
+    if gmin:
+        for w in wsr.values():
+            if not hidden(w) and w['target_date'] and today_s <= w['target_date'] <= cut:
+                groups.setdefault((w['target_date'], w['category'] or ''), []).append(w)
+        groups = {k: v for k, v in groups.items() if len(v) >= gmin}
     for w in wsr.values():
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
             if hidden(w):
@@ -1544,7 +1597,7 @@ def collect_suggestions(db, today_s, cfg):
                 if td < today_s:
                     add('overdue', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s has passed' % td,
                         'Re-plan or close it; set a new target date', 'sonnet')
-                elif td <= cut:
+                elif td <= cut and (td, w['category'] or '') not in groups:
                     add('due_soon', 'workstreams', w['id'], w['id'], w['title'], 'Target date %s (%s)' % (td, 'today' if td == today_s else wdays(workdays_between(today_s, td))),
                         'Confirm it lands, or move the date', 'sonnet')
             if w['status'] == 'blocked' and not snoozed:
@@ -1557,6 +1610,11 @@ def collect_suggestions(db, today_s, cfg):
                     'Draft a nudge to %s' % wo, 'sonnet', comms=1)
         except (ValueError, TypeError, IndexError):
             continue
+
+    for (td, cat), rows in sorted(groups.items()):
+        names = ', '.join(w['title'] for w in rows[:5]) + ('' if len(rows) <= 5 else ' and %d more' % (len(rows) - 5))
+        add('due_soon', 'workstreams', 'group:%s:%s' % (td, cat), None, '%d rows are due %s: %s' % (len(rows), td, cat or 'no category'),
+            names, 'Confirm they land, or move the dates', 'sonnet')
 
     for i in db.execute("SELECT * FROM items WHERE status IN ('open','waiting') AND due IS NOT NULL"):
         try:  # one bad row (a crafted or legacy date) must not stop the whole tick
@@ -2536,6 +2594,35 @@ def date_tokens(text):
     return out
 
 
+def dependency_circles(db):
+    """Circles among open dependencies on live rows: a list of [(id, title), ...], each sorted by id, one per circle.
+    A row that waits on itself is a circle of one. Walks each row's own reach once: no recursion, so no endless loop."""
+    edges, titles = {}, {}
+    for r in db.execute("SELECT d.ws_id, d.blocked_by_ws, w.title FROM dependencies d JOIN workstreams w ON w.id=d.ws_id "
+                        "LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE %s AND d.blocked_by_ws IS NOT NULL "
+                        "AND w.status NOT IN ('done','closed')" % OPEN_DEP_SQL):
+        edges.setdefault(r['ws_id'], set()).add(r['blocked_by_ws'])
+        titles[r['ws_id']] = r['title']
+
+    def reach(start):
+        seen, todo = set(), list(edges.get(start, ()))
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo.extend(edges.get(n, ()))
+        return seen
+    reached = {n: reach(n) for n in edges}
+    out, used = [], set()
+    for n in sorted(edges):
+        if n in used or n not in reached[n]:
+            continue
+        ring = sorted(m for m in reached[n] if m in reached and n in reached[m])
+        used.update(ring)
+        out.append([(m, titles[m]) for m in ring])
+    return out
+
+
 def lint_findings(db, today_s, draft_days=3):
     """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
@@ -2554,9 +2641,12 @@ def lint_findings(db, today_s, draft_days=3):
     chased = {r[0] for r in db.execute("SELECT DISTINCT ws_id FROM messages WHERE status='sent' AND reply_at IS NULL "
                                        "AND expects_reply=1 AND next_chase>=? AND ws_id IS NOT NULL", (today_s,))}
     for w in rows:  # a chase date is next_review, or the next_chase of an open sent message on the row
-        if w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s) and w['id'] not in chased:
-            add('waiting_no_chase', 'ws %d' % w['id'], w['id'],
-                'waiting on %s with no chase date: set next_review' % ((w['waiting_on'] or '').strip() or 'someone'))
+        who = (w['waiting_on'] or '').strip()  # no name: the row waits on no person, so there is nobody to chase
+        if who and w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s) and w['id'] not in chased:
+            add('waiting_no_chase', 'ws %d' % w['id'], w['id'], 'waiting on %s with no chase date: set next_review' % who)
+    for ids in dependency_circles(db):
+        names = ['#%d %s' % (i, plain(trunc(t, 40))) for i, t in ids]
+        add('dependency_circle', 'ws %d' % ids[0][0], ids[0][0], 'these rows wait on each other, so none can start: %s' % ', '.join(names))
     for m in db.execute("SELECT m.* FROM messages m LEFT JOIN workstreams w ON w.id=m.ws_id WHERE m.status='draft' AND (w.id IS NULL OR %s) "
                         "ORDER BY m.id" % live):
         created = (m['created_at'] or '')[:10]
@@ -3342,6 +3432,29 @@ def cmd_timeline(args):
 DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
 
 
+def open_dependencies(db, ws_id=None):
+    """{ws_id: [open dependency rows]} (see OPEN_DEP_SQL), each with the blocking row's title and status. Read only."""
+    sql = ('SELECT d.id, d.ws_id, d.item_id, d.blocked_by_ws, bw.title AS blocked_by_ws_title, bw.status AS blocked_by_ws_status, '
+           'd.blocked_by_person, d.blocked_by_text, d.since, d.type FROM dependencies d '
+           'LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE %s' % OPEN_DEP_SQL)
+    out = {}
+    for r in db.execute(sql + (' AND d.ws_id=?' if ws_id is not None else '') + ' ORDER BY d.ws_id, d.id', (ws_id,) if ws_id is not None else ()):
+        out.setdefault(r['ws_id'], []).append({k: r[k] for k in r.keys() if k != 'ws_id'})
+    return out
+
+
+def blocker_text(dep):
+    """One line for an open dependency: who or what holds the row."""
+    who = []
+    if dep['blocked_by_ws'] is not None:
+        who.append('ws #%d %s [%s]' % (dep['blocked_by_ws'], plain(trunc(dep['blocked_by_ws_title'], 50)), dep['blocked_by_ws_status']))
+    if dep['blocked_by_person']:
+        who.append(plain(dep['blocked_by_person']))
+    if dep['blocked_by_text']:
+        who.append(plain(trunc(dep['blocked_by_text'], 90)))
+    return '%s%s' % (' / '.join(who) or '(no detail)', (' since ' + dep['since']) if dep['since'] else '')
+
+
 def cmd_ls(args):
     pos, opts = parse(args, vals=('cat', 'status', 'pri'), bools=('all', 'json'))
     db = connect()
@@ -3359,13 +3472,18 @@ def cmd_ls(args):
         p.append(opts['pri'])
     rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
                       'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
+    deps = open_dependencies(db)
     if opts.get('json'):
-        return jprint([dict(r) for r in rows])
+        return jprint([dict(r, blocked_by=deps.get(r['id'], [])) for r in rows])
     tty = sys.stdout.isatty()
     print('%3s %-2s   %-52s %-11s %-18s %s' % ('id', 'pr', 'title', 'status', 'waiting on', 'last'))
     for r in rows:
         dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
-        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, trunc(r['title'], 52), plain(r['status']),
+        title = trunc(r['title'], 52)
+        if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
+            tag = ' [dep %d]' % len(deps[r['id']])
+            title = trunc(r['title'], 52 - len(tag)) + tag
+        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['status']),
                                                   trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
 
 
@@ -3379,6 +3497,7 @@ def show_data(db, wid):
     d['stakeholders'] = [dict(r) for r in db.execute('SELECT * FROM stakeholders WHERE ws_id=? ORDER BY id', (wid,))]
     d['approvals'] = [dict(r) for r in db.execute('SELECT * FROM approvals WHERE ws_id=? ORDER BY id', (wid,))]
     d['events'] = [dict(r) for r in db.execute('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 10', (wid,))]
+    d['blocked_by'] = open_dependencies(db, wid).get(wid, [])
     return d
 
 
@@ -3409,6 +3528,10 @@ def cmd_show(args):
     print('Approvals (%d)' % len(d['approvals']))
     for a in d['approvals']:
         print('  #%d %s: %s [%s]' % (a['id'], plain(a['approver']), trunc(a['item'], 80), a['status']))
+    if d['blocked_by']:
+        print('Blocked by (%d)' % len(d['blocked_by']))
+        for b in d['blocked_by']:
+            print('  dep:%d %s' % (b['id'], blocker_text(b)))
     refs = [dict(r) for r in db.execute('SELECT * FROM refs WHERE ws_id=? ORDER BY id', (w['id'],))]
     if refs:
         print('Refs (%d)' % len(refs))
@@ -4174,8 +4297,9 @@ def ui_url(port, token):
 
 
 def serve(port, open_browser=False):
+    """Port 0: the first free one from UI_PORT on, so that a second board can be open beside the first."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-    import urllib.parse, mimetypes, hmac, threading
+    import errno, urllib.parse, mimetypes, hmac, threading
     ui_dir = UI_DIR
     token = ui_token()
     streams = {'n': 0}
@@ -4485,7 +4609,17 @@ def serve(port, open_browser=False):
 
         do_DELETE = do_PUT
 
-    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+    named = port
+    for port in [named] if named else range(UI_PORT, UI_PORT + UI_PORTS):
+        try:
+            srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+            break
+        except OSError as ex:
+            if ex.errno != errno.EADDRINUSE:
+                raise
+    else:
+        raise TrkError('port %d is in use: leave out --port to get a free one' % named if named else
+                       'ports %d to %d are in use: name a free one with --port' % (UI_PORT, UI_PORT + UI_PORTS - 1))
     srv.daemon_threads = True
     p = srv.server_address[1]
     url = ui_url(p, token)
@@ -4571,12 +4705,12 @@ def cmd_learn(args):
 def cmd_ui(args):
     pos, opts = parse(args, vals=('port',), bools=('open', 'url'))
     try:
-        port = int(opts.get('port', 7317))
+        port = int(opts.get('port', 0))
     except ValueError:
         raise UsageError('--port must be a number')
     connect().close()
     if opts.get('url'):
-        print(ui_url(port, ui_token()))
+        print(ui_url(port or UI_PORT, ui_token()))
         return
     serve(port, opts.get('open'))
 
@@ -4615,7 +4749,7 @@ def fill_demo(db):
     chn, dym = cfg['channels'], cfg['deploy_methods']
     C = lambda i: cats[i % len(cats)]
     A = 'demo'
-    mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1')
+    mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1', proof=False)  # sample rows are not real work
     D = add_days
     ws_defs = [
         # category index, title, status, priority, health, confidence, waiting_on, next_step, extra
@@ -4830,7 +4964,7 @@ USAGE = """usage: trk <command> [args]
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
-  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
+  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
@@ -4838,7 +4972,7 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,

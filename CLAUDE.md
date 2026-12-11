@@ -31,10 +31,10 @@ trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
 trk doctor [--json]                                 check the setup: which board, schema, hook, last session
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk today [--json] [--max N]                        your top actions for today (overdue, due today, blocked on you, drafts, replies owed)
-trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, old drafts)
+trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, dependency circles, old drafts)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
-trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due
+trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk search "<text>"
