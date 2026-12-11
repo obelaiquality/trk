@@ -5,6 +5,7 @@
 - [Command reference](#command-reference)
 - [Config file](#config-file)
 - [Autopilot](#autopilot)
+- [Check before you ask](#check-before-you-ask)
 - [Model routing and cost](#model-routing-and-cost)
 - [Working with Claude Code](#working-with-claude-code)
 - [Optional connectors](#optional-connectors)
@@ -427,6 +428,27 @@ A newer sent message to the same person on the same row supersedes the older one
 A reply closes the message. Add the reply as an event of kind `reply` (`trk event 4 "Sam replied: ok" --kind reply`, ingest, or `POST /api/events`). Every sent message on that row, with no reply yet, that expects a reply and was sent before the event, whose recipient the text names, is set to `replied` with `reply_at` and a `reply_summary`. A name matches as a whole word, in any case: the full `to_person`, or its first word when that has 3 or more letters ("Sam" matches "Sam replied" and not "Samuel"; "Al" matches "Al" and not "Also"). `trk event` prints what it closed: `ok e88 (closed msg:7 as replied)`. The tick also skips a message when an earlier reply event on its row names the recipient, so replies logged before this check do not cause nudges.
 
 **Next step and dates.** `next_step` holds only the next action, its owner and its due date, for example "Sam: review the draft by Thu 4 Dec". It is never a history log. What happened goes into events, one per fact, each starting with its date: `trk event 4 "Tue 2 Dec: draft shared with the team"`. When a sweep finds a `next_step` with more than one dated clause, it moves the old clauses into events and keeps only the current action. In text, write dates as "Thu 4 Dec", with a time and its zone only when the time matters ("Thu 4 Dec 14:00 SAST"). Date fields (`due`, `target_date`, `next_review`) take ISO dates (`2026-12-04`).
+
+## Check before you ask
+
+Before Claude drafts an ask to another person, it checks each item itself. It uses the access it already has:
+
+- read-only CLI or API reads;
+- an eligible just-in-time read-only role, only when you asked it to use one (the least role, for the shortest time, with a read-only reason);
+- the admin portal in a browser;
+- the infrastructure-as-code or platform repo that may already hold the account or setting;
+- the tracker history and the thread itself.
+
+What follows:
+
+1. An ask that is already done, or that Claude can answer itself, is dropped. The evidence goes in the draft's notes (an event on the row), not in the message.
+2. If the check finds a fix to your own work (for example your own open pull request has open review points), Claude fixes it before asking anyone to review it, or the ask says the fixes follow.
+3. One message per person. All open asks to that person go into one short message. The older drafts get the message status `superseded` (`trk set msg:<id> status=superseded`; the same status is set automatically when a newer message to the same person on the same row is sent).
+4. The message has a polite opener, each ask in one line with the reason, the exact identifiers the receiver needs to act (names and IDs), and a closing offer. No internal evidence and no extra asks.
+5. A step that depends on the first answer goes in the notes as a later follow-up, not in this message.
+6. After you send it: the old drafts are marked `superseded`, a chase date is set (`next_chase`), and you delete the stale drafts in your own mail client. trk never deletes them for you.
+
+The `draft` skill holds the full rule. The `sweep` and `autopilot` skills point to it.
 
 ## Model routing and cost
 

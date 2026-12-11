@@ -89,4 +89,4 @@ Apply or propose:
 - A `next_step` with more than one dated clause holds history. Move each old clause into its own event (with its date), then keep only the current action: `trk set <id> next_step="..."`.
 - Dates in text: "Thu 4 Dec". Add a time with its zone only when the time matters: "Thu 4 Dec 14:00 SAST". Date fields (`due`, `target_date`, `next_review`) take ISO dates: `2026-12-04`.
 
-Rules: each fact must carry its source (put it in the event text, the evidence or the item `source`). If two sources disagree, record both and ask. Never turn a sweep finding into a sent message; replies go through the `draft` skill and need approval.
+Rules: each fact must carry its source (put it in the event text, the evidence or the item `source`). If two sources disagree, record both and ask. Never turn a sweep finding into a sent message; replies go through the `draft` skill and need approval. Before you propose an ask to another person, check it yourself first ("Check before you ask" in the `draft` skill): an ask that is already done, or that read-only access can answer, is not raised.

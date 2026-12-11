@@ -15,6 +15,7 @@
 
 Upgrade: run `trk init` once on an existing database (schema 7 to 11). Until then the commands and the hook refuse to run.
 
+- Docs: a "check before you ask" rule for drafts and sweeps. The `draft` skill (and the `drafter` agent) verify each item with read-only access first, drop asks that are done, send one message per person, and mark older drafts `superseded`. The `sweep` and `autopilot` skills point to it; see the user guide. No schema or config change (the `superseded` message status already exists).
 - Pictures and videos: `![caption](NAME/path.png)` alone on a line shows as a picture, from `media/` next to the database or a folder of the new config key `media_dirs`. New command `trk attach`, new `GET /api/media`, new lint rule `missing_media`. The first picture of a row is its cover on the board and in the lists.
 - The story of a row first: its Overview starts with an open question that you answer with one click (`PATCH /api/decisions/<id>`), then the problem, the pictures, the long text and the outcome; in the panel the empty properties fold away. A workstream that waits on you with an open decision is in `needs_me` at any priority. Titles and last events are no longer cut off.
 - Not clear: a button on a row and the view `trk q unclear`, so that a reader can say what they do not follow.
