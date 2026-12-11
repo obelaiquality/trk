@@ -5,6 +5,7 @@ import sqlite3, sys, json, os, time
 SCHEMA_VERSION = 10
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
+UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ui')
 FILE_DIRS = ('drafts', 'notes', 'docs')  # folders (next to the database) that /api/file may read
 
@@ -4296,8 +4297,9 @@ def ui_url(port, token):
 
 
 def serve(port, open_browser=False):
+    """Port 0: the first free one from UI_PORT on, so that a second board can be open beside the first."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-    import urllib.parse, mimetypes, hmac, threading
+    import errno, urllib.parse, mimetypes, hmac, threading
     ui_dir = UI_DIR
     token = ui_token()
     streams = {'n': 0}
@@ -4607,7 +4609,17 @@ def serve(port, open_browser=False):
 
         do_DELETE = do_PUT
 
-    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+    named = port
+    for port in [named] if named else range(UI_PORT, UI_PORT + UI_PORTS):
+        try:
+            srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+            break
+        except OSError as ex:
+            if ex.errno != errno.EADDRINUSE:
+                raise
+    else:
+        raise TrkError('port %d is in use: leave out --port to get a free one' % named if named else
+                       'ports %d to %d are in use: name a free one with --port' % (UI_PORT, UI_PORT + UI_PORTS - 1))
     srv.daemon_threads = True
     p = srv.server_address[1]
     url = ui_url(p, token)
@@ -4693,12 +4705,12 @@ def cmd_learn(args):
 def cmd_ui(args):
     pos, opts = parse(args, vals=('port',), bools=('open', 'url'))
     try:
-        port = int(opts.get('port', 7317))
+        port = int(opts.get('port', 0))
     except ValueError:
         raise UsageError('--port must be a number')
     connect().close()
     if opts.get('url'):
-        print(ui_url(port, ui_token()))
+        print(ui_url(port or UI_PORT, ui_token()))
         return
     serve(port, opts.get('open'))
 
@@ -4952,7 +4964,7 @@ USAGE = """usage: trk <command> [args]
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
-  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port 7317] [--open] [--url] | stats
+  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>

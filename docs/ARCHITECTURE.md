@@ -94,7 +94,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 
 ## HTTP API (`trk ui`)
 
-`ThreadingHTTPServer` from the standard library, bound to 127.0.0.1. Default port 7317.
+`ThreadingHTTPServer` from the standard library, bound to 127.0.0.1. Default port: the first free one from 7317 on.
 
 | Request | Returns |
 |---|---|
