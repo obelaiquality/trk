@@ -5,7 +5,7 @@ globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, unclearNotes, unclearHtml, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
-const { viewModel, groupings, shownViews, boardCols, boardGroup } = await import('./js/list.js');
+const { viewModel, groupings, shownViews, boardCols, boardGroup, viewCount } = await import('./js/list.js');
 const { S, applyConfig } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
@@ -113,6 +113,16 @@ t('an open question puts its row under Decide, also when an item of the row is i
   S.viewRows.needs_me = [{ kind: 'item', id: 7, ws_id: 1, title: 'Call the shop', detail: 'todo', due: '2026-12-03' }, { kind: 'ws', id: 1, ws_id: 1 }, { kind: 'ws', id: 2, ws_id: 2 }];
   assert.deepEqual(viewModel('needs_me').groups.map((g) => [g.label, g.rows.map((r) => r.text)]), [['Decide', ['Wall']], ['Due soon', ['Call the shop']], ['Blocked on you', ['Door']]]);
   S.viewRows.needs_me = [];
+});
+t('Needs me counts a row the server lists when its review date is tomorrow (one window, the server\'s)', () => {
+  const day = (n) => { const d = new Date(S.today + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  S.ws.clear(); S.ws.set(1, { id: 1, title: 'Wall', status: 'waiting', waiting_on: 'Alex', question: 'Which tiles?', next_review: day(1) });
+  S.viewRows.needs_me = [{ kind: 'ws', id: 1, ws_id: 1 }];
+  S.board = { needs_cut: day(2) };
+  assert.equal(viewCount('needs_me'), 1); assert.equal(viewModel('needs_me').snoozed, 0);
+  S.ws.get(1).next_review = day(3);  // past the server's window: the server would not list it, and the page agrees
+  assert.equal(viewCount('needs_me'), 0);
+  S.board = null; S.viewRows.needs_me = [];
 });
 t('not clear, until it is cleared', () => {
   const ev = [{ id: 3, kind: 'note', text: 'Not clear: <b>three</b>' }, { id: 1, kind: 'note', text: 'Not clear: one' }, { id: 2, kind: 'note', text: 'Cleared: one' }, { id: 4, kind: 'status', text: 'Not clear: no' }];

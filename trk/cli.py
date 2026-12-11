@@ -4308,7 +4308,7 @@ def api_board(db):
     vnames = ('needs_me', 'my_backlog', 'due_soon', 'stale', 'drafts_pending', 'sent_no_reply', 'approvals_pending', 'autopilot')
     return {'workstreams': wss,
             'counts': {'by_status': count('status'), 'by_category': count('category'), 'by_priority': count('priority')},
-            'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(),
+            'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(), 'needs_cut': add_workdays(2),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
             'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
                            **({'hide': cfg['hide']} if cfg['hide'] else {}))}

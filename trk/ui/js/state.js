@@ -209,7 +209,8 @@ export function waitChips(w, max = 2) {
   const more = rest.length ? `<span class="chipt more${hot ? ' bad' : ''}" title="${esc(rest.join(', '))}">+${rest.length}</span>` : '';
   return `<span class="chips" title="${esc(waitTitle(w))}">${ppl.slice(0, max).map((n) => `<span class="chipt${cls(n)}" title="${esc(n)}" style="min-width:calc(${first(n)}ch + 14px)">${esc(show(n))}</span>`).join('')}${more}</span>`;
 }
-export const isSnoozed = (w) => !!w.next_review && w.next_review > S.today;
+// one window with trk q needs_me: a review date past the server's cut (two working days ahead) is snoozed, one inside it is not
+export const isSnoozed = (w) => !!w.next_review && w.next_review > (S.board?.needs_cut || S.today);
 export const isOverdue = (w) => !!w.target_date && w.target_date < S.today && isLive(w);
 export function urgency(w) {
   return (onMe(w) ? 0 : 8) + (w.health === 'red' ? 0 : 4) + (isOverdue(w) ? 0 : 2) + (w.priority === 'P1' ? 0 : w.priority === 'P2' ? 0.5 : 1);
