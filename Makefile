@@ -44,6 +44,7 @@ ui-check:
 	node trk/ui/sinks-test.mjs
 	node trk/ui/dates-test.mjs
 	node trk/ui/timeline-test.mjs
+	node trk/ui/story-test.mjs
 
 ci: test fuzz ui-check
 

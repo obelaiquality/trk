@@ -1,6 +1,7 @@
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
-import { md, mdInline, embeds } from './md.js';
+import { md, mdInline, embeds, withoutEmbeds } from './md.js';
 import { playing } from './media.js';
+import { detailsHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
 import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
@@ -23,22 +24,27 @@ function prop(label, field, valueHtml, editable = true) {
 }
 const none = '<span class="dim3 t">None</span>';
 
-export function propsHtml(w, d) {
+// fold (the side panel): the properties with no value go behind one line, "N more fields"
+export function propsHtml(w, d, fold) {
   const last = d?.events?.[0];
   const cost = `${fmtTok(w.tokens ?? w.tokens_used)} tokens, ${fmtUsd(w.cost_usd ?? w.ai_cost_usd)}${w.actual_days != null ? ', ' + w.actual_days + 'd' : ''}`;
-  return `<dl class="props">
-    ${prop('Status', 'status', pill(w.parked ? 'parked' : w.status))}
-    ${prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)}
-    ${prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)}
-    ${prop('Owner', 'owner', `<span class="t">${esc(w.owner || CFG.me)}</span>`)}
-    ${prop('Waiting on', 'waiting_on', w.waiting_on ? waitChips(w) : none)}
-    ${prop('Waiting for', 'waiting_reason', w.waiting_reason ? `<span class="t wrapt">${esc(w.waiting_reason)}</span>` : none)}
-    ${prop('Due', 'target_date', w.target_date ? `<span class="t" title="${esc(absDate(w.target_date))}">${esc(absDate(w.target_date))}, ${esc(relDue(w.target_date))}</span>` : none)}
-    ${prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)}
-    ${prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)}
-    ${prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)}
-    ${prop('Last event', 'last', last ? `<span class="t" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(last.text)}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)}
-  </dl>`;
+  const rows = [
+    [1, prop('Status', 'status', pill(w.parked ? 'parked' : w.status))],
+    [w.health, prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)],
+    [1, prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)],
+    [1, prop('Owner', 'owner', `<span class="t">${esc(w.owner || CFG.me)}</span>`)],
+    [w.waiting_on, prop('Waiting on', 'waiting_on', w.waiting_on ? waitChips(w) : none)],
+    [w.waiting_reason, prop('Waiting for', 'waiting_reason', w.waiting_reason ? `<span class="t wrapt">${esc(w.waiting_reason)}</span>` : none)],
+    [w.target_date, prop('Due', 'target_date', w.target_date ? `<span class="t" title="${esc(absDate(w.target_date))}">${esc(absDate(w.target_date))}, ${esc(relDue(w.target_date))}</span>` : none)],
+    [w.next_review, prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)],
+    [w.category, prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)],
+    [(w.tokens ?? w.tokens_used) || (w.cost_usd ?? w.ai_cost_usd) || w.actual_days, prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)],
+    [1, prop('Last event', 'last', last ? `<span class="t wrapt" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(withoutEmbeds(last.text, true))}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)],
+  ];
+  const dl = (list) => `<dl class="props">${list.map(([, h]) => h).join('')}</dl>`;
+  const empty = fold ? rows.filter(([has]) => !has) : [];
+  if (!empty.length) return dl(rows);
+  return dl(rows.filter(([has]) => has)) + `<button type="button" class="morefields" data-act="more-fields" aria-expanded="${S.moreFields ? 'true' : 'false'}">${icon('chev')}${S.moreFields ? 'Hide the empty fields' : `${empty.length} more field${empty.length === 1 ? '' : 's'}`}</button>` + (S.moreFields ? dl(empty) : '');
 }
 
 function bodyHtml(path) {
@@ -120,13 +126,17 @@ function tabBody(w, d, tab, mode) {
   switch (tab) {
     case 1: {
       const edit = (f, t) => `<button class="btn sm" data-act="pick" data-field="${f}" aria-label="Edit ${esc(t.toLowerCase())}">${t === 'Problem' || t === 'Outcome' ? (w[f] ? 'Edit' : 'Add') : 'Edit'}</button>`;
-      const blocks = [['Problem', w.problem, 'problem'], ['Outcome', w.outcome, 'outcome'], ['Why parked', w.status === 'parked' ? w.parked_reason : null], ['Status note', w.status_text || w.status_reason, 'status_text']].filter((b) => b[1] || b[2] === 'problem' || b[2] === 'outcome');
+      const block = (h, t, f) => (t || f === 'problem' || f === 'outcome' ? `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : ''}</div>` : '');
       const aps = (S.viewRows.autopilot || []).filter((r) => r.ws_id === w.id);
       const apHtml = aps.length ? `<div class="sect"><h3>Autopilot</h3>${aps.map((r) => `<div class="prose"><p><strong>${esc((AP_KINDS[r.kind] || {}).label || r.kind)}.</strong> ${esc(r.detail || '')}${r.action ? ' ' + esc(r.action) + '.' : ''}</p>${r.route_model ? `<p class="dim">Autopilot will use ${esc(r.route_model)}.</p>` : ''}</div>`).join('')}</div>` : '';
       const un = unlinkedFor(w);
       const unHtml = un.length ? `<div class="sect"><h3>Unlinked sessions</h3>${un.map(({ s, c }) => li('', `${esc(s.title || String(s.session_id).slice(0, 8))} <button class="btn sm" data-act="session-link" data-session="${esc(s.session_id)}" data-item="${c.item_id ?? ''}" data-ws="${w.id}">${c.item_id != null ? 'Link to item ' + esc(c.item_id) : 'Link to this workstream'}</button>`, esc(c.why))).join('')}</div>` : '';
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
-      return apHtml + unHtml + sp + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d)}</div>` : '') + blocks.map(([h, t, f]) => `<div class="sect"><h3>${h}${f ? ' ' + edit(f, h === 'Status note' ? 'Status text' : h) : ''}</h3>${t ? `<div class="prose">${md(t)}</div>` : '<div class="dim3">None</div>'}</div>`).join('') + (w.details ? `<div class="sect"><h3>History</h3><div class="prose">${md(String(w.details).replace(/^\s*#{1,6}\s*History\s*\n/i, '').slice(0, 20000))}</div></div>` : '');
+      // the story first: what it is about, its pictures, the long text, what done looks like; then the rest
+      const details = 'details' in w ? w.details : d.workstream?.details;
+      return block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
+        + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
+        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
     }
     case 2: {
       const closed = (i) => i.status === 'done' || i.status === 'dropped';

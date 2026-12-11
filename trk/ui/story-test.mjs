@@ -1,0 +1,61 @@
+// Tests for js/story.js and the parts of the panel and the lists that tell a row's story. Run: node trk/ui/story-test.mjs
+import assert from 'node:assert/strict';
+globalThis.location = new URL('http://127.0.0.1:1/');
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf } = await import('./js/story.js');
+const { propsHtml, wsPageHtml } = await import('./js/panel.js');
+const { rowInner } = await import('./js/rows.js');
+const { S } = await import('./js/state.js');
+let n = 0;
+const t = (name, fn) => { fn(); n++; };
+const order = (h, list) => { let at = -1; for (const x of list) { const i = h.indexOf(x, at + 1); assert.ok(i > at, `${x} is missing or out of order in ${h}`); at = i; } };
+
+t('the long text: a heading on its first line is the title', () => {
+  assert.deepEqual(detailsParts('# What we tried ##\nOne\nTwo'), { title: 'What we tried', body: 'One\nTwo' });
+  assert.deepEqual(detailsParts('\n\n### History\nOne'), { title: 'History', body: 'One' });
+  assert.deepEqual(detailsParts('One\n# Two'), { title: 'History', body: 'One\n# Two' });
+  assert.equal(detailsParts('#nospace').title, 'History');
+  assert.equal(detailsHtml('  \n'), ''); assert.equal(detailsHtml(null), '');
+  assert.ok(detailsHtml('# <b>x</b>\ny').startsWith('<div class="sect"><h3>&lt;b&gt;x&lt;/b&gt;</h3>'));
+  assert.ok(detailsHtml('One ' + 'x'.repeat(30000) + ' end').includes(' end'), 'a long text is not cut');
+});
+t('the first sentence of a text', () => {
+  assert.equal(firstSentence('# Head\n![x](media/a.png)\n- a\nThe **door** swells when it rains. Two people open it.'), 'The door swells when it rains.');
+  assert.equal(firstSentence(null), '');
+});
+t('a row never says its title twice', () => {
+  const w = { title: 'Paint the hall', next_step: 'Paint the hall', problem: 'The hall is grey and dark all day. Yes.', question: null };
+  assert.equal(sayOf(w), 'The hall is grey and dark all day.');
+  assert.equal(sayOf({ ...w, question: 'Which white? ![x](media/a.png)' }), 'Which white?');
+  assert.equal(sayOf({ ...w, next_step: 'Buy\nbrushes' }), 'Buy brushes');
+  assert.equal(sayOf({ title: 'A' }), '');
+  for (const v of ['act', 'due', 'stale']) {
+    const h = rowInner({ v, w: { id: 3, ...w }, text: 'Paint the hall', people: [], lead: '', n: 1 });
+    assert.equal(h.replace(/aria-label="[^"]*"/g, '').split('Paint the hall').length - 1, 1, h);
+    assert.ok(h.includes('The hall is grey'), h);
+    assert.ok(rowInner({ v, w: { id: 3, ...w }, text: 'Buy a brush', people: [], lead: '', n: 1 }).includes('href="#/ws/3"'));
+  }
+});
+t('pictures of a row: newest first, each once', () => {
+  const ev = [{ id: 1, kind: 'note', text: '![one](media/1.png)' }, { id: 5, kind: 'note', text: 'x ![two](media/2.mp4)' }, { id: 9, kind: 'field', text: '![no](media/9.png)' }];
+  const w = { problem: '![p](media/p.png)\n![again](media/1.png)', outcome: '![o](media/o.png)', details: '![d](media/d.png)' };
+  const d = { decisions: [{ id: 2, question: 'q', options: 'A ![a](media/a.png)', recommendation: null }] };
+  assert.deepEqual(rowPictures(w, d, ev).map((x) => x.path), ['media/2.mp4', 'media/1.png', 'media/a.png', 'media/d.png', 'media/o.png', 'media/p.png']);
+  assert.equal(stripHtml([]), ''); assert.equal(stripHtml(rowPictures({}, null, null)), '');
+  const h = stripHtml([{ path: 'media/a.png', caption: '"><img src=x onerror=1>' }]);
+  assert.equal(h.split('<img').length - 1, 1, h); assert.ok(!/ onerror="/.test(h));
+});
+t('the side panel folds the empty properties', () => {
+  const w = { id: 1, title: 'A', status: 'waiting', priority: 'P2', owner: 'Alex', health: null, waiting_on: 'Sam', tokens: 0, cost_usd: 0 };
+  const h = propsHtml(w, null, true);
+  order(h, ['Status', 'Waiting on', 'Last event', '6 more fields']); assert.ok(!h.includes('Snoozed until'));
+  S.moreFields = true; order(propsHtml(w, null, true), ['Last event', 'aria-expanded="true"', 'Snoozed until']); S.moreFields = false;
+  assert.ok(propsHtml(w, null).includes('Snoozed until'), 'the full page shows every property');
+});
+t('the overview tells the story first', () => {
+  S.ws.set(1, { id: 1, title: 'A', status: 'waiting', problem: 'PROB', outcome: 'OUTC', status_text: 'STAT' });
+  S.details.set(1, { workstream: { details: '# Long\nDETL' }, decisions: [], events: [{ id: 1, kind: 'note', ts: '2026-12-01T10:00:00Z', text: '![c](media/a.png)' }] });
+  S.today = '2026-12-02';
+  order(wsPageHtml(1).split('<aside')[0], ['PROB', 'class="strip"', '<h3>Long</h3>', 'DETL', 'OUTC', 'STAT']);
+});
+console.log(`story-test: ${n} tests passed`);

@@ -4118,6 +4118,9 @@ def api_board(db):
         cat_icons = {}
     if not isinstance(cat_icons, dict):
         cat_icons = {}
+    asks = {}  # the first open question of each row
+    for d in db.execute("SELECT ws_id, question FROM decisions WHERE status='open' ORDER BY id"):
+        asks.setdefault(d['ws_id'], d['question'])
     me_l = who.strip().lower()
     cost = {r['id']: r for r in run_view(db, 'cost_by_ws')}
     for w in wss:
@@ -4125,6 +4128,7 @@ def api_board(db):
         names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
         w['wait_people'] = [n for n in names if n]
         w['wait_me'] = bool(me_l) and any(n.lower() == me_l or n.lower().startswith(me_l + ' ') for n in w['wait_people'])
+        w['question'] = asks.get(w['id'])
         c = cost.get(w['id'])
         w['tokens'] = c['tokens'] if c else 0
         w['cost_usd'] = round(c['cost_usd'], 4) if c and c['cost_usd'] is not None else 0

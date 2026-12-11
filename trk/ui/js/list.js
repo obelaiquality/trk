@@ -4,7 +4,7 @@ import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_
 import { mdInline, withoutEmbeds } from './md.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
-import { rowInner, myAction, ageClass } from './rows.js';
+import { rowInner } from './rows.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
 // ------------------------------------------------------------ list models
@@ -35,9 +35,9 @@ function viewRows(name) {
     const w = wsById(r.ws_id ?? r.id); if (!w) continue;
     if (name === 'sent_no_reply') rows.push(msgRow(r, true));
     else if (name === 'drafts_pending') rows.push(msgRow(r, false));
-    else if (name === 'due_soon') rows.push({ v: 'due', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, due: r.due, text: r.kind === 'item' ? r.title : w.next_step || w.title });
+    else if (name === 'due_soon') rows.push({ v: 'due', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, due: r.due, text: r.kind === 'item' ? r.title : w.title });
     else if (name === 'stale') { const n = wkdays(r.last_activity); rows.push({ v: 'stale', w, key: `ws:${w.id}:${r.kind === 'item' ? 'i' + r.id : 'w'}`, item: r.kind === 'item', last: r.last_activity, n, text: r.kind === 'item' ? r.title : w.title, lead: r.last_activity ? plural(n, 'day') : 'no activity' }); }
-    else if (name === 'my_backlog') { const days = age(w.started_on || (w.created_at || '').slice(0, 10)); rows.push({ v: 'act', w, key: `ws:${w.id}:w`, text: myAction(w), days, prio: false, leadHtml: `<span class="c-age">open ${plural(days, 'day')}</span>`, people: [] }); }
+    else if (name === 'my_backlog') { const days = age(w.started_on || (w.created_at || '').slice(0, 10)); rows.push({ v: 'act', w, key: `ws:${w.id}:w`, text: w.title, days, prio: false, leadHtml: `<span class="c-age">open ${plural(days, 'day')}</span>`, people: [] }); }
     else if (name === 'parked') { if (r.kind === 'ws') rows.push({ v: 'ws', w, key: 'ws:' + w.id }); }
     else if (name === 'waiting_on_others') rows.push({ v: 'ws', w, key: 'ws:' + w.id, last: r.last_activity || w.last_activity });
     else rows.push({ v: 'ws', w, key: 'ws:' + w.id });
@@ -87,7 +87,7 @@ function needsGroups(ignoreQ) {
     const w = r.ws_id != null ? wsById(r.ws_id) : (r.kind === 'msg' ? NO_WS : null); if (!w) continue;
     if (r.kind === 'ws' && itemWs.has(r.ws_id)) continue;
     const tag = r.kind === 'ws' ? 'w' : r.kind[0] + r.id;
-    const text = cap(r.kind === 'item' ? r.title : r.kind === 'approval' ? 'Approve: ' + r.title : r.kind === 'msg' ? 'Approve and send: ' + (r.title || 'draft') : myAction(w));
+    const text = cap(r.kind === 'item' ? r.title : r.kind === 'approval' ? 'Approve: ' + r.title : r.kind === 'msg' ? 'Approve and send: ' + (r.title || 'draft') : w.title);
     const row = { v: 'act', w, key: `ws:${w.id}:${tag}`, text, due: r.kind === 'msg' || r.kind === 'approval' ? null : r.due, people: others(w) };
     if (w.id && isSnoozed(w) && !S.showSnoozed) { snoozed++; continue; }
     if (!ignoreQ && !matchQ(row)) continue;
@@ -149,7 +149,7 @@ export function renderSidebar() {
 
 // ------------------------------------------------------------ list skeleton (built once)
 export function buildListSkeleton() {
-  $('#listpane').innerHTML = `<header class="lh"><div class="lh-top" id="lh-top"></div><div class="tabs" id="lh-tabs" role="tablist" aria-label="Views"></div>
+  $('#listpane').innerHTML = `<header class="lh"><div class="lh-top" id="lh-top"></div><div class="tabswrap"><div class="tabs" id="lh-tabs" role="tablist" aria-label="Views"></div></div>
     <div class="filterbar" id="filterbar" hidden><label class="dim3" for="filter-input">Filter</label><input id="filter-input" type="search" placeholder="Filter by text" autocomplete="off" spellcheck="false"><span id="filter-chips"></span></div></header>
     <div class="lbody" id="list" tabindex="0" role="listbox" aria-label="Workstreams"></div><div class="bulkbar" id="bulkbar" hidden role="toolbar" aria-label="Selected rows"></div>`;
 }
@@ -188,6 +188,7 @@ export function renderHeader(model) {
   if (r.name === 'view' && r.arg !== 'portfolio') th = VIEWS.map((v, i) => `<button role="tab" data-go="#/view/${v.id}" aria-selected="${r.arg === v.id}" title="${v.title}">${esc(v.title)}<span class="n num">${viewCount(v.id)}</span></button>`).join('');
   tabs.hidden = !th;
   if (tabs._sig !== th) { tabs._sig = th; tabs.innerHTML = th; }
+  tabFade($('#listpane .lh'));
   const fb = $('#filterbar'); const inp = $('#filter-input');
   fb.hidden = !(S.q || S.filterOpen);
   if (inp.value !== S.q && document.activeElement !== inp) inp.value = S.q;
@@ -206,7 +207,7 @@ function rowHtml(w) {
   const next = parked ? (w.next_review ? 'Review ' + shortDay(w.next_review) : '') : w.next_step || '';
   const meta = [STATUS_LABEL[parked ? 'parked' : w.status], due, next].filter(Boolean).join(' · ');
   return `<span class="c-pri">${prioGlyph(w.priority, hot)}</span><span class="c-st">${statusGlyph(parked ? 'parked' : w.status)}</span><span class="c-id">${w.id}</span>
-  <span class="c-title">${esc(w.title)}${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
+  <span class="c-title"><span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
   <span class="c-hd">${parked ? '' : healthGlyph(w.health)}</span><span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(due)}</span><span class="c-av avatar" title="Owner: ${esc(w.owner || CFG.me)}">${esc(initials(w.owner || CFG.me))}</span><span class="c-meta">${esc(meta)}</span>
   <span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>`;
 }

@@ -462,6 +462,7 @@ function onClick(e) {
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
     case 'lightbox': openPicture(a); break;
+    case 'more-fields': S.moreFields = !S.moreFields; renderAll(); break;
     case 'next-edit': startNextEdit(); break;
     case 'evref': goToEvent(Number(a.dataset.ev)); break;
     case 'tl-fields': S.tlAll = !S.tlAll; renderAll(); break;
