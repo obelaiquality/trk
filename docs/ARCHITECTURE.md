@@ -66,13 +66,15 @@ Foreign keys and indexes cover every `ws_id`, plus `status`, `priority`, `due`, 
 
 Fixed lists (statuses, priority, health, item kind, message status, approval status and so on) are SQL `CHECK` constraints. Five lists come from your config and are checked in Python when you write, not in SQL, so you can change them without a migration: workstream `category`, item `source`, approval `type`, message `channel` (config key `channels`) and deploy `method` (`deploy_methods`).
 
+One config key gates a write: `done_needs_proof` (default false). When true, `update_row` and `create_row` call `require_proof` before a workstream gets the status `done`, so the CLI, ingest and the API share one check. It reads `refs`, `checks` and `decisions` and changes no schema.
+
 ## One write path
 
 The CLI, `trk ingest` and the HTTP API all call `create_row` and `update_row`. These check every field name against the table's columns, coerce types, validate dates and fixed lists, refuse read-only columns, and write an event in the same transaction (`BEGIN IMMEDIATE`). So the three entry points have the same rules and every change is logged. Writes do not render `TRACKER.md`; `trk render` and `trk ingest` do.
 
 ## Views
 
-Each view is one SQL query with bound parameters; the same code serves `trk q <name>` and `GET /api/views/<name>`. Definitions are in `views()` in `trk/cli.py`. "Me" comes from `TRK_ME`, then the config, then the `me` note, then the OS user. It is matched with `LIKE` using `ESCAPE`, so a name with `%` or `_` matches literally. The list of views and their meaning is in the [user guide](USER-GUIDE.md#views).
+Each view is one SQL query with bound parameters; the same code serves `trk q <name>` and `GET /api/views/<name>`. Definitions are in `views()` in `trk/cli.py`. "Me" comes from `TRK_ME`, then the config, then the `me` note, then the OS user. It is matched with `LIKE` using `ESCAPE`, so a name with `%` or `_` matches literally. The list of views and their meaning is in the [user guide](USER-GUIDE.md#views). A dependency is open (`OPEN_DEP_SQL`) until `resolved_on` is set or the workstream named in `blocked_by_ws` is `done` or `closed`; `trk show`, `trk ls`, `trk q ready` and `trk lint` (rule `dependency_circle`) all use that one definition.
 
 ## Autopilot, routing and usage
 

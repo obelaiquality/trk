@@ -256,7 +256,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days'}
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -265,7 +265,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [],
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False,
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -278,6 +278,11 @@ def config():
             continue
         if k == 'sources':
             cfg['sources'], cfg['source_defs'] = parse_sources(v)
+            continue
+        if k == 'done_needs_proof':
+            if not isinstance(v, bool):
+                raise TrkError('config: done_needs_proof must be true or false')
+            cfg[k] = v
             continue
         if k in ('roa_hour_value', 'roa_budget_hours', 'roa_hurdle'):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1e9:
@@ -1107,7 +1112,30 @@ def reply_closed_note(ids):
     return ' (closed %s as replied)' % ', '.join('msg:%d' % i for i in ids) if ids else ''
 
 
-def create_row(db, table, fields, actor=None, session=None, event=True):
+def require_proof(db, ws_id):
+    """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
+    ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
+    still unsettled, or a decided decision on the row with a quote. ws_id is None for a row that does not exist yet."""
+    if ws_id is not None:
+        refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
+                          'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
+        open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
+        if not open_refs and any(r['last_check'] == 'done' for r in refs):
+            return
+        if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
+            return
+    else:
+        open_refs = []
+    if ws_id is None:
+        raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
+                       '(or record the user\'s decision: trk add decision <id> question="<what>" status=decided quote="<their words>")')
+    what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
+    raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
+                   '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
+                   % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
+
+
+def create_row(db, table, fields, actor=None, session=None, event=True, proof=True):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
     session = session or default_session()
@@ -1118,6 +1146,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True):
             raise TrkError('title is required')
         fields.setdefault('last_activity', today())
         fields.setdefault('owner', me(db))
+        if fields.get('status') == 'done' and proof and config()['done_needs_proof']:
+            require_proof(db, None)
         if fields.get('status') in ('done', 'closed') and not fields.get('closed_on'):
             fields['closed_on'] = today()
     elif table == 'items':
@@ -1186,6 +1216,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
+            if fields['status'] == 'done' and config()['done_needs_proof']:
+                require_proof(db, rid)
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
     elif table == 'refs' and fields.get('state'):
@@ -4692,7 +4724,7 @@ def fill_demo(db):
     chn, dym = cfg['channels'], cfg['deploy_methods']
     C = lambda i: cats[i % len(cats)]
     A = 'demo'
-    mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1')
+    mk = lambda table, **f: create_row(db, table, f, A, 'demo-session-1', proof=False)  # sample rows are not real work
     D = add_days
     ws_defs = [
         # category index, title, status, priority, health, confidence, waiting_on, next_step, extra

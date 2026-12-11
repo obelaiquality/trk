@@ -230,7 +230,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
   "roa_hour_value": 100,
   "roa_budget_hours": 20,
   "roa_hurdle": 1.0,
-  "check_days": {"default": 7, "change": 2}
+  "check_days": {"default": 7, "change": 2},
+  "done_needs_proof": true
 }
 ```
 
@@ -249,6 +250,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `roa_budget_hours` | Your weekly hours budget for `trk roa`. A number above zero. | 20 |
 | `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
+| `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `sources_enabled` | Which connected sources the `sweep` and `autopilot` skills may read, for example `["slack", "github"]`. An empty list means read nothing. Set by the `connect` skill. | not set: read every connected source |
 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
@@ -279,6 +281,15 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 
 Text output is a table of rule, ref and detail with a count line, or `(none)` when the board is clean. `--json` prints a list of `{rule, ref, ws_id, detail}`.
+
+## Proof before done
+
+With `"done_needs_proof": true` in the config, a workstream can become `done` only when one of these holds:
+
+- it has at least one ref whose newest saved check (see [Saved checks](#saved-checks-and-recorded-misses)) says `done`, and no ref on the row is still unsettled (settled means `done` or `cancelled`); or
+- it has a decision on that row with status `decided` and a non-empty `quote`.
+
+`closed` (dropped, superseded) and items are not gated, and a row that is already `done` can still be edited. A new workstream cannot start as `done` either. The refusal says what is missing and the command that gives it, for example: `trk check 7 ABC-1 state="<its word>" via="<how you read it>"` or `trk add decision 7 question="<what>" status=decided quote="<their words>"`. The gate sits behind every write, so `trk set`, `trk done`, `trk ingest` and the web app all meet it. A state set by hand with `trk set ref:N` is not a saved check. `trk demo` is not gated.
 
 ## Autopilot
 
@@ -452,7 +463,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours` and `roa_hurdle`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days` and `done_needs_proof`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 
