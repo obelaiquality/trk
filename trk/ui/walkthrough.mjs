@@ -170,6 +170,36 @@ try {
   const jump = await ev(`({ peek: window.__orch.S.peek, tab: window.__orch.S.tab, hl: document.querySelector('#panel .tl-e.ev-hl')?.dataset.ev, editing: window.__orch.S.nextEdit })`);
   check(jump.peek === tws && jump.tab === 8 && Number(jump.hl) === evNew.id && !jump.editing, `reference: e${evNew.id} in another row opens this row's timeline at the event (${JSON.stringify(jump)})`);
 
+  // a question: one click answers it once, Undo opens it again
+  const clickOn = async (sel) => { const r = await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`); if (r) await click(r.x, r.y); return !!r; };
+  const ask = (await api('/api/list/decisions')).find((x) => x.status === 'open' && x.options);
+  const answers = async () => (await api(`/api/events?ws=${ask.ws_id}&limit=500`)).filter((e) => e.kind === 'decision' && e.text.startsWith('Decided: ')).length;
+  const ask1 = async () => (await api('/api/list/decisions')).find((x) => x.id === ask.id);
+  const a0 = await answers(); await nav(`&mode=list#/view/all?peek=${ask.ws_id}`); await sleep(300);
+  const hit = await clickOn('#panel .q-btn'); await ev(`document.querySelector('#panel .q-btn')?.click()`); await sleep(700);  // twice: a double click
+  const got = await ask1();
+  check(hit && got.status === 'decided' && got.quote === ask.options.split(';')[0].trim() && await answers() === a0 + 1, `question: a double click on the first option answers it, once (${got.status}, ${got.quote})`);
+  check(await ev(`document.querySelector('#panel .q-done')?.textContent.includes('You decided: ')`) === true, 'question: the card shows the answer');
+  const un = await clickOn('#panel [data-act="answer-undo"]'); await sleep(700);
+  check(un && (await ask1()).status === 'open' && !(await ask1()).quote && await ev(`!!document.querySelector('#panel .q-btn')`), 'question: Undo opens it again');
+
+  // not clear: the button stores a note, and the page counts it
+  const nc = await clickOn('#panel [data-act="unclear"]'); await textIn('what is a riser?'); if (nc) await enter(); await sleep(600);
+  check((await ev(`fetch('/api/views/unclear').then((r) => (r.ok ? r.json() : []))`)).some((r) => r.ws_id === ask.ws_id && r.text === 'what is a riser?'), 'not clear: the button stores what the reader asks');
+  check(await ev(`document.querySelector('.sb-item[href="#/view/unclear"] .n')?.textContent`) === '1', 'not clear: the sidebar counts it');
+
+  // a picture that is not there says so in a box
+  await ev(`fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trk': '1' }, body: JSON.stringify({ ws_id: ${ask.ws_id}, kind: 'note', text: '![Gone](media/none.png)' }) }).then((r) => r.status)`);
+  await nav(`&mode=list#/view/all?peek=${ask.ws_id}`); await ev(`document.querySelector('#panel .strip')?.scrollIntoView()`); await sleep(800);
+  check(await ev(`[...document.querySelectorAll('#panel .media-missing')].some((x) => x.textContent === 'Picture not found: media/none.png')`), 'picture: a missing file shows a box with its path');
+
+  // the full page shows the title once; the narrow sidebar names its icons
+  await nav(`&mode=list#/ws/${ask.ws_id}`);
+  check(await ev(`(() => { const t = window.__orch.S.ws.get(${ask.ws_id}).title; return [...document.querySelectorAll('h1, .ptitle')].filter((x) => x.textContent.trim() === t).length; })()`) === 1, 'full page: the title shows once');
+  await view(1100, 800); await nav('&mode=list#/view/all');
+  check(await ev(`[...document.querySelectorAll('.sb-item')].every((x) => x.title && x.getAttribute('aria-label'))`), 'narrow sidebar: each icon has a tooltip and a name');
+  await view(1440, 900);
+
   check(errors.length === 0, 'no console errors during the walkthrough' + (errors.length ? ': ' + errors[0] : ''));
 
   }

@@ -91,7 +91,7 @@ export function openPicker(o) {
   const a = o.anchor; let x = 24, y = 80;
   if (a && a.getBoundingClientRect) { const r = a.getBoundingClientRect(); x = r.left + 24; y = r.bottom + 4; if (a.closest('.panel')) { x = r.left; } }
   else if (a) { x = a.x; y = a.y; }
-  x = Math.max(8, Math.min(x, window.innerWidth - 248)); y = Math.max(8, Math.min(y, window.innerHeight - 330));
+  x = Math.max(8, Math.min(x, window.innerWidth - 248)); y = Math.max(8, Math.min(y, window.innerHeight - (o.text ? 150 : 330)));  // one text field needs less room than a list
   el.style.left = x + 'px'; el.style.top = y + 'px';
   render(); input.focus(); input.select(); autoGrow(input);
 }
