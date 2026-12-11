@@ -520,6 +520,8 @@ function onClick(e) {
     case 'nav': S.navOpen = !S.navOpen; $('#app').dataset.nav = S.navOpen ? 'open' : ''; if (!S.navOpen) $('#app').removeAttribute('data-nav'); renderSidebar(); break;
     case 'showparked': S.showParked = !S.showParked; renderAll(); break;
     case 'snoozed': S.showSnoozed = !S.showSnoozed; renderAll(); break;
+    case 'log-fold': { const id = Number(a.dataset.fold); if (S.logOpen.has(id)) S.logOpen.delete(id); else S.logOpen.add(id); renderAll(); break; }
+    case 'log-all': S.logAll = !S.logAll; renderAll(); break;
     case 'log-more': loadEvents({ more: true }).then(renderAll); renderAll(); break;
     case 'tab': S.tab = Number(a.dataset.i); S.zone = 'panel'; renderAll(); break;
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;

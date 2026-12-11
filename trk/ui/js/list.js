@@ -2,6 +2,7 @@
 import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline, withoutEmbeds } from './md.js';
+import { foldEvents } from './timeline.js';
 import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
@@ -484,8 +485,13 @@ function renderLog(body) {
   const E = S.events;
   if (!E.loaded) { const h = E.err ? emptyState('The log did not load', esc(E.err) + '. Reload the page to try again.', 'log') : emptyState('Loading the log', 'Reading the latest events.', 'log'); if (body._sig !== h) { body._sig = h; body._inited = false; body.innerHTML = h; } return; }
   if (!E.rows.length) { body._inited = false; body.innerHTML = emptyState('No events yet', 'Events appear when anything changes.', 'log'); return; }
-  const flat = []; let day = '';
-  for (const e of E.rows) { const d = String(e.ts).slice(0, 10); if (d !== day) { day = d; flat.push({ day: d }); } flat.push(e); }
+  const flat = [{ bar: true }]; let day = '';
+  // a run of field changes of one workstream on one day is one line that opens (S.logAll shows every change); the database keeps them all
+  for (const e of S.logAll ? E.rows : foldEvents(E.rows)) {
+    const d = String(e.ts).slice(0, 10); if (d !== day) { day = d; flat.push({ day: d }); }
+    flat.push(e);
+    if (e.fold && S.logOpen.has(e.ids[0])) for (const r of e.rows) flat.push({ ...r, child: true });
+  }
   if (E.more || E.err) flat.push({ more: true });
   body._flat = flat;
   if (!body._inited) {
@@ -499,12 +505,13 @@ function paintLog(body) {
   const flat = body._flat || []; const win = $('.logwin', body); if (!win) return;
   const from = Math.max(0, Math.floor(body.scrollTop / 32) - 10), to = Math.min(flat.length, from + Math.ceil(body.clientHeight / 32) + 20);
   const E = S.events;
-  const sig = from + ':' + to + ':' + flat.length + ':' + (flat[1] && flat[1].id) + (flat[1] && flat[1].text) + E.loading + (E.err || '');
+  const sig = from + ':' + to + ':' + flat.length + ':' + (flat[2] && flat[2].id) + (flat[2] && flat[2].text) + E.loading + (E.err || '') + S.logAll + [...S.logOpen].join(',');
   if (win._sig === sig) return; win._sig = sig;
   win.style.top = from * 32 + 'px';
-  win.innerHTML = flat.slice(from, to).map((e) => e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
+  win.innerHTML = flat.slice(from, to).map((e) => e.bar ? `<div class="logbar"><button class="btn sm" data-act="log-all" aria-pressed="${S.logAll}">${S.logAll ? 'Group changes' : 'Show every change'}</button></div>` : e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
-    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
+    : e.fold ? `<div class="logrow is-fold"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><button type="button" class="tx fold" data-act="log-fold" data-fold="${Number(e.ids[0])}" aria-expanded="${S.logOpen.has(e.ids[0])}" title="${esc(e.ids.length + ' changes')}"><span class="n-chev" aria-hidden="true"></span>${esc(e.text)}<span class="dim3 num"> · ${e.ids.length}</span></button>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || e.rows[0].ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`
+    : `<div class="logrow${e.child ? ' is-child' : ''}"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }
 
