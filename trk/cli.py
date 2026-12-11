@@ -4099,6 +4099,21 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <p>Writes need <code>Content-Type: application/json</code> and header <code>X-Trk: 1</code>.</p></body></html>"""
 
 
+def covers(db):
+    """{row id: path} of the first picture or video in each row's own text, else in its decisions, else in its newest note that has one."""
+    from trk import media
+    out = {}
+    for sql in ("SELECT id, problem, outcome, details FROM workstreams WHERE instr(COALESCE(problem,'')||COALESCE(outcome,'')||COALESCE(details,''), '![')>0",
+                "SELECT ws_id, question, options, recommendation FROM decisions WHERE instr(COALESCE(question,'')||COALESCE(options,'')||COALESCE(recommendation,''), '![')>0 ORDER BY id",
+                "SELECT ws_id, text FROM events WHERE kind='note' AND ws_id IS NOT NULL AND instr(text, '![')>0 ORDER BY id DESC"):
+        for r in db.execute(sql):
+            if r[0] not in out:
+                path = next(filter(None, map(media.first, r[1:])), None)
+                if path:
+                    out[r[0]] = path
+    return out
+
+
 def api_board(db):
     ws_cols = [c for c in cols(db, 'workstreams') if c != 'details']
     wss = [dict(r) for r in db.execute('SELECT %s FROM workstreams ORDER BY id' % ','.join(ws_cols))]
@@ -4122,6 +4137,7 @@ def api_board(db):
     asks = {}  # the first open question of each row
     for d in db.execute("SELECT ws_id, question FROM decisions WHERE status='open' ORDER BY id"):
         asks.setdefault(d['ws_id'], d['question'])
+    cover = covers(db)
     me_l = who.strip().lower()
     cost = {r['id']: r for r in run_view(db, 'cost_by_ws')}
     for w in wss:
@@ -4130,6 +4146,7 @@ def api_board(db):
         w['wait_people'] = [n for n in names if n]
         w['wait_me'] = bool(me_l) and any(n.lower() == me_l or n.lower().startswith(me_l + ' ') for n in w['wait_people'])
         w['question'] = asks.get(w['id'])
+        w['cover'] = cover.get(w['id'])
         c = cost.get(w['id'])
         w['tokens'] = c['tokens'] if c else 0
         w['cost_usd'] = round(c['cost_usd'], 4) if c and c['cost_usd'] is not None else 0

@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 globalThis.location = new URL('http://127.0.0.1:1/');
 globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, splitOptions, questionsHtml, answerText } = await import('./js/story.js');
+const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
+const { viewModel, groupings } = await import('./js/list.js');
 const { S } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
@@ -78,5 +79,26 @@ t('a question card', () => {
 });
 t('the words of an answer', () => {
   assert.equal(answerText('Green', ''), 'Green'); assert.equal(answerText('', ' matt '), 'matt'); assert.equal(answerText('Green', 'but matt'), 'Green. but matt'); assert.equal(answerText(undefined, ''), '');
+});
+t('the first picture of a row is its cover', () => {
+  assert.equal(coverHtml({ cover: 'media/a.png' }, 'x'), '<span class="x" aria-hidden="true"><img src="/api/media?path=media%2Fa.png" alt="" loading="lazy" draggable="false"></span>');
+  assert.ok(coverHtml({ cover: 'media/a.mp4' }, 'x').includes('<video src="/api/media?path=media%2Fa.mp4#t=0.1" preload="metadata"'));
+  assert.equal(coverHtml({ cover: '../a.png' }, 'x') + coverHtml({ cover: null }, 'x') + coverHtml({}, 'x'), '');
+  assert.ok(rowInner({ v: 'act', w: { id: 3, title: 'A', cover: 'media/a.png' }, text: 'A' }).includes('c-cover'));
+  assert.ok(!rowInner({ v: 'act', w: { id: 3, title: 'A', cover: 'media/a.png' }, text: 'An item of A' }).includes('c-cover'));
+});
+t('rows group by section when one has a section', () => {
+  S.ws.clear(); S.group = 'section';
+  const put = (id, section) => S.ws.set(id, { id, title: 'R' + id, status: 'in_progress', section });
+  put(1, null); put(2, null); assert.ok(!groupings().some(([k]) => k === 'section'));
+  put(3, 'Round 10'); put(4, 'Round 2'); assert.deepEqual(groupings().map(([k]) => k), ['category', 'status', 'priority', 'section', 'none']);
+  assert.deepEqual(viewModel('all').groups.map((g) => [g.label, g.rows.map((r) => r.w.id)]), [['Round 2', [4]], ['Round 10', [3]], ['No section', [1, 2]]]);
+  S.group = null;
+});
+t('an open question puts its row under Decide, also when an item of the row is in the view', () => {
+  S.ws.clear(); S.ws.set(1, { id: 1, title: 'Wall', status: 'waiting', waiting_on: 'Alex', question: 'Which tiles?' }); S.ws.set(2, { id: 2, title: 'Door', status: 'waiting', waiting_on: 'Alex' });
+  S.viewRows.needs_me = [{ kind: 'item', id: 7, ws_id: 1, title: 'Call the shop', detail: 'todo', due: '2026-12-03' }, { kind: 'ws', id: 1, ws_id: 1 }, { kind: 'ws', id: 2, ws_id: 2 }];
+  assert.deepEqual(viewModel('needs_me').groups.map((g) => [g.label, g.rows.map((r) => r.text)]), [['Decide', ['Wall']], ['Due soon', ['Call the shop']], ['Blocked on you', ['Door']]]);
+  S.viewRows.needs_me = [];
 });
 console.log(`story-test: ${n} tests passed`);

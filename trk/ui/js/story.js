@@ -27,6 +27,9 @@ export function stripHtml(pics) {
   return `<div class="sect"><h3>Pictures and videos</h3><div class="strip">${pics.map((m) => `<figure class="strip-i"><button type="button" class="media-open" data-act="lightbox" data-media="${esc(m.path)}" data-caption="${esc(m.caption)}" aria-label="Open the picture${m.caption ? ': ' + esc(m.caption) : ''}">${thumb(m.path, m.caption)}</button>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`).join('')}</div></div>`;
 }
 
+// the first picture of a row (the server finds it), as the cover of its card or a small picture in its list row
+export const coverHtml = (w, cls) => { const h = w.cover ? thumb(w.cover) : ''; return h ? `<span class="${cls}" aria-hidden="true">${h}</span>` : ''; };
+
 // the first sentence of a text: markdown marks, headings, lists and pictures are left out
 export function firstSentence(text) {
   for (const ln of withoutEmbeds(text).split(/\r?\n/)) {

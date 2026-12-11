@@ -723,3 +723,11 @@ body.dragging * { cursor: grabbing !important; }
 .q-done { border-color: var(--border-strong); }
 .q-done .q-text, .q-done .q-text .md { font-size: 14px; font-weight: 500; color: var(--text-2); }
 .q-say { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 14px; line-height: 1.45; } .q-say .ico { color: var(--ok); margin-top: 2px; } .q-say span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* the first picture of a row: the cover of its card, a small picture in a list row */
+.bc-cover { display: block; margin: -8px -10px 2px -12px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 7px 7px 0 0; background: var(--surface-2); }
+.bc-cover img, .bc-cover video, .c-cover img, .c-cover video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.c-cover { grid-column: 1; grid-row: 1 / span 2; align-self: center; width: 64px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; background: var(--surface-2); }
+.c-title:has(.c-cover), .row.v .c-main:has(.c-cover) { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 12px; align-content: center; }
+.c-title:has(.c-cover) > :not(.c-cover), .c-main:has(.c-cover) > :not(.c-cover) { grid-column: 2; }
+.c-cover + :last-child { grid-row: 1 / span 2; align-self: center; }
+.row:has(.c-cover) { min-height: 48px; }

@@ -2,6 +2,7 @@
 import { CFG, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline, withoutEmbeds } from './md.js';
+import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
@@ -49,20 +50,22 @@ function matchQ(e) {
   const t = S.q.toLowerCase(); const w = e.w;
   return [w.id, w.title, w.next_step, w.waiting_on, w.category, w.priority, w.status, e.text, e.m && e.m.subject, e.m && e.m.to_person].join(' ').toLowerCase().includes(t);
 }
+const NO_SECTION = 'No section';
+export const groupings = () => [['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
 function bucket(rows, g, cmp) {
   const buckets = new Map();
   for (const e of rows) {
-    const k = g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : 'all';
+    const k = g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : g === 'section' ? (e.w.section || NO_SECTION) : 'all';
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k).push(e);
   }
-  const order = g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : ['all'];
+  const order = g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : g === 'section' ? [...buckets.keys()].sort((a, b) => (a === NO_SECTION) - (b === NO_SECTION) || a.localeCompare(b, undefined, { numeric: true })) : ['all'];
   const groups = [];
   for (const k of [...buckets.keys()].sort((a, b) => ((order.indexOf(a) + 1) || 998) - ((order.indexOf(b) + 1) || 998))) {
     let list = buckets.get(k);
     if (cmp) list = list.slice().sort(cmp);
     else { const seen = new Set(); list = sortWs(list.map((e) => e.w)).map((w) => list.find((x) => x.w === w)).filter((e) => !seen.has(e.w.id) && seen.add(e.w.id)); }
-    groups.push({ id: g + ':' + k, label: g === 'status' ? STATUS_LABEL[k] : g === 'none' || k === 'all' ? '' : k, cat: g === 'category' ? k : null, rows: list });
+    groups.push({ id: g + ':' + k, label: g === 'status' ? STATUS_LABEL[k] : g === 'none' || (k === 'all' && g !== 'section') ? '' : k, cat: g === 'category' ? k : null, rows: list });
   }
   return groups;
 }
@@ -70,7 +73,8 @@ const cap = (t) => { t = String(t || '').trim(); return t.charAt(0).toUpperCase(
 const NO_WS = { id: 0, title: '', priority: 'P3', status: '', category: '' };
 const REASONS = ['Approve', 'Reply or send', 'Decide', 'Due soon', 'Blocked on you'];
 // the reason a row is in Needs me comes from the view's own kind fields
-function reasonOf(r) {
+function reasonOf(r, w) {
+  if (r.kind === 'ws' && w.question) return 'Decide';
   if (r.kind === 'approval' || r.kind === 'msg' || (r.kind === 'item' && r.detail === 'approval')) return 'Approve';
   if (r.kind === 'item' && (r.detail === 'ask' || r.detail === 'followup')) return 'Reply or send';
   if (r.kind === 'item' && (r.detail === 'decision' || r.detail === 'review')) return 'Decide';
@@ -81,17 +85,17 @@ function needsGroups(ignoreQ) {
   const groups = []; let snoozed = 0;
   const others = (w) => waitPeople(w).filter((n) => !isMe(n));
   const NN = S.viewRows.needs_me || [];
-  const itemWs = new Set(NN.filter((r) => r.kind === 'item').map((r) => r.ws_id));  // a workstream row shows only when it has no item of mine in the view
+  const itemWs = new Set(NN.filter((r) => r.kind === 'item').map((r) => r.ws_id));  // a workstream row shows only when it has no item of mine in the view, or when it asks a question
   const by = new Map(REASONS.map((x) => [x, []]));
   for (const r of NN) {
     const w = r.ws_id != null ? wsById(r.ws_id) : (r.kind === 'msg' ? NO_WS : null); if (!w) continue;
-    if (r.kind === 'ws' && itemWs.has(r.ws_id)) continue;
+    if (r.kind === 'ws' && itemWs.has(r.ws_id) && !w.question) continue;
     const tag = r.kind === 'ws' ? 'w' : r.kind[0] + r.id;
     const text = cap(r.kind === 'item' ? r.title : r.kind === 'approval' ? 'Approve: ' + r.title : r.kind === 'msg' ? 'Approve and send: ' + (r.title || 'draft') : w.title);
     const row = { v: 'act', w, key: `ws:${w.id}:${tag}`, text, due: r.kind === 'msg' || r.kind === 'approval' ? null : r.due, people: others(w) };
     if (w.id && isSnoozed(w) && !S.showSnoozed) { snoozed++; continue; }
     if (!ignoreQ && !matchQ(row)) continue;
-    by.get(reasonOf(r)).push(row);
+    by.get(reasonOf(r, w)).push(row);
   }
   for (const label of REASONS) if (by.get(label).length) groups.push({ id: 'r:' + label, label, rows: by.get(label).sort(byDue), bad: label === 'Blocked on you' });
   return { groups, snoozed };
@@ -170,7 +174,7 @@ export function renderHeader(model) {
   const r = S.route; const top = $('#lh-top'); const tabs = $('#lh-tabs');
   const lst = isListRoute();
   const g = S.group || (r.name === 'view' && r.arg === 'needs_me' ? 'reason' : r.name === 'view' && DEFAULT_GROUP[r.arg] ? DEFAULT_GROUP[r.arg] : r.name === 'cat' ? 'status' : 'category');
-  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat([['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ['none', 'None']]);
+  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat(groupings());
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
   html += `<h1 class="lh-title">${esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
@@ -207,7 +211,7 @@ function rowHtml(w) {
   const next = parked ? (w.next_review ? 'Review ' + shortDay(w.next_review) : '') : w.next_step || '';
   const meta = [STATUS_LABEL[parked ? 'parked' : w.status], due, next].filter(Boolean).join(' · ');
   return `<span class="c-pri">${prioGlyph(w.priority, hot)}</span><span class="c-st">${statusGlyph(parked ? 'parked' : w.status)}</span><span class="c-id">${w.id}</span>
-  <span class="c-title"><span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
+  <span class="c-title">${coverHtml(w, 'c-cover')}<span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
   <span class="c-hd">${parked ? '' : healthGlyph(w.health)}</span><span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(due)}</span><span class="c-av avatar" title="Owner: ${esc(w.owner || CFG.me)}">${esc(initials(w.owner || CFG.me))}</span><span class="c-meta">${esc(meta)}</span>
   <span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>`;
 }
@@ -246,7 +250,7 @@ function cardHtml(w) {
   const dcls = dd != null && isLive(w) ? (dd < 0 ? ' over' : dd <= 2 ? ' soon' : '') : '';
   const hot = w.priority === 'P1' && (w.status === 'blocked' || isOverdue(w));
   return `<div class="bcard" role="button" tabindex="0" data-key="ws:${w.id}" data-id="${w.id}" data-drag="ws" aria-label="${esc(w.title)}"><span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>
-    <div class="bc-title">${esc(w.title)}</div>${w.waiting_reason ? `<div class="bc-reason" title="${esc(w.waiting_reason)}">${esc(w.waiting_reason)}</div>` : ''}
+    ${coverHtml(w, 'bc-cover')}<div class="bc-title">${esc(w.title)}</div>${w.waiting_reason ? `<div class="bc-reason" title="${esc(w.waiting_reason)}">${esc(w.waiting_reason)}</div>` : ''}
     <div class="bc-meta">${prioGlyph(w.priority, hot)}${healthGlyph(w.health)}<span class="bc-id">#${w.id}</span>${waitChips(w, 1)}<span class="bc-gap"></span>${w.target_date ? `<span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(relDue(w.target_date))}</span>` : ''}</div></div>`;
 }
 // stacked board (narrow pane): a section header folds its section; the choice is kept per browser

@@ -44,6 +44,7 @@ export function openPicture(el) {
 function missing(e) {
   const t = e.target; const src = t && t.getAttribute && /^(IMG|VIDEO)$/.test(t.tagName) ? t.getAttribute('src') || '' : '';
   if (!src.startsWith('/api/media?path=')) return;
+  const cover = t.closest('.c-cover, .bc-cover'); if (cover) { cover.remove(); return; }  // a card without its picture is a plain card
   const box = document.createElement('span'); box.className = 'media-missing';
   box.textContent = `${t.tagName === 'VIDEO' ? 'Video' : 'Picture'} not found: ${decodeURIComponent(src.slice(16).split('#')[0])}`; box.title = box.textContent;
   (t.closest('.media-open') || t).replaceWith(box);

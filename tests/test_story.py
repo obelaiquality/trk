@@ -80,5 +80,40 @@ class NeedsMe(M.Web):
         self.assertEqual(self.get('/api/board')['workstreams'][0]['question'], 'One?')
 
 
+
+class Cover(M.Web):
+    def covers(self):
+        return {w['id']: w['cover'] for w in self.get('/api/board')['workstreams']}
+
+    def test_the_first_picture_of_a_row(self):
+        none = self.ws('None', problem='No picture. ![x](https://example.com/a.png) ![y](../a.png)')
+        own = self.ws('Own', problem='Text', details='![a](media/d.png)\n![b](media/e.png)')
+        first = self.ws('First', problem='![a](media/p.mp4)', details='![a](media/d.png)')
+        asks = self.ws('Asks')
+        self.ins('decisions', ws_id=asks, question='Which?', options='A ![a](media/o.png)')
+        notes = self.ws('Notes')
+        for t in ('![a](media/old.png)', '![a](media/new.png)', 'no picture'):
+            self.ok('event', str(notes), t)
+        for w in (own, asks):
+            self.ok('event', str(w), '![a](media/note.png)')
+        self.assertEqual(self.covers(), {none: None, own: 'media/d.png', first: 'media/p.mp4', asks: 'media/o.png', notes: 'media/new.png'})
+
+    def test_one_board_takes_the_same_queries_for_any_number_of_rows(self):
+        def queries():
+            db = cli.connect()
+            seen = []
+            db.set_trace_callback(seen.append)
+            cli.api_board(db)
+            db.close()
+            return len(seen)
+        for i in range(2):
+            self.ws('R%d' % i, problem='![a](media/a.png)')
+        queries()  # the first call may fill a cache
+        few = queries()
+        for i in range(30):
+            self.ins('decisions', ws_id=self.ws('S%d' % i, problem='![a](media/a.png)'), question='?')
+        self.assertEqual(queries(), few)
+
+
 if __name__ == '__main__':
     unittest.main()
