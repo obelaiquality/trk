@@ -114,7 +114,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `GET /api/events?limit=&before=&ws=` | The log, newest first |
 | `GET /api/file?path=` | Text of a draft or note (see guards) |
 | `GET /api/media?path=NAME/rel/path` | A picture or video of a media folder, with an ETag and one `Range` (see guards) |
-| `GET /api/search?q=` | `[{kind, ref, title, snippet}]`: all the words first, then any content word; facts first, events last |
+| `GET /api/search?q=` | `[{kind, ref, title, snippet}]`: all the words (prefixes) first, then content words as whole words, ranked by how many differ; part_words add facts by part; facts first, events last |
 | `GET /api/facts` | `{parts: [{name, count, cover}]}` in config order |
 | `GET /api/facts?part=NAME` | `{part, facts, older, tasks}`; 404 for an unknown part |
 | `GET /api/stream` | Server-Sent Events: `event: version` first (a hash over trk/ui/**; a page left open reloads when it changes), then `event: change` when the data changes |

@@ -411,3 +411,36 @@ def demo_facts(db, workstream_ids):
                                        'ts': C.add_days(-1) + 'T09:00:00Z'}, 'demo', 'demo-session-1', event=False)
     old = db.execute("SELECT id FROM facts WHERE part='Sync' AND text LIKE 'A full sync of 5,000 rows takes%' ORDER BY id DESC").fetchone()
     C.update_row(db, 'facts', old[0], {'replaced_by': newer}, 'demo', 'demo-session-1', event=False)
+
+
+# ---------------------------------------------------------------- search, second stage
+
+ALIAS_WEIGHT = 0.5  # a word that is only another name for a part counts half of a direct match
+OR_WORDS = 12
+
+
+def alias_parts(word):
+    """Parts that have `word` among their other words (config part_words), compared by stem."""
+    st = stem(word)
+    return [p for p, ws in C.config()['part_words'].items() if any(stem(x.lower()) == st for x in ws)]
+
+
+def or_search(db, q, run, fetch):
+    """[(score, rk, row)] for the content words of q: each word as a whole word in title or body (1 point), or, when it is
+    another name for a part, the facts of that part (half a point; a word counts once, at its better weight). `run` is
+    cli.search_rows. Score is the sum over the different words; rk is the best bm25 rank seen."""
+    words = [w for w in content_words(q) if len(w) <= 60][:OR_WORDS]
+    found = {}
+    for w in words:
+        hits = {}
+        for r in run(db, '{title body} : "%s"' % w, fetch):
+            hits[(r['kind'], r['ref'])] = (1.0, r)
+        for part in alias_parts(w):
+            for r in run(db, '{title} : "%s"' % part.replace('"', ' '), fetch):
+                if r['kind'] == 'fact':
+                    hits.setdefault((r['kind'], r['ref']), (ALIAS_WEIGHT, r))
+        for key, (weight, r) in hits.items():
+            e = found.setdefault(key, [0.0, r['rk'], r])
+            e[0] += weight
+            e[1] = min(e[1], r['rk'])
+    return [tuple(e) for e in found.values()]

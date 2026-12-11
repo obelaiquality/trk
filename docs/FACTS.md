@@ -36,7 +36,8 @@ Saving a fact writes one row and no event. A replaced or retired fact leaves the
 
 ## Where facts show
 
-- `trk search` finds facts first and events last. It tries all the words, then fills up with any of the content words, so a plain question works.
+- `trk search` finds facts first and events last. It tries all the words (as prefixes, so it works while you type), then fills up with the content words of the question as whole words. A row that has more different words of the question comes first. A plain question works.
+- People use other words than the part name. The optional config key `part_words` gives one home for them, for example `{"part_words": {"Checkout": ["till", "basket", "pay"]}}` (at most 20 words a part; the part must be in `parts`). A question word that is one of them also finds the facts of that part, with a lower weight than a direct match. No reindex.
 - `trk lint` warns `crowded_part` when a part has more than 25 current facts: merge some, or split the part.
 - `GET /api/facts` lists the parts (name, count of current facts, cover picture). `GET /api/facts?part=NAME` gives the current facts, the older ones and the tasks they point to.
 - `trk export --json --redact` leaves the facts out, because they are private prose.

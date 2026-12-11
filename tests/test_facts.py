@@ -312,6 +312,75 @@ class Search(Base):
         self.assertEqual(self.d.execute("SELECT count(*) FROM search WHERE kind='fact'").fetchone()[0], 1)
 
 
+class SearchRanking(Base):
+    def found(self, q):
+        return [(r['kind'], r['ref']) for r in json.loads(self.ok('search', q, '--json'))]
+
+    def test_the_or_stage_matches_whole_words_not_prefixes(self):
+        windy = self.save('Wind gusts snap the mast', 'Sync', 'learned', 'p')
+        self.ws('Goldfish pond')
+        got = self.found('does the team win much')
+        self.assertNotIn(('fact', str(windy)), got)
+        self.assertEqual(self.found('does the team go far'), [])  # "go" is not "goldfish"
+
+    def test_the_and_stage_still_matches_prefixes(self):
+        windy = self.save('Wind gusts snap the mast', 'Sync', 'learned', 'p')
+        self.assertIn(('fact', str(windy)), self.found('win'))
+
+    def test_endings_still_match_in_the_or_stage(self):
+        fid = self.save('Masts are lowered before a storm', 'Sync', 'learned', 'p')
+        self.assertIn(('fact', str(fid)), self.found('when should the mast be lowered at sea'))
+
+    def test_more_different_words_beat_one_rare_word(self):
+        many = self.save('The mast rope and knot are tied first', 'Sync', 'learned', 'p')
+        rare = self.save('Quasar quasar quasar', 'Sync', 'learned', 'p', '--new')
+        got = self.found('mast rope knot quasar')
+        self.assertEqual([r for r in got if r[0] == 'fact'], [('fact', str(many)), ('fact', str(rare))])
+
+    def test_a_fact_found_by_or_stands_before_an_event_found_by_and(self):
+        self.ws('Harbour')
+        self.ok('event', '1', 'mast rope knot')
+        fid = self.save('The mast is old', 'Sync', 'learned', 'p')
+        got = self.found('mast rope knot')
+        self.assertEqual(got[0], ('fact', str(fid)))
+        self.assertEqual(got[-1][0], 'event')
+
+
+class PartWords(Base):
+    def setUp(self):
+        super().setUp()
+        self.config(parts=PARTS, part_words={'checkout': ['till', 'Baskets', 'pay']})
+        self.fid = self.save('Money is held in cents', 'Checkout', 'decided', 'p')
+        self.other = self.save('The till drawer sticks', 'Sync', 'learned', 'p')
+
+    def found(self, q):
+        return [(r['kind'], r['ref']) for r in json.loads(self.ok('search', q, '--json'))]
+
+    def test_another_word_for_a_part_finds_its_facts(self):
+        self.assertIn(('fact', str(self.fid)), self.found('what about the basket'))  # stem of Baskets
+        self.config(parts=PARTS)
+        self.assertNotIn(('fact', str(self.fid)), self.found('what about the basket'))
+
+    def test_a_direct_match_ranks_before_a_part_word_match(self):
+        got = self.found('how does the till work')
+        self.assertEqual([x for x in got if x[0] == 'fact'], [('fact', str(self.other)), ('fact', str(self.fid))])
+
+    def test_the_part_name_is_stored_in_the_config_spelling(self):
+        self.assertEqual(cli.config()['part_words'], {'Checkout': ['till', 'Baskets', 'pay']})
+
+    def test_config_refusals(self):
+        for bad, regex in (({'Nope': ['x']}, r'part_words names the part .Nope.*add it there first'),
+                           ({'Checkout': ['w%d' % i for i in range(21)]}, r'21 words; the limit is 20'),
+                           ({'Checkout': 'till'}, r'part_words must map'), (['x'], r'part_words must map'),
+                           ({'Checkout': [1]}, r'part_words must map')):
+            self.config(parts=PARTS, part_words=bad)
+            code, _, err = self.cli('q', 'needs_me')
+            self.assertEqual(code, 1, bad)
+            self.assertRegex(err, regex)
+        self.config(parts=PARTS, part_words={'Checkout': ['w%d' % i for i in range(20)]})
+        self.assertEqual(self.cli('q', 'needs_me')[0], 0)
+
+
 class Lint(Base):
     def put(self, n, part='Checkout'):
         for i in range(n):

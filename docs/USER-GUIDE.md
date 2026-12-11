@@ -172,7 +172,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk fact retire <id> why=".."` | Take a fact out of the current set, with the reason. |
 | `trk fact show <id> [--json]` | One fact with the chain of facts it replaced. |
 | `trk facts ["<part>"] [--all] [--json]` | The current facts by part, newest first. `--all` adds the replaced and retired facts, marked. |
-| `trk search "<text>" [--limit N] [--json]` | Search rows, facts and events. All the words first, then any of the content words. Facts come first, events last. |
+| `trk search "<text>" [--limit N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
@@ -272,6 +272,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
+| `part_words` | Other words that people use for a part, so search finds its facts: an object of part name to a list of at most 20 words, for example `{"Checkout": ["till", "basket", "pay"]}`. Every part must be in `parts`. | `{}` |
 | `story_required` | `true` or `false`. When `true`, `trk lint` also reports rows that say or ask too little (see [Lint](#lint)). | `false` |
 | `media_dirs` | Folders whose pictures and videos the app may show: an object of name (`a-z`, `0-9`, `-`) to absolute or `~` path, for example `{"shots": "~/Pictures/refit"}`. | `media` next to the database |
 | `hide` | Pages and tabs that this project does not use. Any of: `my backlog`, `due soon`, `stale`, `waiting on others`, `drafts pending`, `sent no reply`, `parked`, `not clear`, `autopilot`, `portfolio`, `all workstreams`, `items`, `drafts`, `people`, `approvals`, `decisions`, `risks`, `deploys`, `timeline`, `log`, `cost`. A name that is both a page and a tab hides both. | nothing |
@@ -491,7 +492,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min` and `parts`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts` and `part_words`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 

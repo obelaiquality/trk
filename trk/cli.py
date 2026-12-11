@@ -269,7 +269,7 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
-             'media_dirs', 'hide', 'story_required', 'parts'}
+             'media_dirs', 'hide', 'story_required', 'parts', 'part_words'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -278,7 +278,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [],
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -317,6 +317,9 @@ def config():
                 raise TrkError('config: parts must not repeat a name (case does not count)')
             cfg[k] = names
             continue
+        if k == 'part_words':
+            cfg[k] = parse_part_words(v, [x.strip() for x in data['parts'] if isinstance(x, str)] if isinstance(data.get('parts'), list) else [])
+            continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
                 raise TrkError('config: due_group_min must be 0 (off) or a whole number of at least 2')
@@ -353,6 +356,22 @@ def config():
         cfg['me'] = os.environ['TRK_ME']
     _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
     return cfg
+
+
+def parse_part_words(v, parts):
+    """Config key part_words: {part: [other words people use for it]}, at most 20 words a part. -> {part (config spelling): words}."""
+    if not isinstance(v, dict) or not all(isinstance(ws, list) and all(isinstance(x, str) and x.strip() for x in ws) for ws in v.values()):
+        raise TrkError('config: part_words must map a part name to a list of words, for example {"Checkout": ["till", "basket"]}')
+    by_low = {p.lower(): p for p in parts}
+    out = {}
+    for name, ws in v.items():
+        part = by_low.get(str(name).strip().lower())
+        if part is None:
+            raise TrkError('config: part_words names the part %r, which is not in "parts": add it there first' % name)
+        if len(ws) > 20:
+            raise TrkError('config: part_words for %s has %d words; the limit is 20' % (part, len(ws)))
+        out[part] = list(dict.fromkeys(x.strip() for x in ws))
+    return out
 
 
 SOURCE_KEYS = {'name', 'roles', 'ref_patterns', 'state_map'}
@@ -3004,37 +3023,44 @@ def fts_query(q):
     return ' '.join('"%s"*' % t for t in terms)
 
 
-SEARCH_ORDER = "CASE kind WHEN 'fact' THEN 0 WHEN 'event' THEN 2 ELSE 1 END, bm25(search, 0.0, 0.0, 1.0, 2.0)"
-SEARCH_SQL = ("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet FROM search "
-              "WHERE search MATCH ? ORDER BY " + SEARCH_ORDER + " LIMIT ?")
+SEARCH_RANK = "bm25(search, 0.0, 0.0, 1.0, 2.0)"
+SEARCH_SQL = ("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet, " + SEARCH_RANK + " AS rk FROM search "
+              "WHERE search MATCH ? ORDER BY rk LIMIT ?")
 
 
 def search_rows(db, match, limit):
-    """Rows for one FTS query; a query that FTS5 cannot read gives no rows (odd input never raises)."""
+    """Rows (with their bm25 rank `rk`, lower is better) for one FTS query. A query that FTS5 cannot read gives no rows."""
     try:
         return [dict(r) for r in db.execute(SEARCH_SQL, (match, limit))]
     except sqlite3.OperationalError:
         return []
 
 
+def search_group(kind):
+    return 0 if kind == 'fact' else (2 if kind == 'event' else 1)
+
+
 def do_search(db, q, limit=30):
-    """The AND of all the words (as prefixes) first; then, to fill up, the OR of the content words (stopwords dropped)
-    in title and body. Facts first, events last, by bm25. Never raises on odd input."""
+    """Stage 1: the AND of all the words, each a prefix (so it works while one types). Stage 2: the content words of the
+    question (stopwords dropped) as whole words, ranked by how many different ones a row has, then bm25; a word that is one
+    of a part's other words (config part_words) also finds that part's facts. Facts first, events last over the whole list,
+    then stage, then rank. Never raises on odd input."""
     try:
         rows = search_rows(db, fts_query(q), limit)
     except TrkError:  # no words at all
         return []
+    cand = [((search_group(r['kind']), 0, 0.0, r['rk']), r) for r in rows]
     seen = {(r['kind'], r['ref']) for r in rows}
-    if len(rows) < limit:
-        from trk import facts
-        words = [w for w in facts.content_words(q) if len(w) <= 60][:12]
-        if len(words) > 1 or (words and not rows):
-            match = '{title body} : (%s)' % ' OR '.join('"%s"*' % w for w in words)
-            for r in search_rows(db, match, limit + len(rows)):
-                if (r['kind'], r['ref']) not in seen and len(rows) < limit:
-                    seen.add((r['kind'], r['ref']))
-                    rows.append(r)
-    return rows
+    from trk import facts
+    for score, rk, r in facts.or_search(db, q, search_rows, 200):
+        if (r['kind'], r['ref']) not in seen:
+            seen.add((r['kind'], r['ref']))
+            cand.append(((search_group(r['kind']), 1, -score, rk), r))
+    cand.sort(key=lambda c: c[0])
+    out = [r for _, r in cand[:limit]]
+    for r in out:
+        r.pop('rk', None)
+    return out
 
 
 # ---------------------------------------------------------------- arg helpers / output
