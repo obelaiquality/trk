@@ -61,7 +61,7 @@ export const S = {
   today: q.get('today') || localToday(),
   theme: q.get('theme') || tryGet('theme') || '', density: tryGet('density') || '36', collapsedSb: sbStored(),
   draftEdit: null, nextEdit: null, answered: new Set(), answerText: new Map(), tl: new Map(), tlAll: false, tlActor: '', tlKind: '', tlFocus: null, tlHl: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
-  lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, files: new Map(),
+  notes: { parts: [], data: null, err: null }, noteOpen: new Set(), fact: null, lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, files: new Map(),
 };
 function sbStored() { try { const v = localStorage.getItem('trk.sidebarCollapsed'); return v == null ? localStorage.getItem('orch.sb') === '1' : v === '1'; } catch { return false; } }
 function tryGet(k) { try { return localStorage.getItem('orch.' + k); } catch { return null; } }

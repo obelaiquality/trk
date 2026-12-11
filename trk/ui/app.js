@@ -7,6 +7,7 @@ import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, 
 import { renderPanel, nextHintHtml } from './js/panel.js';
 import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
+import { noteHref } from './js/notes.js';
 import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
@@ -32,16 +33,18 @@ function parseHash() {
   let name = segs[0] || 'view', arg = segs[1] ?? null;
   if (name === 'view' && !arg) arg = 'needs_me';
   if (name === 'ws') arg = Number(arg);
+  if (name === 'notes' && arg) { try { arg = decodeURIComponent(arg); } catch { /* keep the raw text */ } }
+  S.fact = Number(p.get('fact')) || null;
   S.route = { name, arg }; if (p.get('mode') === 'board' || p.get('mode') === 'list') S.mode = p.get('mode'); S.peek = Number(p.get('peek')) || null; S.q = p.get('q') || ''; S.group = p.get('group') || null;
 }
-function hashFor(route, { peek, q, group, mode } = {}) {
-  let h = `#/${route.name}${route.arg != null ? '/' + route.arg : ''}`; const p = new URLSearchParams();
-  if (peek) p.set('peek', peek); if (q) p.set('q', q); if (group) p.set('group', group); if (mode === 'board') p.set('mode', 'board');
+function hashFor(route, { peek, q, group, mode, fact } = {}) {
+  let h = `#/${route.name}${route.arg != null ? '/' + (route.name === 'notes' ? encodeURIComponent(route.arg) : route.arg) : ''}`; const p = new URLSearchParams();
+  if (peek) p.set('peek', peek); if (q) p.set('q', q); if (group) p.set('group', group); if (fact) p.set('fact', fact); if (mode === 'board') p.set('mode', 'board');
   const s = p.toString(); return s ? h + '?' + s : h;
 }
 const go = (h) => { if (location.hash === h) applyRoute(); else location.hash = h; };
 function setParams(patch) {
-  const next = { peek: S.peek, q: S.q, group: S.group, mode: S.mode, ...patch };
+  const next = { peek: S.peek, q: S.q, group: S.group, mode: S.mode, fact: S.fact, ...patch };
   const h = hashFor(S.route, next);
   history.replaceState(null, '', h); parseHash(); afterRoute();
 }
@@ -55,6 +58,7 @@ async function afterRoute() {
   if (id && S.loaded) loadDetail(id);
   if (S.loaded && isAggregate(S.route.name)) { await loadAggregate(S.route.name); renderAll(); }
   if (S.loaded && S.route.name === 'cost') loadCost();
+  if (S.loaded && S.route.name === 'notes') await loadNotes();
 }
 async function loadUnlinked() { try { S.unlinked = await get('/api/sessions?unlinked=1'); } catch { /* the note is optional */ } }
 async function loadTimeline(id) { try { S.tl.set(id, await get(`/api/events?ws=${Number(id)}&limit=1000`)); } catch { /* the timeline shows a skeleton until the next refresh */ } }
@@ -63,6 +67,15 @@ async function loadDetail(id) {
   loadUnlinked().then(() => { if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll(); });
   try { const d = await get('/api/ws/' + id); S.details.set(id, d); if (d.workstream && S.ws.has(id)) S.ws.set(id, { ...S.ws.get(id), ...d.workstream }); } catch { return; }
   if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll();
+}
+// the notes of the part on the page; a bare #/notes goes to the first part
+async function loadNotes() {
+  const N = S.notes;
+  if (S.route.name !== 'notes') return;
+  if (!S.route.arg) { if (N.parts.length) history.replaceState(null, '', hashFor({ name: 'notes', arg: N.parts[0].name }, { peek: S.peek })); parseHash(); }
+  const part = S.route.arg; if (!part) { renderAll(); return; }
+  try { N.data = await get('/api/facts?part=' + encodeURIComponent(part)); N.err = null; } catch (e) { N.data = null; N.err = e.message; }
+  renderAll();
 }
 async function loadCost() { try { S.costRows = await get('/api/views/cost_by_ws'); renderAll(); } catch { S.costRows = null; } }
 
@@ -73,14 +86,15 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [board, ap, roa, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
-    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
+    const [board, ap, roa, notes, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
+    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; if (notes) S.notes.parts = notes.parts; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
     VIEW_NAMES.forEach((n, i) => { S.viewRows[n] = rows[i]; });
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
     const jobs = [];
     if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked(), loadTimeline(id));
     if (isAggregate(S.route.name)) jobs.push(loadAggregate(S.route.name));
+    if (S.route.name === 'notes') jobs.push(loadNotes());
     refreshFiles();
     if (S.route.name === 'cost') jobs.push(get('/api/views/cost_by_ws').then((r) => { S.costRows = r; }).catch(() => {}));
     await Promise.all(jobs);
@@ -469,7 +483,9 @@ S.fn.render = () => renderAll();
 S.fn.catCommands = () => [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => ({ label: `Open category: ${c}`, run: () => go('#/cat/' + slug(c)), icon: 'folder' }));
 S.fn.go = go; S.fn.undo = undo; S.fn.ctxWs = ctxWs; S.fn.addItem = addItem; S.fn.addNote = addNote; S.fn.newWs = newWs;
 S.fn.openWs = (id) => go(`#/view/all?peek=${id}`);
-S.fn.search = async (q) => (await get('/api/search?q=' + encodeURIComponent(q))).map((r) => ({ ...r, ws_id: r.ws_id ?? (r.kind === 'ws' ? Number(r.ref) : undefined) })).filter((r) => r.ws_id);
+S.fn.search = async (q) => (await get('/api/search?q=' + encodeURIComponent(q))).map((r) => ({ ...r, ws_id: r.ws_id ?? (r.kind === 'ws' ? Number(r.ref) : undefined) })).filter((r) => r.ws_id || r.kind === 'fact');
+S.fn.openFact = (part, id) => go(noteHref(part, id));
+S.fn.noteCommands = () => S.notes.parts.map((p) => ({ label: `Notes: ${p.name}`, sub: `${p.count} current`, run: () => go(noteHref(p.name)), icon: 'log' }));
 
 // ------------------------------------------------------------------ pointer handling
 function onClick(e) {
@@ -677,6 +693,7 @@ function boot() {
   new ResizeObserver(() => growAll()).observe(document.body);
   document.addEventListener('contextmenu', onContextMenu);
   initDrag();
+  document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.note) { if (d.open) S.noteOpen.add(d.dataset.note); else S.noteOpen.delete(d.dataset.note); } }, true);
   initMedia(() => { if (S.panelDirty) renderAll(); });
   initSidebarResize();
   document.addEventListener('click', onClick);
@@ -687,7 +704,7 @@ function boot() {
   document.addEventListener('focusout', (e) => { const t = e.target; if (t && t.id === 'next-input' && S.nextEdit && t.value.trim() === (t.dataset.orig || '')) setTimeout(() => { if (document.activeElement !== t) { S.nextEdit = null; renderAll(); } }, 0); });
   $('#scrim').addEventListener('click', closePeek);
   const fi = $('#filter-input');
-  fi.addEventListener('input', () => { S.q = fi.value; history.replaceState(null, '', hashFor(S.route, { peek: S.peek, q: S.q, group: S.group, mode: S.mode })); renderAll(); });
+  fi.addEventListener('input', () => { S.q = fi.value; history.replaceState(null, '', hashFor(S.route, { peek: S.peek, q: S.q, group: S.group, mode: S.mode, fact: S.fact })); renderAll(); });
   fi.addEventListener('blur', () => { if (!S.q) { S.filterOpen = false; renderHeader(currentModel()); } });
   refresh().then(() => { if (S.loaded) afterRoute(); });
   connectStream();

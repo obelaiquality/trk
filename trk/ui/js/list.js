@@ -6,6 +6,7 @@ import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
+import { sidebarHtml as notesSidebar, pageHtml as notesHtml } from './notes.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
 // ------------------------------------------------------------ list models
@@ -140,6 +141,7 @@ export function renderSidebar() {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
   }
+  html += notesSidebar(S.notes.parts, r.name === 'notes' ? r.arg : '');
   const other = OTHER.filter((o) => !isHidden(o.title));
   if (other.length) html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
   const apN = S.board?.views?.approvals_pending;
@@ -168,6 +170,7 @@ export function pageTitle() {
   if (r.name === 'view') return r.arg === 'all' ? 'All workstreams' : VIEWS.find((v) => v.id === r.arg)?.title || 'View';
   if (r.name === 'cat') return [...CATS, ...new Set([...S.ws.values()].map((w) => w.category))].find((c) => slug(c || '') === r.arg) || 'Category';
   if (r.name === 'ws') return wsById(r.arg)?.title || 'Workstream';
+  if (r.name === 'notes') return r.arg ? `Notes: ${r.arg}` : 'Notes';
   if (r.name === 'autopilot') return AUTOPILOT.title;
   return OTHER.find((o) => o.id === r.name)?.title || CFG.product_name;
 }
@@ -182,7 +185,7 @@ export function renderHeader(model) {
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
   const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
-  html += `<h1 class="lh-title">${onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
+  html += `<h1 class="lh-title">${r.name === 'notes' ? 'Notes' : onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
@@ -238,7 +241,7 @@ function reconcile(container, items) {
 export function renderBody(model) {
   const body = $('#list'); const r = S.route;
   const mode = isListRoute() ? (S.mode === 'board' ? 'board' : 'list') : (r.name === 'view' && r.arg === 'portfolio' ? 'portfolio' : r.name);
-  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' ? 'group' : 'listbox'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
+  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' || mode === 'notes' ? 'group' : 'listbox'); body.setAttribute('aria-label', mode === 'notes' ? 'Notes' : 'Workstreams'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
   if (mode === 'log') return renderLog(body);
@@ -246,8 +249,16 @@ export function renderBody(model) {
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
   body._ws = r.arg;
   if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); decorate(body); } }
+  if (mode === 'notes') showHit(body);
 }
 
+// a hit from search: bring the marked row into view once for each address
+function showHit(body) {
+  const key = hitKey(); if (!S.fact || body._hit === key) return;
+  const el = body.querySelector('.nrow.is-hit'); if (!el) return;
+  body._hit = key; el.scrollIntoView({ block: 'center' });
+}
+const hitKey = () => `${S.route.arg}|${S.fact}`;
 const boardDone = (w) => S.mode === 'board' && w.status === 'done' && !w.parked;  // the board's Done column shows finished work
 // ------------------------------------------------------------ board: one column per status (or category, priority, section), drag a card to change it
 export const BOARD_COLS = ['in_progress', 'waiting', 'blocked', 'stale', 'done'];
@@ -365,10 +376,19 @@ export function applyCursorAttrs() {
 
 // ------------------------------------------------------------ other pages
 const wsLinkT = (id, title) => `<a class="lk" href="#/view/all?peek=${Number(id)}">${esc(title || (wsById(id)?.title) || '#' + id)}</a>`;
+// the notes of one part: loading, a part that does not exist, or the page
+function notesPage() {
+  const N = S.notes; const arg = S.route.arg;
+  if (!arg) return emptyState('Pick a part', 'Choose a part under Notes in the sidebar.', 'log');
+  if (N.data && N.data.part.toLowerCase() === String(arg).toLowerCase()) return notesHtml(N.data, { open: S.noteOpen, hit: S.fact });
+  if (N.err) return emptyState('No notes for this part', `There is no part called ${esc(arg)}. Choose one under Notes in the sidebar.`, 'log');
+  return emptyState('Loading notes', 'Reading the tracker.', 'log');
+}
 function pageHtml(name) {
   if (name === 'cost') return costHtml();
   if (name === 'autopilot') return autopilotHtml();
   if (name === 'portfolio') return portfolioHtml();
+  if (name === 'notes') return notesPage();
   const tbl = { drafts: 'messages', approvals: 'approvals', decisions: 'decisions', risks: 'risks' }[name];
   const rows = tbl ? listRows(tbl) : null;
   const loading = (what, ic) => emptyState(`Loading ${what}`, 'Reading the tracker.', ic);

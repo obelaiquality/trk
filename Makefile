@@ -49,6 +49,7 @@ ui-check:
 	node trk/ui/timeline-test.mjs
 	node trk/ui/story-test.mjs
 	node trk/ui/renew-test.mjs
+	node trk/ui/notes-test.mjs
 
 ci: test fuzz ui-check
 
