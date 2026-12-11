@@ -552,6 +552,65 @@ def groups_suggest(opts):
         print('Left out (no word in common with another part, so they stay under Other): %s' % ', '.join(res['left_out']), file=sys.stderr)
 
 
+# ---------------------------------------------------------------- duplicates: `trk dupes` only prints
+
+def near_pairs(items):
+    """items: [(key, stem set)] -> [(score, key a, key b, shared stems)] for every pair that passes the test of `trk fact add`
+    (Jaccard >= SAME), best first, then by key. Stems are made once for each item, not for each pair."""
+    out = []
+    for i, (ka, sa) in enumerate(items):
+        for kb, sb in items[i + 1:]:
+            j = jaccard(sa, sb)
+            if j >= SAME:
+                out.append((j, ka, kb, sorted(sa & sb)))
+    return sorted(out, key=lambda p: (-round(p[0], 9), p[1], p[2]))
+
+
+def spell(shared, *texts):
+    """The shared stems as whole words (the shortest spelling in the texts), so a reason reads as words."""
+    words = [w for t in texts for w in content_words(t)]
+    return [min((w for w in words if stem(w) == st), key=lambda w: (len(w), w), default=st) for st in shared]
+
+
+def dupes(db):
+    """{'workstreams': [{ids, titles, score, shared}], 'facts': [{part, ids, texts, score, shared}]}: live workstreams whose titles,
+    and current facts of one part whose texts, say nearly the same."""
+    live = "parked=0 AND status NOT IN ('done','closed','parked')"
+    rows = db.execute('SELECT id, title FROM workstreams WHERE %s ORDER BY id' % live).fetchall()
+    titles = {r['id']: r['title'] for r in rows}
+    ws = [{'ids': [a, b], 'titles': [titles[a], titles[b]], 'score': round(j, 2), 'shared': spell(sh, titles[a], titles[b])}
+          for j, a, b, sh in near_pairs([(r['id'], stems(r['title'])) for r in rows])]
+    fs = []
+    for part in part_names(db):
+        texts = {r['id']: r['text'] for r in db.execute('SELECT id, text FROM facts WHERE part=? AND %s ORDER BY id' % CURRENT, (part,))}
+        fs += [{'part': part, 'ids': [a, b], 'texts': [texts[a], texts[b]], 'score': round(j, 2), 'shared': spell(sh, texts[a], texts[b])}
+               for j, a, b, sh in near_pairs([(i, stems(t)) for i, t in texts.items()])]
+    return {'workstreams': ws, 'facts': fs}
+
+
+def cmd_dupes(args):
+    pos, opts = C.parse(args, bools=('json',))
+    if pos:
+        raise C.UsageError('usage: trk dupes [--json]')
+    db = C.connect()
+    try:
+        found = dupes(db)
+    finally:
+        db.close()
+    if opts.get('json'):
+        return C.jprint(found)
+    for d in found['workstreams']:
+        print('workstreams %d and %d: "%s" / "%s" (%d%% the same words: %s)'
+              % (d['ids'][0], d['ids'][1], C.trunc(C.plain(d['titles'][0]), 50), C.trunc(C.plain(d['titles'][1]), 50), round(d['score'] * 100), ', '.join(d['shared'])))
+    for d in found['facts']:
+        print('%s: facts f%d and f%d: "%s" / "%s" (%d%% the same words: %s)'
+              % (d['part'], d['ids'][0], d['ids'][1], C.trunc(C.plain(d['texts'][0]), 50), C.trunc(C.plain(d['texts'][1]), 50), round(d['score'] * 100), ', '.join(d['shared'])))
+    if not (found['workstreams'] or found['facts']):
+        print('(no near copies)')
+    else:
+        print('Only listed: nothing is changed. Merge a pair with trk park / trk done, or trk fact add ... replaces=ID.', file=sys.stderr)
+
+
 # ---------------------------------------------------------------- lint, API, demo
 
 def crowded_parts(db):

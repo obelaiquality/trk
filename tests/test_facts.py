@@ -522,5 +522,43 @@ class Api(Base):
         self.assertEqual(self.n('facts'), 0)
 
 
+class Dupes(Base):
+    def test_workstreams_and_facts_that_say_nearly_the_same(self):
+        a = self.ws('Paint the hall ceiling')
+        b = self.ws('Paint the hall ceiling again')
+        self.ws('Order new windows')
+        self.ws('Paint the hall ceiling', status='done')  # not live: left out
+        f1 = self.save('The cart total is held in whole cents')
+        f2 = self.save_new('The cart total is held as whole cents')
+        self.save('Sync runs every five minutes', 'Sync')
+        out = self.ok('dupes')
+        self.assertIn('workstreams %d and %d' % (a, b), out)
+        self.assertEqual(out.count('workstreams '), 1)
+        self.assertIn('Checkout: facts f%d and f%d' % (f1, f2), out)
+        self.assertNotIn('Sync', out)
+        found = json.loads(self.ok('dupes', '--json'))
+        self.assertEqual(found['workstreams'][0]['ids'], [a, b])
+        self.assertEqual(found['workstreams'][0]['shared'], ['ceiling', 'hall', 'paint'])
+        self.assertEqual(found['facts'][0]['part'], 'Checkout')
+
+    def save_new(self, text):
+        code, out, err = self.add(text, 'Checkout', 'decided', 'a test run', '--new')
+        self.assertEqual(code, 0, err)
+        return int(out.split()[2])
+
+    def test_it_only_prints(self):
+        self.ws('Paint the hall ceiling')
+        self.ws('Paint the hall ceiling again')
+        before = (self.n('workstreams'), self.n('events'))
+        self.ok('dupes')
+        self.assertEqual((self.n('workstreams'), self.n('events')), before)
+
+    def test_nothing_alike(self):
+        self.ws('Order new windows')
+        self.ws('Plan the garden')
+        self.assertEqual(self.ok('dupes'), '(no near copies)\n')
+        self.assertEqual(self.cli('dupes', 'x')[0], 64)
+
+
 if __name__ == '__main__':
     unittest.main()
