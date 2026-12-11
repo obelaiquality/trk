@@ -6,7 +6,7 @@ import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
-import { sidebarHtml as notesSidebar, pageHtml as notesHtml } from './notes.js';
+import { sidebarHtml as notesSidebar, pageHtml as notesHtml, overviewHtml, groupOf, notesEmpty } from './notes.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
 // ------------------------------------------------------------ list models
@@ -141,7 +141,12 @@ export function renderSidebar() {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
   }
-  html += notesSidebar(S.notes.parts, r.name === 'notes' ? r.arg : '');
+  const here = r.name === 'notes' ? r.arg : '';
+  if (here && S.noteSeen !== here) {  // arriving at a part opens its group once; a click can close it again
+    S.noteSeen = here; const g = groupOf(S.notes.groups, here);
+    if (g && !S.noteGroups.has(g)) { S.noteGroups.add(g); try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ } }
+  }
+  html += notesSidebar(S.notes.parts, here, { groups: S.notes.groups, open: S.noteGroups, overview: r.name === 'notes' && !r.arg });
   const other = OTHER.filter((o) => !isHidden(o.title));
   if (other.length) html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
   const apN = S.board?.views?.approvals_pending;
@@ -379,7 +384,7 @@ const wsLinkT = (id, title) => `<a class="lk" href="#/view/all?peek=${Number(id)
 // the notes of one part: loading, a part that does not exist, or the page
 function notesPage() {
   const N = S.notes; const arg = S.route.arg;
-  if (!arg) return emptyState('Pick a part', 'Choose a part under Notes in the sidebar.', 'log');
+  if (!arg) return N.parts.length ? overviewHtml(N.parts, N.groups, S.noteFilter) : emptyState(notesEmpty.none, notesEmpty.noneHint, 'log');
   if (N.data && N.data.part.toLowerCase() === String(arg).toLowerCase()) return notesHtml(N.data, { open: S.noteOpen, hit: S.fact });
   if (N.err) return emptyState('No notes for this part', `There is no part called ${esc(arg)}. Choose one under Notes in the sidebar.`, 'log');
   return emptyState('Loading notes', 'Reading the tracker.', 'log');

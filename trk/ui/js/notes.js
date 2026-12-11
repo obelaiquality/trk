@@ -15,16 +15,69 @@ const fullDay = (f) => String(f.ts || '').slice(0, 10);
 const cut = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
 const withPicture = (f) => !!f.picture && !!mediaSrc(f.picture);
 
-// ---- sidebar: one line for each part with its count of current facts; a part with no facts shows dimmed
-export function sidebarHtml(parts, current) {
+// ---- sidebar. Few parts, no groups: one line for each part. Groups (config part_groups): one line for each group with its count,
+// closed unless `open` holds it; its parts show under it. Many parts and no groups: one line, "Notes", that leads to the overview.
+// The round letter (n-ini) shows only in the narrow rail, where the names are hidden; the stylesheet decides.
+export const FLAT_MAX = 8;
+const ARTICLES = new Set(['the', 'a', 'an']);
+export const initial = (name) => {
+  const words = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+  const w = words.find((x) => !ARTICLES.has(x.toLowerCase())) || words[0] || '';
+  return [...w.replace(/^[^\p{L}\p{N}]+/u, '')][0] || [...w][0] || '';
+};
+const total = (parts) => parts.reduce((n, p) => n + (Number(p.count) || 0), 0);
+const noteWord = (n) => (n === 1 ? 'note' : 'notes');
+export const groupOf = (groups, part) => ((groups || []).find((g) => g.parts.some((p) => String(p).toLowerCase() === String(part ?? '').toLowerCase())) || {}).name || null;
+function partLine(p, cur, sub) {
+  const here = p.name.toLowerCase() === cur ? ' aria-current="page"' : '';
+  return `<a class="sb-item${sub ? ' sb-sub-item' : ''}${p.count ? '' : ' is-dim'}" href="${esc(noteHref(p.name))}" title="${esc(p.name)}" aria-label="${esc(p.name)}, ${Number(p.count) || 0} ${noteWord(p.count)}"${here}><span class="n-ini" aria-hidden="true">${esc(initial(p.name))}</span><span class="t">${esc(p.name)}</span><span class="n num">${Number(p.count) || 0}</span></a>`;
+}
+export function sidebarHtml(parts, current, o = {}) {
   if (!parts || !parts.length) return '';
   const cur = String(current ?? '').toLowerCase();
-  const items = parts.map((p) => {
-    const here = p.name.toLowerCase() === cur ? ' aria-current="page"' : '';
-    const dim = p.count ? '' : ' is-dim';
-    return `<a class="sb-item${dim}" href="${esc(noteHref(p.name))}" title="${esc(p.name)}" aria-label="${esc(p.name)}, ${p.count} ${p.count === 1 ? 'note' : 'notes'}"${here}><span class="n-ini" aria-hidden="true">${esc([...p.name][0] || '')}</span><span class="t">${esc(p.name)}</span><span class="n num">${Number(p.count) || 0}</span></a>`;
+  const groups = o.groups && o.groups.length ? o.groups : null; const open = o.open || new Set();
+  if (!groups && parts.length > FLAT_MAX) {
+    const n = total(parts);
+    return `<div class="sb-label">Notes</div><a class="sb-item" href="#/notes" title="Notes" aria-label="Notes, ${n} ${noteWord(n)}"${o.overview ? ' aria-current="page"' : ''}><span class="n-ini" aria-hidden="true">N</span><span class="t">Notes</span><span class="n num">${n}</span></a>`;
+  }
+  const label = `<a class="sb-label sb-label-link" href="#/notes" title="All notes">Notes</a>`;
+  if (!groups) return label + parts.map((p) => partLine(p, cur, false)).join('');
+  const byName = new Map(parts.map((p) => [p.name, p]));
+  const lines = groups.map((g) => {
+    const isOpen = open.has(g.name);
+    const kids = g.parts.map((n) => byName.get(n)).filter(Boolean);
+    return `<button type="button" class="sb-item sb-grp" data-act="note-group" data-ngroup="${esc(g.name)}" aria-expanded="${isOpen}" title="${esc(g.name)}" aria-label="${esc(g.name)}, ${Number(g.count) || 0} ${noteWord(g.count)}"><span class="n-chev" aria-hidden="true"></span><span class="n-ini" aria-hidden="true">${esc(initial(g.name))}</span><span class="t">${esc(g.name)}</span><span class="n num">${Number(g.count) || 0}</span></button>`
+      + (isOpen ? `<div class="sb-sub">${kids.map((p) => partLine(p, cur, true)).join('')}</div>` : '');
   });
-  return `<div class="sb-label">Notes</div>${items.join('')}`;
+  return label + lines.join('');
+}
+
+// ---- the overview page (#/notes): each group a small section, each part a row with its count and its newest fact
+const MAX_SNIP = 70;
+export function partMatches(p, q) {
+  const words = String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [p.name, ...(p.words || [])].join(' ').toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+function overviewRow(p) {
+  const nw = p.newest;
+  const snip = nw ? `<span class="n-pday num">${esc(shortDay(String(nw.ts || '').slice(0, 10)) || '')}</span>${esc(cut(nw.text, MAX_SNIP))}` : 'No notes yet';
+  return `<li><a class="n-prow${p.count ? '' : ' is-dim'}" href="${esc(noteHref(p.name))}"><span class="n-pname">${esc(p.name)}</span><span class="n-psnip">${snip}</span><span class="n-pn num" title="${Number(p.count) || 0} current ${noteWord(p.count)}">${Number(p.count) || 0}</span></a></li>`;
+}
+export function overviewResultsHtml(parts, groups, q = '') {
+  const shown = (parts || []).filter((p) => partMatches(p, q));
+  if (!shown.length) return `<p class="n-none">${(parts || []).length ? `No part matches “${esc(String(q).trim())}”.` : 'No parts are set.'}</p>`;
+  const byName = new Map(shown.map((p) => [p.name, p]));
+  const sect = (title, list, id) => `<section class="n-sect" aria-labelledby="${id}">${title == null ? `<h3 id="${id}" class="n-sr">All parts</h3>` : `<h3 id="${id}">${esc(title)}<span class="n-n num">${list.length}</span></h3>`}<ul class="n-parts">${list.map(overviewRow).join('')}</ul></section>`;
+  if (!groups || !groups.length) return sect(null, shown, 'n-g-all');
+  return groups.map((g, i) => ({ g, list: g.parts.map((n) => byName.get(n)).filter(Boolean), i })).filter((x) => x.list.length).map((x) => sect(x.g.name, x.list, 'n-g-' + x.i)).join('');
+}
+export function overviewHtml(parts, groups, q = '') {
+  const n = total(parts || []);
+  return `<div class="notes n-over"><header class="n-ohead"><h2 class="n-title">Notes</h2><span class="n-total num">${(parts || []).length} parts, ${n} ${noteWord(n)}</span></header>`
+    + `<input id="n-filter" class="n-filter" type="search" data-enter="notes-filter" placeholder="Filter parts" aria-label="Filter parts by name" autocomplete="off" spellcheck="false" value="${esc(q)}">`
+    + `<div id="n-results">${overviewResultsHtml(parts, groups, q)}</div></div>`;
 }
 
 // ---- one row: the full text, a small picture, the date; the proof and the id show when it is opened

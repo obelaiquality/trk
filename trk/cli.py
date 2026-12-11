@@ -269,7 +269,7 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
-             'media_dirs', 'hide', 'story_required', 'parts', 'part_words'}
+             'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
@@ -278,7 +278,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {},
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k == 'check_days':
@@ -319,6 +319,9 @@ def config():
             continue
         if k == 'part_words':
             cfg[k] = parse_part_words(v, [x.strip() for x in data['parts'] if isinstance(x, str)] if isinstance(data.get('parts'), list) else [])
+            continue
+        if k == 'part_groups':
+            cfg[k] = parse_part_groups(v, [x.strip() for x in data['parts'] if isinstance(x, str)] if isinstance(data.get('parts'), list) else [])
             continue
         if k == 'due_group_min':
             if isinstance(v, bool) or not isinstance(v, int) or v == 1 or v < 0:
@@ -371,6 +374,33 @@ def parse_part_words(v, parts):
         if len(ws) > 20:
             raise TrkError('config: part_words for %s has %d words; the limit is 20' % (part, len(ws)))
         out[part] = list(dict.fromkeys(x.strip() for x in ws))
+    return out
+
+
+def parse_part_groups(v, parts):
+    """Config key part_groups: an ordered {group name: [part names]}. A part is in at most one group; a part in none shows under
+    "Other". -> {group: [part (config spelling)]}, in the order written."""
+    eg = 'for example {"Money": ["Checkout", "Billing"], "Data": ["Sync"]}'
+    if not isinstance(v, dict) or not all(isinstance(ps, list) and ps and all(isinstance(x, str) and x.strip() for x in ps) for ps in v.values()):
+        raise TrkError('config: part_groups must map a group name to a non-empty list of part names, %s' % eg)
+    by_low = {p.lower(): p for p in parts}
+    out, home, seen = {}, {}, set()
+    for name, ps in v.items():
+        g = str(name).strip()
+        if not g or '\0' in g or len(g) > 40:
+            raise TrkError('config: a group name must be 1 to 40 characters')
+        if g.lower() == 'other' or g.lower() in seen:
+            raise TrkError('config: part_groups has the group name %r twice or uses "Other", which is kept for parts in no group' % g)
+        seen.add(g.lower())
+        out[g] = []
+        for x in ps:
+            part = by_low.get(x.strip().lower())
+            if part is None:
+                raise TrkError('config: part_groups names the part %r, which is not in "parts": add it there first' % x.strip())
+            if part in home:
+                raise TrkError('config: part %s is in two groups (%s and %s): put it in one' % (part, home[part], g))
+            home[part] = g
+            out[g].append(part)
     return out
 
 
@@ -2740,6 +2770,10 @@ def lint_findings(db, today_s, draft_days=3):
     from trk import facts
     for part, n in facts.crowded_parts(db):
         add('crowded_part', 'part %s' % part, None, 'part %s has %d current facts: merge some, or split the part' % (part, n))
+    loose = facts.ungrouped_parts(db)
+    if loose:
+        add('ungrouped_parts', 'parts', None, 'parts in no group (%d): %s%s. Add them to "part_groups" in the config; trk facts groups --suggest proposes groups'
+            % (len(loose), ', '.join(loose[:5]), ' and %d more' % (len(loose) - 5) if len(loose) > 5 else ''))
     if config()['story_required']:
         missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "

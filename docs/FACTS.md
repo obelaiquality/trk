@@ -34,10 +34,20 @@ Each refusal says in one sentence what to do, and writes nothing:
 
 Saving a fact writes one row and no event. A replaced or retired fact leaves the search index.
 
+## Many parts: groups
+
+With more than 8 parts the sidebar needs a shape. The optional config key `part_groups` is an ordered object of group name to part names, for example `{"part_groups": {"Money": ["Checkout", "Billing"], "Data": ["Sync"]}}`. A part is in at most one group; a part in no group shows under "Other", and the name "Other" is kept for that. The config check names an unknown part or a part in two groups.
+
+- The sidebar shows one closed line for each group with its count of current facts; a click opens it and shows its parts. The group of the open part is open, and the open groups are remembered in the browser. With more than 8 parts and no groups it shows one line, "Notes". The round letter of a part shows only in the narrow rail (the first word that is not "the", "a" or "an").
+- `#/notes` is the overview: each group a small section, each part a row with its count and its newest fact, and a filter box (name and `part_words`).
+- `trk facts groups [--json]` prints the groups and their counts.
+- `trk facts groups --suggest [--n K] [--json]` proposes groups from the words of each part's name, `part_words` and current facts (tf-idf, cosine, average-link clustering, K defaults to the rounded square root of the parts). It prints JSON to paste into the config, with a name idea for each group (its two most typical words). A part that shares no word with any other is left out and stays under Other. It never writes the config, and the same input gives the same output.
+- `trk lint` warns `ungrouped_parts` when there are more than 8 parts and some are in no group.
+
 ## Where facts show
 
 - `trk search` finds facts first and events last. It tries all the words (as prefixes, so it works while you type), then fills up with the content words of the question as whole words. A row that has more different words of the question comes first. A plain question works.
 - People use other words than the part name. The optional config key `part_words` gives one home for them, for example `{"part_words": {"Checkout": ["till", "basket", "pay"]}}` (at most 20 words a part; the part must be in `parts`). A question word that is one of them also finds the facts of that part, with a lower weight than a direct match. No reindex.
 - `trk lint` warns `crowded_part` when a part has more than 25 current facts: merge some, or split the part.
-- `GET /api/facts` lists the parts (name, count of current facts, cover picture). `GET /api/facts?part=NAME` gives the current facts, the older ones and the tasks they point to.
+- `GET /api/facts` lists the parts (name, count of current facts, cover picture, newest fact, `part_words`) and the groups. `GET /api/facts?part=NAME` gives the current facts, the older ones and the tasks they point to.
 - `trk export --json --redact` leaves the facts out, because they are private prose.

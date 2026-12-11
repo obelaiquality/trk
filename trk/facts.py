@@ -4,7 +4,9 @@ A fact is one row in `facts` and no row in `events`. The tool keeps the log clea
 config, a missing proof, a long text, and a text that is almost the same as a current fact. A new fact replaces the old
 one, so only what is true now shows; older facts stay one step away (`--all`, `trk fact show`).
 """
+import math
 import re
+import sys
 
 from trk import cli as C
 
@@ -12,6 +14,7 @@ MAX_WORDS = 25        # words in the text of one fact
 MAX_SEARCH_WORDS = 8  # search words (the `words` field)
 MAX_CHARS = 300       # a guard against 25 enormous words
 SAME = 0.5            # Jaccard overlap of content words from which a new fact counts as a repeat
+MAX_FLAT = 8          # parts a sidebar shows as one flat list; above it, with no groups, it shows one line for all notes
 CROWDED = 25          # current facts in one part, above which lint says merge or split
 KEYS = ('part', 'kind', 'proof', 'words', 'picture', 'ws', 'on', 'replaces')
 STOP = frozenset((
@@ -322,9 +325,11 @@ def facts_of(db, part, older=False):
 
 
 def cmd_facts(args):
-    pos, opts = C.parse(args, bools=('all', 'json'))
-    if len(pos) > 1:
-        raise C.UsageError('usage: trk facts ["<part>"] [--all] [--json]')
+    pos, opts = C.parse(args, vals=('n',), bools=('all', 'json', 'suggest'))
+    if pos and pos[0] == 'groups' and len(pos) == 1:
+        return cmd_groups(opts)
+    if len(pos) > 1 or opts.get('n') is not None or opts.get('suggest'):
+        raise C.UsageError('usage: trk facts ["<part>"] [--all] [--json]\n       trk facts groups [--json]\n       trk facts groups --suggest [--n K] [--json]')
     db = C.connect()
     try:
         if pos:
@@ -360,6 +365,186 @@ def cmd_facts(args):
         print('(no facts)')
 
 
+# ---------------------------------------------------------------- groups (config part_groups) and a suggestion
+
+OTHER = 'Other'  # the group of the parts that no group names
+
+
+def part_counts(db):
+    return {r[0]: r[1] for r in db.execute('SELECT part, count(*) FROM facts WHERE %s GROUP BY part' % CURRENT)}
+
+
+def group_list(db):
+    """[{name, parts, count}] in config order, then Other (the parts in no group, when there are any). [] when no part_groups are set."""
+    cfg = C.config()['part_groups']
+    if not cfg:
+        return []
+    counts = part_counts(db)
+    names = part_names(db)
+    homed = {p for ps in cfg.values() for p in ps}
+    out = [{'name': g, 'parts': list(ps), 'count': sum(counts.get(p, 0) for p in ps)} for g, ps in cfg.items()]
+    rest = [p for p in names if p not in homed]
+    if rest:
+        out.append({'name': OTHER, 'parts': rest, 'count': sum(counts.get(p, 0) for p in rest)})
+    return out
+
+
+def ungrouped_parts(db):
+    """Parts in no group when there are more than MAX_FLAT parts (the case where the sidebar needs groups), else []."""
+    names = part_names(db)
+    if len(names) <= MAX_FLAT:
+        return []
+    homed = {p for ps in C.config()['part_groups'].values() for p in ps}
+    return [p for p in names if p not in homed]
+
+
+def cmd_groups(opts):
+    if opts.get('suggest'):
+        return groups_suggest(opts)
+    if opts.get('n') is not None:
+        raise C.UsageError('--n goes with --suggest')
+    db = C.connect()
+    try:
+        groups = group_list(db)
+        counts = part_counts(db)
+        if not groups:
+            names = part_names(db)
+            groups = [{'name': OTHER, 'parts': names, 'count': sum(counts.values())}] if names else []
+        out = [dict(g, parts=[{'name': p, 'count': counts.get(p, 0)} for p in g['parts']]) for g in groups]
+        configured = bool(C.config()['part_groups'])
+    finally:
+        db.close()
+    if opts.get('json'):
+        return C.jprint(out)
+    if not out:
+        return print('(no parts are set; see "parts" in the config)')
+    if not configured:
+        print('no part_groups are set: every part is under Other. `trk facts groups --suggest` proposes groups.')
+    for g in out:
+        print('%s (%d parts, %d notes)' % (g['name'], len(g['parts']), g['count']))
+        for p in g['parts']:
+            print('  %s (%d)' % (p['name'], p['count']))
+
+
+def tokens(text, shown=None):
+    """Stemmed content words of a text, repeats kept (so the count means something), words of fewer than 3 letters left out.
+    `shown` (stem -> set of whole words) collects the spellings, so a group name can read as a word."""
+    out = []
+    for w in re.findall(r'[a-z]+', (text or '').lower()):
+        if w not in STOP and len(w) >= 3:
+            out.append(stem(w))
+            if shown is not None:
+                shown.setdefault(out[-1], set()).add(w)
+    return out
+
+
+def part_documents(db, names):
+    """({part: [tokens]}, {stem: whole words}) from the part name, its part_words and its current facts (text and search words)."""
+    words, shown = C.config()['part_words'], {}
+    docs = {n: tokens(n, shown) + tokens(' '.join(words.get(n, [])), shown) for n in names}
+    for r in db.execute('SELECT part, text, words FROM facts WHERE %s ORDER BY id' % CURRENT):
+        if r['part'] in docs:
+            docs[r['part']] += tokens(r['text'], shown) + tokens((r['words'] or '').replace(',', ' '), shown)
+    return docs, shown
+
+
+def tfidf(docs):
+    """One L2-normalised {term: weight} per document: (1 + log count) times a smoothed idf, so a word that every part uses weighs nothing."""
+    n = len(docs)
+    df = {}
+    for d in docs:
+        for t in set(d):
+            df[t] = df.get(t, 0) + 1
+    vecs = []
+    for d in docs:
+        v = {}
+        for t in d:
+            v[t] = v.get(t, 0) + 1
+        v = {t: (1 + math.log(c)) * math.log((1 + n) / (1 + df[t])) for t, c in v.items()}
+        norm = math.sqrt(sum(x * x for x in v.values()))
+        vecs.append({t: x / norm for t, x in v.items() if x} if norm else {})
+    return vecs
+
+
+def cosine(a, b):
+    if len(b) < len(a):
+        a, b = b, a
+    return sum(x * b.get(t, 0.0) for t, x in a.items())
+
+
+def average_link(sim, k):
+    """Merge the two clusters with the highest average similarity until k remain. Ties go to the lower indexes, so the same
+    input always gives the same clusters. -> lists of indexes, each ascending, ordered by their first index."""
+    clusters = [[i] for i in range(len(sim))]
+    while len(clusters) > k:
+        best = None
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                s = sum(sim[a][b] for a in clusters[i] for b in clusters[j]) / (len(clusters[i]) * len(clusters[j]))
+                if best is None or s > best[0] + 1e-12:
+                    best = (s, i, j)
+        _, i, j = best
+        clusters[i] = sorted(clusters[i] + clusters[j])
+        del clusters[j]
+    return sorted(clusters, key=lambda c: c[0])
+
+
+def suggest_groups(docs, names, k=None, shown=None):
+    """Propose groups of the parts (k of them, default round(sqrt(parts))). Pure: no database, no config.
+    -> ({'groups': [{'name', 'words', 'parts'}], 'left_out': [parts]}). A part that shares no word with any other part has nothing
+    to go on: it is left out of the proposal (it then shows under Other) and does not count toward k."""
+    n = len(names)
+    vecs = tfidf([docs[p] for p in names])
+    sim = [[cosine(vecs[i], vecs[j]) if i != j else 1.0 for j in range(n)] for i in range(n)]
+    kept = [i for i in range(n) if any(sim[i][j] > 1e-9 for j in range(n) if j != i)]
+    left = [names[i] for i in range(n) if i not in kept]
+    if not kept:
+        return {'groups': [], 'left_out': left}
+    k = max(1, min(len(kept), k if k else int(round(math.sqrt(n)))))
+    shown = shown or {}
+    out, used = [], set()
+    for c in average_link([[sim[i][j] for j in kept] for i in kept], k):
+        c = [kept[x] for x in c]
+        weight = {}
+        for i in c:
+            for t, x in vecs[i].items():
+                weight[t] = weight.get(t, 0.0) + x
+        top = [t for t, _ in sorted(weight.items(), key=lambda tx: (-round(tx[1], 9), tx[0]))[:2]]
+        words = [min(shown.get(t, {t}), key=lambda w: (len(w), w)) for t in top]
+        name = ' and '.join(words).capitalize() if words else names[c[0]]
+        base, i = name, 2
+        while name.lower() in used:
+            name, i = '%s %d' % (base, i), i + 1
+        used.add(name.lower())
+        out.append({'name': name, 'words': words, 'parts': [names[i] for i in c]})
+    return {'groups': out, 'left_out': left}
+
+
+def groups_suggest(opts):
+    n = opts.get('n')
+    if n is not None and (not str(n).isdigit() or int(n) < 1):
+        raise C.UsageError('--n takes a whole number of groups, 1 or more')
+    db = C.connect()
+    try:
+        names = part_names(db)
+        if not names:
+            raise C.TrkError('no parts are set (see "parts" in the config)')
+        if n is not None and int(n) > len(names):
+            raise C.UsageError('--n %s is more than the %d parts' % (n, len(names)))
+        docs, shown = part_documents(db, names)
+        res = suggest_groups(docs, names, int(n) if n is not None else None, shown)
+        groups = res['groups']
+    finally:
+        db.close()
+    if opts.get('json'):
+        return C.jprint({'part_groups': {g['name']: g['parts'] for g in groups}, 'name_words': {g['name']: g['words'] for g in groups}, 'left_out': res['left_out']})
+    lines = ['    %s: %s' % (C.json.dumps(g['name'], ensure_ascii=False), C.json.dumps(g['parts'], ensure_ascii=False)) for g in groups]
+    print('{\n  "part_groups": {\n%s\n  }\n}' % ',\n'.join(lines))
+    print('Proposal only: nothing is written. Each name is its two most typical words; rename them, then paste this into the config.', file=sys.stderr)
+    if res['left_out']:
+        print('Left out (no word in common with another part, so they stay under Other): %s' % ', '.join(res['left_out']), file=sys.stderr)
+
+
 # ---------------------------------------------------------------- lint, API, demo
 
 def crowded_parts(db):
@@ -372,11 +557,16 @@ def api_facts(db, q):
     """GET /api/facts: the parts with their counts and covers. GET /api/facts?part=NAME: one part. Read only."""
     name = (q.get('part', [''])[0] or '').strip()
     if not name:
-        counts = {r[0]: r[1] for r in db.execute('SELECT part, count(*) FROM facts WHERE %s GROUP BY part' % CURRENT)}
-        covers = {}
+        counts = part_counts(db)
+        covers, newest = {}, {}
         for r in db.execute("SELECT part, picture FROM facts WHERE %s AND picture IS NOT NULL ORDER BY ts DESC, id DESC" % CURRENT):
             covers.setdefault(r[0], r[1])
-        return {'parts': [{'name': n, 'count': counts.get(n, 0), 'cover': covers.get(n)} for n in part_names(db)]}
+        for r in db.execute('SELECT part, id, ts, text FROM facts WHERE %s ORDER BY ts DESC, id DESC' % CURRENT):
+            newest.setdefault(r[0], {'id': r[1], 'ts': r[2], 'text': r[3]})
+        words = C.config()['part_words']
+        return {'parts': [{'name': n, 'count': counts.get(n, 0), 'cover': covers.get(n), 'newest': newest.get(n), 'words': words.get(n, [])}
+                          for n in part_names(db)],
+                'groups': group_list(db)}
     part = canon_part(db, name)
     if part is None:
         raise C.UsageError('no part %r' % name)

@@ -7,7 +7,8 @@ import { buildListSkeleton, AP_GROUPS, renderSidebar, renderHeader, renderBody, 
 import { renderPanel, nextHintHtml } from './js/panel.js';
 import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
-import { noteHref } from './js/notes.js';
+import { noteHref, overviewResultsHtml } from './js/notes.js';
+const notesResults = () => overviewResultsHtml(S.notes.parts, S.notes.groups, S.noteFilter);
 import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
@@ -22,6 +23,11 @@ function applyTheme() {
 const effectiveTheme = () => document.documentElement.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 function toggleTheme() { S.theme = effectiveTheme() === 'dark' ? 'light' : 'dark'; trySet('theme', S.theme); applyTheme(); }
 function setDensity(d) { S.density = d; trySet('density', d); document.documentElement.setAttribute('data-density', d); toast(`Row height set to ${d}px`); }
+function toggleNoteGroup(name) {
+  if (S.noteGroups.has(name)) S.noteGroups.delete(name); else S.noteGroups.add(name);
+  try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ }
+  renderSidebar();
+}
 function toggleSidebar() { S.collapsedSb = !S.collapsedSb; try { localStorage.setItem('trk.sidebarCollapsed', S.collapsedSb ? '1' : '0'); } catch { /* storage unavailable */ } $('#app').dataset.collapsed = S.collapsedSb ? '1' : '0'; applySidebarW(); renderHeader(currentModel()); }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -68,11 +74,10 @@ async function loadDetail(id) {
   try { const d = await get('/api/ws/' + id); S.details.set(id, d); if (d.workstream && S.ws.has(id)) S.ws.set(id, { ...S.ws.get(id), ...d.workstream }); } catch { return; }
   if (S.peek === id || (S.route.name === 'ws' && S.route.arg === id)) renderAll();
 }
-// the notes of the part on the page; a bare #/notes goes to the first part
+// the notes of the part on the page; a bare #/notes is the overview of all parts
 async function loadNotes() {
   const N = S.notes;
   if (S.route.name !== 'notes') return;
-  if (!S.route.arg) { if (N.parts.length) history.replaceState(null, '', hashFor({ name: 'notes', arg: N.parts[0].name }, { peek: S.peek })); parseHash(); }
   const part = S.route.arg; if (!part) { renderAll(); return; }
   try { N.data = await get('/api/facts?part=' + encodeURIComponent(part)); N.err = null; } catch (e) { N.data = null; N.err = e.message; }
   renderAll();
@@ -87,7 +92,7 @@ async function refresh() {
   refreshing = true;
   try {
     const [board, ap, roa, notes, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
-    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; if (notes) S.notes.parts = notes.parts; S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
+    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; if (notes) { S.notes.parts = notes.parts; S.notes.groups = notes.groups || null; } S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
     VIEW_NAMES.forEach((n, i) => { S.viewRows[n] = rows[i]; });
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
@@ -485,7 +490,7 @@ S.fn.go = go; S.fn.undo = undo; S.fn.ctxWs = ctxWs; S.fn.addItem = addItem; S.fn
 S.fn.openWs = (id) => go(`#/view/all?peek=${id}`);
 S.fn.search = async (q) => (await get('/api/search?q=' + encodeURIComponent(q))).map((r) => ({ ...r, ws_id: r.ws_id ?? (r.kind === 'ws' ? Number(r.ref) : undefined) })).filter((r) => r.ws_id || r.kind === 'fact');
 S.fn.openFact = (part, id) => go(noteHref(part, id));
-S.fn.noteCommands = () => S.notes.parts.map((p) => ({ label: `Notes: ${p.name}`, sub: `${p.count} current`, run: () => go(noteHref(p.name)), icon: 'log' }));
+S.fn.noteCommands = () => [{ label: 'Notes: all parts', sub: `${S.notes.parts.length} parts`, run: () => go('#/notes'), icon: 'log' }].concat(S.notes.parts.map((p) => ({ label: `Notes: ${p.name}`, sub: `${p.count} current`, run: () => go(noteHref(p.name)), icon: 'log' })));
 
 // ------------------------------------------------------------------ pointer handling
 function onClick(e) {
@@ -508,6 +513,7 @@ function onClick(e) {
   const act = a.dataset.act; const id = a.dataset.id ? Number(a.dataset.id) : null;
   switch (act) {
     case 'sb': toggleSidebar(); break;
+    case 'note-group': toggleNoteGroup(a.dataset.ngroup); break;
     case 'filter': focusFilter(); break;
     case 'theme': toggleTheme(); break;
     case 'palette': openPalette(); break;
@@ -686,7 +692,7 @@ function boot() {
   $('#list').innerHTML = Array.from({ length: 8 }, () => '<div class="skeleton"></div>').join('');
   parseHash();
   document.addEventListener('keydown', onKey);
-  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
+  document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'n-filter') { S.noteFilter = e.target.value; const r = $('#n-results'); if (r) r.innerHTML = notesResults(); } if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
   document.addEventListener('change', (e) => { const f = e.target.dataset && e.target.dataset.tl; if (f === 'actor' || f === 'kind') { S[f === 'actor' ? 'tlActor' : 'tlKind'] = e.target.value; renderAll(); } });
   document.addEventListener('mousedown', (e) => { if (e.target.closest && e.target.closest('[data-keepfocus]')) e.preventDefault(); });
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('textarea.grow')) autoGrow(n); else n.querySelectorAll?.('textarea.grow').forEach(autoGrow); } }).observe(document.body, { childList: true, subtree: true });

@@ -25,6 +25,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_story.py'
 	$(PY) -m unittest discover -s tests -p 'test_page_renews.py'
 	$(PY) -m unittest discover -s tests -p 'test_facts.py'
+	$(PY) -m unittest discover -s tests -p 'test_groups.py'
 	$(PY) -m unittest discover -s tests -p 'test_search_question.py'
 
 $(VPY):
@@ -51,6 +52,7 @@ ui-check:
 	node trk/ui/story-test.mjs
 	node trk/ui/renew-test.mjs
 	node trk/ui/notes-test.mjs
+	node trk/ui/notes-groups-test.mjs
 
 ci: test fuzz ui-check
 

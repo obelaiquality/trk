@@ -135,6 +135,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
 | `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. |
 | `trk q <view> [--json]` | Run a view (see Views above). |
+| `trk facts groups [--json]` | The parts by group (config key `part_groups`; parts in no group are under Other) with the count of current facts. |
+| `trk facts groups --suggest [--n K] [--json]` | Propose groups for the parts from the words of their facts. Prints JSON to paste into the config, never writes it. |
 | `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
 | `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
 | `trk add item <ws> "<title>" [field=value ...]` | New item on a workstream. |
@@ -272,6 +274,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
+| `part_groups` | Groups for the Notes sidebar and overview: an ordered object of group name to part names, for example `{"Money": ["Checkout", "Billing"]}`. A part is in at most one group; a part in no group is under Other. See [FACTS.md](FACTS.md). | `{}` |
 | `part_words` | Other words that people use for a part, so search finds its facts: an object of part name to a list of at most 20 words, for example `{"Checkout": ["till", "basket", "pay"]}`. Every part must be in `parts`. | `{}` |
 | `story_required` | `true` or `false`. When `true`, `trk lint` also reports rows that say or ask too little (see [Lint](#lint)). | `false` |
 | `media_dirs` | Folders whose pictures and videos the app may show: an object of name (`a-z`, `0-9`, `-`) to absolute or `~` path, for example `{"shots": "~/Pictures/refit"}`. | `media` next to the database |
@@ -306,6 +309,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 - `missing_media`: a picture or video in the text of a live row that names no file.
 - `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
+- `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.
 - `thin_row` (only with `"story_required": true`): a live row with neither `problem` nor `details`.
 - `no_question` (only with `"story_required": true`): a live row that waits on you with no open decision and no pending approval.
 
@@ -492,7 +496,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts` and `part_words`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts`, `part_words` and `part_groups`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 

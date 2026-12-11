@@ -488,7 +488,10 @@ class Api(Base):
         self.save('A later fact with no picture', 'Sync', 'learned', 'p', 'on=2026-11-20')
         st, d = self.get('/api/facts')
         self.assertEqual(st, 200)
-        self.assertEqual(d['parts'], [{'name': 'Checkout', 'count': 0, 'cover': None}, {'name': 'Sync', 'count': 3, 'cover': 'media/1/b.png'}])
+        self.assertEqual([(p['name'], p['count'], p['cover']) for p in d['parts']], [('Checkout', 0, None), ('Sync', 3, 'media/1/b.png')])
+        self.assertIsNone(d['parts'][0]['newest'])
+        self.assertEqual(d['parts'][1]['newest']['text'], 'A later fact with no picture')
+        self.assertEqual(d['groups'], [])
 
     def test_one_part_has_facts_older_and_tasks(self):
         w = self.ws('Fix the card form')
