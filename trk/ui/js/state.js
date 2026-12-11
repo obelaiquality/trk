@@ -56,7 +56,7 @@ const q = new URLSearchParams(location.search);
 export const S = {
   board: null, ws: new Map(), viewRows: {}, details: new Map(), allDetailsAt: null,
   route: { name: 'view', arg: 'needs_me' }, peek: null, q: '', group: null,
-  cursor: null, picked: new Set(), collapsed: new Set(), showParked: false, showSnoozed: false,
+  cursor: null, picked: new Set(), collapsed: new Set(['earlier']), showParked: false, showSnoozed: false,
   rowsOrder: [], tab: 1, undo: [], redo: [], layer: null, lastSync: 0, loaded: false, first: true,
   today: q.get('today') || localToday(),
   theme: q.get('theme') || tryGet('theme') || '', density: tryGet('density') || '36', collapsedSb: sbStored(),

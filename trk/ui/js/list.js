@@ -54,6 +54,8 @@ function matchQ(e) {
   const t = S.q.toLowerCase(); const w = e.w;
   return [w.id, w.title, w.next_step, w.waiting_on, w.category, w.priority, w.status, e.text, e.m && e.m.subject, e.m && e.m.to_person].join(' ').toLowerCase().includes(t);
 }
+// done and closed work, no longer live: it steps back to the closed Earlier part of a list
+export const isEarlier = (w) => !w.parked && (w.status === 'done' || w.status === 'closed');
 const NO_SECTION = 'No section';
 export const groupings = () => [['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
 function bucket(rows, g, cmp) {
@@ -110,14 +112,21 @@ export function viewModel(name, { ignoreQ = false } = {}) {
     ({ groups, snoozed } = needsGroups(ignoreQ));
     if (S.group && S.group !== 'reason') groups = bucket(groups.flatMap((g) => g.rows), S.group, byDue);
   } else {
-    let rows = name === 'all' ? [...S.ws.values()].filter((w) => S.showParked || isLive(w) || boardDone(w)).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id }))
-      : name.startsWith('cat:') ? [...S.ws.values()].filter((w) => slug(w.category || 'uncategorised') === name.slice(4) && (S.showParked || isLive(w) || boardDone(w))).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id }))
-      : viewRows(name);
+    // All and a category: done and closed rows are not in the list but in a closed "Earlier" part after it (still searched, one click away).
+    // The board keeps its Done column.
+    const isAll = name === 'all'; const isCat = name.startsWith('cat:'); const fold = (isAll || isCat) && S.mode !== 'board';
+    const inList = (w) => (isAll || slug(w.category || 'uncategorised') === name.slice(4)) && (fold ? isLive(w) || (S.showParked && !isEarlier(w)) : S.showParked || isLive(w) || boardDone(w));
+    let rows = isAll || isCat ? [...S.ws.values()].filter(inList).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id })) : viewRows(name);
     if (!ignoreQ) rows = rows.filter(matchQ);
     const g = S.group && S.group !== 'reason' ? S.group : (DEFAULT_GROUP[name] || (name.startsWith('cat:') ? 'status' : 'category'));
-    groups = bucket(rows, g, SORTS[name] || (name === 'all' || name.startsWith('cat:') ? null : null));
+    groups = bucket(rows, g, SORTS[name] || null);
+    if (fold) {
+      const old = [...S.ws.values()].filter((w) => isEarlier(w) && (isAll || slug(w.category || 'uncategorised') === name.slice(4))).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id })).filter((e) => ignoreQ || matchQ(e))
+        .sort((a, b) => (b.w.closed_on || '').localeCompare(a.w.closed_on || '') || b.w.id - a.w.id);
+      if (old.length) groups.push({ id: 'earlier', label: 'Earlier', cat: null, early: true, rows: old });
+    }
   }
-  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  const total = groups.reduce((n, g) => n + (g.early ? 0 : g.rows.length), 0);
   return { groups, total, snoozed };
 }
 // the pages of the lists; Not clear shows when it has something
@@ -336,7 +345,7 @@ function renderRows(body, model) {
   const items = []; let idx = 0; const order = [];
   const showHdr = model.groups.some((g) => g.label);
   for (const g of model.groups) {
-    const col = S.collapsed.has(g.id);
+    const col = S.collapsed.has(g.id) && !(g.early && S.q);  // Earlier is closed by default; a filter opens it, so a match inside it is seen
     if (g.label) items.push({ key: 'g:' + g.id, sig: g.label + g.rows.length + col + (g.bad ? 1 : 0) + (g.cat ? catMarkId(g.cat) : ''), fill: (el) => { el.className = 'grp' + (g.bad ? ' reason-bad' : ''); el.setAttribute('role', 'button'); el.tabIndex = -1; el.dataset.grp = g.id; el.innerHTML = `<span class="cv">${icon('chev')}</span>${g.cat ? `<span class="gmark">${catIcon(g.cat)}</span>` : ''}<span>${esc(g.label)}</span><span class="c num">${g.rows.length}</span>`; el.setAttribute('aria-expanded', String(!col)); } });
     if (col) continue;
     for (const row of g.rows) {
@@ -400,6 +409,13 @@ function notesPage() {
   if (N.err) return emptyState('No notes for this part', `There is no part called ${esc(arg)}. Choose one under Notes in the sidebar.`, 'log');
   return emptyState('Loading notes', 'Reading the tracker.', 'log');
 }
+// the decisions page: the open questions, then the answered ones under a closed "Earlier" part (still on the page, one click away)
+const decisionRows = (list) => `<table class="tbl"><thead><tr><th>Workstream</th><th>Question</th><th>Recommendation</th><th>Status</th></tr></thead><tbody>${list.map((d) => `<tr><td>${wsLinkT(d.ws_id, d.ws_title)}</td><td>${esc(d.question)}</td><td class="dim">${esc(d.recommendation || '')}</td><td><span class="chipt${d.status === 'open' ? ' warn' : ''}">${esc(d.status)}</span></td></tr>`).join('')}</tbody></table>`;
+export function decisionsHtml(rows, open = new Set()) {
+  const now = rows.filter((d) => d.status === 'open'); const old = rows.filter((d) => d.status !== 'open');
+  const earlier = old.length ? `<details class="n-older" data-note="decisions-earlier"${open.has('decisions-earlier') ? ' open' : ''}><summary><h3>Earlier</h3><span class="n-n num">${old.length}</span></summary>${decisionRows(old)}</details>` : '';
+  return (now.length ? decisionRows(now) : '<p class="note-quiet" style="margin:8px 0">No decision is open.</p>') + earlier;
+}
 function pageHtml(name) {
   if (name === 'cost') return costHtml();
   if (name === 'autopilot') return autopilotHtml();
@@ -422,7 +438,7 @@ function pageHtml(name) {
   if (name === 'decisions') {
     if (!rows) return loading('decisions', 'scale');
     if (!rows.length) return emptyState('No decisions recorded', 'Open decisions show here.', 'scale');
-    return `<table class="tbl"><thead><tr><th>Workstream</th><th>Question</th><th>Recommendation</th><th>Status</th></tr></thead><tbody>${rows.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1)).map((d) => `<tr><td>${wsLinkT(d.ws_id, d.ws_title)}</td><td>${esc(d.question)}</td><td class="dim">${esc(d.recommendation || '')}</td><td><span class="chipt${d.status === 'open' ? ' warn' : ''}">${esc(d.status)}</span></td></tr>`).join('')}</tbody></table>`;
+    return decisionsHtml(rows, S.noteOpen);
   }
   if (name === 'risks') {
     if (!rows) return loading('risks', 'alert');
