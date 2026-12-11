@@ -2732,6 +2732,9 @@ def dependency_circles(db):
     return out
 
 
+MAX_LIVE = 8  # lint too_many_in_progress: a board of more live workstreams than this, over half of them in progress
+
+
 def lint_findings(db, today_s, draft_days=3):
     """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
@@ -2767,6 +2770,10 @@ def lint_findings(db, today_s, draft_days=3):
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
     missing_media(db, rows, add)
+    busy = sum(1 for w in rows if w['status'] == 'in_progress')
+    if len(rows) > MAX_LIVE and busy * 2 > len(rows):
+        add('too_many_in_progress', 'board', None, '%d of %d live workstreams are in progress: which really move this week? Set the others to waiting or park them'
+            % (busy, len(rows)))
     from trk import facts
     for part, n in facts.crowded_parts(db):
         add('crowded_part', 'part %s' % part, None, 'part %s has %d current facts: merge some, or split the part' % (part, n))
