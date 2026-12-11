@@ -196,6 +196,7 @@ async function patchDecision(id, patch) {
 async function answer(id, option) {
   const x = S.details.get(ctxWs())?.decisions?.find((r) => r.id === id); if (!x) return;
   const quote = answerText(option == null ? '' : splitOptions(x.options)[option]?.text, S.answerText.get(id));
+  if (S.answered.has(id)) return;  // a double click
   if (!quote) { toast('Click an answer, or type one first', { error: true }); return; }
   S.answered.add(id); S.answerText.delete(id);
   if (!await patchDecision(id, { status: 'decided', decided_by: CFG.me, decided_on: S.today, quote })) { S.answered.delete(id); renderAll(); }

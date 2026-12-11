@@ -181,7 +181,8 @@ export function renderHeader(model) {
   const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat(groupings());
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
-  html += `<h1 class="lh-title">${esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
+  const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
+  html += `<h1 class="lh-title">${onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
@@ -190,6 +191,7 @@ export function renderHeader(model) {
     html += `<div class="seg" role="group" aria-label="Layout"><button data-mode="list" aria-pressed="${S.mode !== 'board'}">List</button><button data-mode="board" aria-pressed="${S.mode === 'board'}">Board</button></div>`;
     html += `<button class="btn" data-act="filter" aria-label="Filter the list" title="Filter">${icon('filter')}<span class="bl">Filter</span></button>`;
   }
+  if (onWs) html += `<button class="btn" data-act="unclear" title="Say what you do not follow on this page">Not clear</button>`;
   html += `<button class="btn primary" data-act="newmenu" aria-haspopup="menu" aria-label="New" title="New">${icon('plus')}<span class="bl">New</span></button>`;
   if (top._sig !== html) { top._sig = html; top.innerHTML = html; }
   let th = '';

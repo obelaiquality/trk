@@ -243,5 +243,5 @@ export function wsPageHtml(id) {
   const w = wsById(id);
   if (!w) return emptyState('Workstream not found', 'It may have been removed. Open All workstreams in the sidebar.', 'folder');
   const d = S.details.get(id);
-  return `<div class="page-ws"><div class="main-col"><div class="dim3" style="font-size:12px"><a href="#/view/all" style="color:inherit">All workstreams</a> / <span class="mono">#${w.id}</span><button type="button" class="btn sm uncl" data-act="unclear" title="Say what you do not follow on this page">Not clear</button></div>${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
+  return `<div class="page-ws"><div class="main-col">${mainCol(w, d, 'page')}</div><aside class="side" aria-label="Properties">${propsHtml(w, d)}</aside></div>`;
 }
