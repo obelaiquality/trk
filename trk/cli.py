@@ -1,6 +1,6 @@
 # trk: a personal work orchestrator for Claude Code. SQLite is the source of truth; the markdown file is a rendered view.
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
-import sqlite3, sys, json, os, time
+import re, sqlite3, sys, json, os, time
 
 SCHEMA_VERSION = 11
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
@@ -3405,6 +3405,99 @@ def timeline_rows(db, wid, all_kinds=False):
     return [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY ts DESC, id DESC', par)]
 
 
+FIELD_BOOKKEEPING = ('last_activity', 'updated_at')  # set along with every change: not worth a word in the summary
+FIELD_START = re.compile(r'(?:^(?:[a-z_]+ \d+: )?|; )([a-z_]+): ')
+
+
+def field_names(text):
+    """The field names a `field` event text lists ("next_step: a -> b; status: c -> d"), in order, once each. A value may hold "; ",
+    so a name counts only where "; name: " or the start is followed by an arrow before the next such start. [] when none counts."""
+    text = text or ''
+    starts = list(FIELD_START.finditer(text))
+    out = []
+    for i, m in enumerate(starts):
+        chunk = text[m.end():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+        if ' -> ' in chunk and m.group(1) not in out and m.group(1) not in FIELD_BOOKKEEPING:
+            out.append(m.group(1))
+    return out
+
+
+def fold_text(names, n):
+    """One line for a run of field changes: "changed status, next step and 2 more" (names of the whole run; n events)."""
+    names = [x.replace('_', ' ') for x in names]
+    if not names:
+        return 'made %d changes' % n
+    if len(names) <= 3:
+        return 'changed ' + (', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0])
+    return 'changed %s, %s and %d more' % (names[0], names[1], len(names) - 2)
+
+
+def fold_events(rows, day_of):
+    """Rows in display order -> entries. Consecutive `field` events of one workstream on one day (day_of(ts)) become one entry
+    {fold: True, rows, ids, ts, ws_id, actor, text}; any other row stays as it is. The database keeps every event; this only reads."""
+    out, run = [], []
+
+    def close():
+        if len(run) > 1:
+            names = []
+            for r in run:
+                names += [x for x in field_names(r['text']) if x not in names]
+            actors = {r['actor'] or '' for r in run}
+            out.append({'fold': True, 'rows': list(run), 'ids': [r['id'] for r in run], 'ts': run[0]['ts'], 'ws_id': run[0]['ws_id'],
+                        'actor': actors.pop() if len(actors) == 1 else '', 'text': fold_text(names, len(run))})
+        else:
+            out.extend(run)
+        del run[:]
+    for r in rows:
+        if run and not (r['kind'] == 'field' and r['ws_id'] is not None and r['ws_id'] == run[0]['ws_id'] and day_of(r['ts']) == day_of(run[0]['ts'])):
+            close()
+        if r['kind'] == 'field' and r['ws_id'] is not None:
+            run.append(r)
+        else:
+            close()
+            out.append(r)
+    close()
+    return out
+
+
+def local_day(ts):
+    import calendar
+    try:
+        return time.strftime('%Y-%m-%d', time.localtime(calendar.timegm(time.strptime(ts, '%Y-%m-%dT%H:%M:%SZ'))))
+    except (TypeError, ValueError):
+        return str(ts or '')[:10]
+
+
+def cmd_log(args):
+    """trk log: the newest events of the whole board. Field changes of one workstream on one day show as one line (--all: each)."""
+    pos, opts = parse(args, vals=('limit', 'ws'), bools=('all', 'json'))
+    usage = 'usage: trk log [--limit N] [--ws ID] [--all] [--json]'
+    if pos or any(k in opts and not str(opts[k]).isdigit() for k in ('limit', 'ws')):
+        raise UsageError(usage)
+    limit = int(opts.get('limit', 100))
+    db = connect()
+    try:
+        sql = 'SELECT e.id, e.ts, e.ws_id, e.item_id, e.actor, e.kind, e.text, w.title AS ws_title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id'
+        par = []
+        if 'ws' in opts:
+            sql += ' WHERE e.ws_id=?'
+            par.append(int(opts['ws']))
+        rows = [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY e.ts DESC, e.id DESC LIMIT ?', par + [limit])]
+    finally:
+        db.close()
+    entries = rows if opts.get('all') else fold_events(rows, local_day)
+    if opts.get('json'):
+        return jprint(entries)
+    if not entries:
+        return print('(no events)')
+    for e in entries:
+        ws = '#%d %s: ' % (e['ws_id'], trunc(e.get('ws_title') or (e['rows'][0].get('ws_title') if e.get('fold') else ''), 30)) if e['ws_id'] else ''
+        ref = '%s+%d' % (event_ref(e['ids'][0]), len(e['ids']) - 1) if e.get('fold') else e['ref']
+        print('%s  %s  %s  %s%s' % (ref, timeline_when(e['ts']), plain(e['actor'] or '-'), ws, plain(e['text'] or '')))
+    if len(entries) < len(rows):
+        print('(%d events are %d lines: trk log --all lists every change)' % (len(rows), len(entries)))
+
+
 def timeline_when(ts, this_year=None):
     """'2026-12-03T17:20:00Z' -> 'Thu 3 Dec 19:20' in local time; the year shows when it is not this year."""
     import calendar
@@ -5362,6 +5455,7 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]
   fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
+  log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
@@ -5372,7 +5466,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline,
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'log': cmd_log,
             'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
             'dupes': lambda a: __import__('trk.facts', fromlist=['x']).cmd_dupes(a),
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),

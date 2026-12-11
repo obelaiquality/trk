@@ -51,6 +51,42 @@ export function timelineFacets(rows) {
     hidden: rs.filter((r) => HIDDEN_KINDS.includes(r.kind)).length,
   };
 }
+// ---- one line for a run of field changes (the same rule as `trk log`): consecutive `field` events of one workstream on one day.
+// A value may hold "; ", so a name counts only where "; name: " (or the start, after an optional "items 4: ") is followed by an arrow before the next one.
+const BOOKKEEPING = ['last_activity', 'updated_at'];  // set along with every change: not worth a word in the summary
+export function fieldNames(text) {
+  const s = String(text ?? ''); const re = /(?:^(?:[a-z_]+ \d+: )?|; )([a-z_]+): /g; const starts = []; let m;
+  while ((m = re.exec(s))) starts.push({ name: m[1], from: m.index + m[0].length, at: m.index });
+  const out = [];
+  starts.forEach((x, i) => { if (s.slice(x.from, i + 1 < starts.length ? starts[i + 1].at : s.length).includes(' -> ') && !out.includes(x.name) && !BOOKKEEPING.includes(x.name)) out.push(x.name); });
+  return out;
+}
+export function foldText(names, n) {
+  const w = names.map((x) => x.replace(/_/g, ' '));
+  if (!w.length) return `made ${n} changes`;
+  if (w.length <= 3) return 'changed ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w[0]);
+  return `changed ${w[0]}, ${w[1]} and ${w.length - 2} more`;
+}
+// rows in display order -> entries; a run of 2 or more becomes {fold: true, rows, ids, ts, ws_id, actor, text}; other rows stay as they are.
+// dayOf(ts) is the day the surface separates by (the log page: the UTC date), so a fold never crosses a day line.
+export function foldEvents(rows, dayOf = (ts) => String(ts).slice(0, 10)) {
+  const out = []; let run = [];
+  const close = () => {
+    if (run.length > 1) {
+      const names = []; run.forEach((r) => fieldNames(r.text).forEach((x) => { if (!names.includes(x)) names.push(x); }));
+      const actors = new Set(run.map((r) => r.actor || ''));
+      out.push({ fold: true, rows: run, ids: run.map((r) => r.id), ts: run[0].ts, ws_id: run[0].ws_id, actor: actors.size === 1 ? [...actors][0] : '', text: foldText(names, run.length) });
+    } else out.push(...run);
+    run = [];
+  };
+  for (const r of rows || []) {
+    const field = r.kind === 'field' && r.ws_id != null;
+    if (run.length && !(field && r.ws_id === run[0].ws_id && dayOf(r.ts) === dayOf(run[0].ts))) close();
+    if (field) run.push(r); else { close(); out.push(r); }
+  }
+  close();
+  return out;
+}
 // the local day of a timestamp, YYYY-MM-DD
 export function localDay(ts) {
   const d = new Date(ts); if (isNaN(d)) return String(ts || '').slice(0, 10);
