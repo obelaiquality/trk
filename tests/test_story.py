@@ -47,10 +47,12 @@ class Answer(M.Web):
         self.assertEqual(self.send('POST', '/api/decisions', body)[0], 405)
         self.assertEqual(self.row()['status'], 'open')
 
-    def test_an_answer_is_proof(self):
+    def test_an_answer_is_proof_only_when_the_question_is_about_done(self):
         self.config(done_needs_proof=True)
-        self.assertEqual(self.cli('set', str(self.w), 'status=done')[0], 1)
         self.send('PATCH', self.path, {'status': 'decided', 'quote': 'Green'})
+        self.assertEqual(self.cli('set', str(self.w), 'status=done')[0], 1)
+        n = self.ins('decisions', ws_id=self.w, question='Done: is the wall painted?', status='open')
+        self.send('PATCH', '/api/decisions/%d' % n, {'status': 'decided', 'quote': 'Yes'})
         self.ok('set', str(self.w), 'status=done')
 
 

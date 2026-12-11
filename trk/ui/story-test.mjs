@@ -5,7 +5,7 @@ globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, unclearNotes, unclearHtml, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
-const { viewModel, groupings, shownViews } = await import('./js/list.js');
+const { viewModel, groupings, shownViews, boardCols, boardGroup } = await import('./js/list.js');
 const { S, applyConfig } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
@@ -94,6 +94,19 @@ t('rows group by section when one has a section', () => {
   put(3, 'Round 10'); put(4, 'Round 2'); assert.deepEqual(groupings().map(([k]) => k), ['category', 'status', 'priority', 'section', 'none']);
   assert.deepEqual(viewModel('all').groups.map((g) => [g.label, g.rows.map((r) => r.w.id)]), [['Round 2', [4]], ['Round 10', [3]], ['No section', [1, 2]]]);
   S.group = null;
+});
+
+t('the board has columns by status, or by what the group buttons say', () => {
+  S.ws.clear(); S.mode = 'board';
+  const put = (id, more) => S.ws.set(id, { id, title: 'R' + id, status: 'in_progress', priority: 'P2', category: 'paint', ...more });
+  put(1, { section: 'Round 2' }); put(2, { status: 'waiting', priority: 'P1' });
+  const cols = (g) => { S.group = g; return boardCols(viewModel('all')).filter((c) => c.list.length).map((c) => [c.label, c.list.map((w) => w.id), c.drop.trim()]); };
+  for (const g of [null, 'none', 'reason']) { S.group = g; assert.equal(boardGroup(), 'status'); }
+  assert.deepEqual(cols(null), [['In progress', [1], 'data-drop-status="in_progress"'], ['Waiting', [2], 'data-drop-status="waiting"']]);
+  assert.deepEqual(cols('category'), [['paint', [2, 1], 'data-drop-cat="paint"']]);
+  assert.deepEqual(cols('priority'), [['P1', [2], 'data-drop-priority="P1"'], ['P2', [1], 'data-drop-priority="P2"']]);
+  assert.deepEqual(cols('section'), [['Round 2', [1], ''], ['No section', [2], '']]);
+  S.group = null; S.mode = 'list';
 });
 t('an open question puts its row under Decide, also when an item of the row is in the view', () => {
   S.ws.clear(); S.ws.set(1, { id: 1, title: 'Wall', status: 'waiting', waiting_on: 'Alex', question: 'Which tiles?' }); S.ws.set(2, { id: 2, title: 'Door', status: 'waiting', waiting_on: 'Alex' });

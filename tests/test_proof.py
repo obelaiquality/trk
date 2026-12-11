@@ -60,7 +60,7 @@ class Gate(Proof):
         err = self.refused('set', str(self.w), 'status=done')
         self.assertEqual(err.strip(), 'trk: done_needs_proof: workstream %d cannot be done because no ref has a saved check that says done; '
                          'read the ref at its source and run: trk check %d <ref> state="<its word>" via="<how you read it>" '
-                         '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
+                         '(or record the user\'s decision: trk add decision %d question="Done: <what>" status=decided quote="<their words>")'
                          % (self.w, self.w, self.w))
         self.assertEqual(self.status(self.w), 'in_progress')
         self.assertEqual(self.d.execute('SELECT count(*) FROM events WHERE kind=\'status\'').fetchone()[0], 0)
@@ -103,7 +103,7 @@ class Gate(Proof):
         self.refused('set', str(self.w), 'status=done')
 
     def test_a_decided_decision_with_a_quote_is_proof(self):
-        self.ins('decisions', ws_id=self.w, question='Ship the tiles?', status='decided', quote='Yes, ship it')
+        self.ins('decisions', ws_id=self.w, question='Done: the tiles are shipped?', status='decided', quote='Yes, they are')
         self.ok('set', str(self.w), 'status=done')
 
     def test_a_decision_without_a_quote_or_not_decided_is_not_proof(self):
@@ -114,9 +114,13 @@ class Gate(Proof):
         self.ins('decisions', ws_id=other, question='Other row', status='decided', quote='Yes')
         self.refused('set', str(self.w), 'status=done')
 
+    def test_a_quote_about_the_plan_is_not_proof_that_the_work_is_finished(self):
+        self.ins('decisions', ws_id=self.w, question='Which tiles? Done in blue or red?', status='decided', quote='The blue ones')
+        self.refused('set', str(self.w), 'status=done')
+
     def test_a_decision_is_proof_even_with_an_unsettled_ref(self):
         self.save_check(self.w, 'ABC-1', 'open')
-        self.ins('decisions', ws_id=self.w, question='Ship?', status='decided', quote='Yes')
+        self.ins('decisions', ws_id=self.w, question='done: shipped?', status='decided', quote='Yes')
         self.ok('set', str(self.w), 'status=done')
 
     def test_closed_items_and_other_statuses_are_not_gated(self):

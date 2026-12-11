@@ -1144,20 +1144,22 @@ def reply_closed_note(ids):
 def require_proof(db, ws_id):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
-    still unsettled, or a decided decision on the row with a quote. ws_id is None for a row that does not exist yet."""
+    still unsettled, or a decided decision with a quote whose question starts with "Done:" (a quote about the plan does not say
+    that the work is finished). ws_id is None for a row that does not exist yet."""
     if ws_id is None:
         raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
-                       '(or record the user\'s decision: trk add decision <id> question="<what>" status=decided quote="<their words>")')
+                       '(or record the user\'s decision: trk add decision <id> question="Done: <what>" status=decided quote="<their words>")')
     refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
                       'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
     open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
     if not open_refs and any(r['last_check'] == 'done' for r in refs):
         return
-    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>''", (ws_id,)).fetchone():
+    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
+                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone():
         return
     what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
     raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
-                   '(or record the user\'s decision: trk add decision %d question="<what>" status=decided quote="<their words>")'
+                   '(or record the user\'s decision: trk add decision %d question="Done: <what>" status=decided quote="<their words>")'
                    % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
 
 

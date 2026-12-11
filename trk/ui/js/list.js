@@ -177,8 +177,8 @@ const listName = () => (S.route.name === 'cat' ? 'cat:' + S.route.arg : S.route.
 export function renderHeader(model) {
   const r = S.route; const top = $('#lh-top'); const tabs = $('#lh-tabs');
   const lst = isListRoute();
-  const g = S.group || (r.name === 'view' && r.arg === 'needs_me' ? 'reason' : r.name === 'view' && DEFAULT_GROUP[r.arg] ? DEFAULT_GROUP[r.arg] : r.name === 'cat' ? 'status' : 'category');
-  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat(groupings());
+  const g = S.mode === 'board' ? boardGroup() : S.group || (r.name === 'view' && r.arg === 'needs_me' ? 'reason' : r.name === 'view' && DEFAULT_GROUP[r.arg] ? DEFAULT_GROUP[r.arg] : r.name === 'cat' ? 'status' : 'category');
+  const segs = (r.arg === 'needs_me' && r.name === 'view' ? [['reason', 'Reason']] : []).concat(groupings()).filter(([k]) => S.mode !== 'board' || BOARD_GROUPS.includes(k));
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
   const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
@@ -186,7 +186,7 @@ export function renderHeader(model) {
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
-    if (S.mode !== 'board') html += `<div class="seg" role="group" aria-label="Group by">${segs.map(([k, l]) => `<button data-group="${k}" aria-pressed="${g === k}">${l}</button>`).join('')}</div>`;
+    html += `<div class="seg" role="group" aria-label="Group by">${segs.map(([k, l]) => `<button data-group="${k}" aria-pressed="${g === k}">${l}</button>`).join('')}</div>`;
     if (r.name !== 'view' || r.arg === 'all') html += `<button class="btn" data-act="showparked" aria-pressed="${S.showParked}">Show parked</button>`;
     html += `<div class="seg" role="group" aria-label="Layout"><button data-mode="list" aria-pressed="${S.mode !== 'board'}">List</button><button data-mode="board" aria-pressed="${S.mode === 'board'}">Board</button></div>`;
     html += `<button class="btn" data-act="filter" aria-label="Filter the list" title="Filter">${icon('filter')}<span class="bl">Filter</span></button>`;
@@ -249,15 +249,15 @@ export function renderBody(model) {
 }
 
 const boardDone = (w) => S.mode === 'board' && w.status === 'done' && !w.parked;  // the board's Done column shows finished work
-// ------------------------------------------------------------ board: one column per status, drag a card to change it
+// ------------------------------------------------------------ board: one column per status (or category, priority, section), drag a card to change it
 export const BOARD_COLS = ['in_progress', 'waiting', 'blocked', 'stale', 'done'];
-function cardHtml(w) {
+function cardHtml(w, withStatus = false) {
   const dd = w.target_date ? diffDays(w.target_date) : null;
   const dcls = dd != null && isLive(w) ? (dd < 0 ? ' over' : dd <= 2 ? ' soon' : '') : '';
   const hot = w.priority === 'P1' && (w.status === 'blocked' || isOverdue(w));
   return `<div class="bcard" role="button" tabindex="0" data-key="ws:${w.id}" data-id="${w.id}" data-drag="ws" aria-label="${esc(w.title)}"><span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>
     ${coverHtml(w, 'bc-cover')}<div class="bc-title">${esc(w.title)}</div>${w.waiting_reason ? `<div class="bc-reason" title="${esc(w.waiting_reason)}">${esc(w.waiting_reason)}</div>` : ''}
-    <div class="bc-meta">${prioGlyph(w.priority, hot)}${healthGlyph(w.health)}<span class="bc-id">#${w.id}</span>${waitChips(w, 1)}<span class="bc-gap"></span>${w.target_date ? `<span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(relDue(w.target_date))}</span>` : ''}</div></div>`;
+    <div class="bc-meta">${withStatus ? statusGlyph(w.status) : ''}${prioGlyph(w.priority, hot)}${healthGlyph(w.health)}<span class="bc-id">#${w.id}</span>${waitChips(w, 1)}<span class="bc-gap"></span>${w.target_date ? `<span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(relDue(w.target_date))}</span>` : ''}</div></div>`;
 }
 // stacked board (narrow pane): a section header folds its section; the choice is kept per browser
 export function boardFolds() { try { return new Set(JSON.parse(localStorage.getItem('trk.boardFold') || '[]')); } catch { return new Set(); } }
@@ -266,13 +266,27 @@ export function toggleBoardFold(st, sec) {
   try { localStorage.setItem('trk.boardFold', JSON.stringify([...f])); } catch {}
   if (sec) sec.dataset.fold = f.has(st) ? '1' : '0';
 }
+// the kind of the board's columns: the status, or what the header's group buttons say
+export const BOARD_GROUPS = ['status', 'category', 'priority', 'section'];
+export const boardGroup = () => (BOARD_GROUPS.includes(S.group) ? S.group : 'status');
+export function boardCols(model) {
+  const by = boardGroup();
+  if (by !== 'status') {
+    const got = new Map(model.groups.map((g) => [g.id, g]));
+    const all = by === 'category' && S.route.name !== 'cat' ? CATS.map((c) => got.get('category:' + c) || { id: 'category:' + c, label: c, cat: c, rows: [] }) : [];
+    return [...all, ...model.groups.filter((g) => !all.includes(g))].map((g) => ({ id: g.id, label: g.label, mark: g.cat ? catIcon(g.cat) : '', list: g.rows.map((r) => r.w).filter((w) => w.id),
+      drop: by === 'category' && g.cat && g.cat !== 'Uncategorised' ? ` data-drop-cat="${esc(g.cat)}"` : by === 'priority' ? ` data-drop-priority="${esc(g.id.slice(9))}"` : '' }));
+  }
+  const cols = new Map(BOARD_COLS.map((c) => [c, []]));
+  for (const g of model.groups) for (const r of g.rows) { const st = r.w.parked ? 'parked' : r.w.status; if (cols.has(st)) cols.get(st).push(r.w); }
+  return [...cols].map(([st, list]) => ({ id: st, label: STATUS_LABEL[st], mark: statusGlyph(st), list, drop: ` data-drop-status="${st}"` }));
+}
 function renderBoard(body, model) {
-  const cols = new Map(BOARD_COLS.map((c) => [c, []])); const seen = new Set(); const order = [];
-  for (const g of model.groups) for (const r of g.rows) { if (seen.has(r.w.id)) continue; seen.add(r.w.id); const st = r.w.parked ? 'parked' : r.w.status; if (cols.has(st)) cols.get(st).push(r.w); }
+  const by = boardGroup(); const order = [];
   let html = '';
-  for (const [st, list] of cols) {
-    const ws = sortWs(list); ws.forEach((w) => order.push('ws:' + w.id));
-    html += `<section class="bcol" data-drop-status="${st}" data-fold="${boardFolds().has(st) ? 1 : 0}" aria-label="${esc(STATUS_LABEL[st])}"><header class="bch" data-fold-col="${st}">${statusGlyph(st)}<span class="bt">${esc(STATUS_LABEL[st])}</span><span class="n num">${ws.length}</span></header><div class="bcards" data-col="${st}">${ws.map(cardHtml).join('') || '<div class="bempty">Nothing here</div>'}</div></section>`;
+  for (const c of boardCols(model)) {
+    const ws = sortWs([...new Set(c.list)]); const id = esc(c.id); ws.forEach((w) => order.push('ws:' + w.id));
+    html += `<section class="bcol"${c.drop} data-fold="${boardFolds().has(c.id) ? 1 : 0}" aria-label="${esc(c.label)}"><header class="bch" data-fold-col="${id}">${c.mark}<span class="bt">${esc(c.label)}</span><span class="n num">${ws.length}</span></header><div class="bcards" data-col="${id}">${ws.map((w) => cardHtml(w, by !== 'status')).join('') || '<div class="bempty">Nothing here</div>'}</div></section>`;
   }
   S.rowsOrder = order;
   const sig = html + '|' + S.today;

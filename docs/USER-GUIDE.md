@@ -82,7 +82,7 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 **List view.** One row per workstream. Group by category, status, priority or (when a row has one) section from the header. A row with a picture shows its first one. Click a row to open its panel. In the Needs me view, rows are grouped by the reason they need you.
 
-**Board view.** Switch with the List / Board toggle in the header. One column per status: In progress, Waiting, Blocked, Stale, Done. Cards show title, priority, health, who it waits on and the due date.
+**Board view.** Switch with the List / Board toggle in the header. One column per status: In progress, Waiting, Blocked, Stale, Done. Choose Category, Priority or Section in the header for columns of that kind instead. Cards show title, priority, health, who it waits on and the due date.
 
 **Waiting chips.** A row that waits on people shows one chip per person, and your own chip is marked. The reason (`waiting_reason`) sits on a line under the title. Each list view has its own columns and captions, so Needs me shows why a row needs you and Waiting shows who holds it and for how long.
 
@@ -308,9 +308,9 @@ Text output is a table of rule, ref and detail with a count line, or `(none)` wh
 With `"done_needs_proof": true` in the config, a workstream can become `done` only when one of these holds:
 
 - it has at least one ref whose newest saved check (see [Saved checks](#saved-checks-and-recorded-misses)) says `done`, and no ref on the row is still unsettled (settled means `done` or `cancelled`); or
-- it has a decision on that row with status `decided` and a non-empty `quote`.
+- it has a decision on that row with status `decided`, a non-empty `quote`, and a question that starts with `Done:`. A quote about the plan does not prove that the work is finished.
 
-`closed` (dropped, superseded) and items are not gated, and a row that is already `done` can still be edited. A new workstream cannot start as `done` either. The refusal says what is missing and the command that gives it, for example: `trk check 7 ABC-1 state="<its word>" via="<how you read it>"` or `trk add decision 7 question="<what>" status=decided quote="<their words>"`. The gate sits behind every write, so `trk set`, `trk done`, `trk ingest` and the web app all meet it. A state set by hand with `trk set ref:N` is not a saved check. `trk demo` is not gated.
+`closed` (dropped, superseded) and items are not gated, and a row that is already `done` can still be edited. A new workstream cannot start as `done` either. The refusal says what is missing and the command that gives it, for example: `trk check 7 ABC-1 state="<its word>" via="<how you read it>"` or `trk add decision 7 question="Done: <what>" status=decided quote="<their words>"`. The gate sits behind every write, so `trk set`, `trk done`, `trk ingest` and the web app all meet it. A state set by hand with `trk set ref:N` is not a saved check. `trk demo` is not gated.
 
 ## Autopilot
 
