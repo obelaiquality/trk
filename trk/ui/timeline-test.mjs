@@ -1,7 +1,7 @@
 // Tests for ui/js/timeline.js: the event reference parser, the timeline filter, day groups and the next-step history split.
 // Synthetic data only. Run: node trk/ui/timeline-test.mjs
 process.env.TZ = 'UTC';  // day groups use the local day: fix the zone so the test reads the same everywhere
-const { findRefs, decorateHtml, filterTimeline, timelineFacets, dayGroups, historySplit, HIDDEN_KINDS, localDay } = await import('./js/timeline.js');
+const { findRefs, decorateHtml, filterTimeline, timelineFacets, dayGroups, historySplit, HIDDEN_KINDS, localDay, foldEvents, fieldNames } = await import('./js/timeline.js');
 import assert from 'node:assert/strict';
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error('FAIL', name); throw e; } };
@@ -63,5 +63,29 @@ t('text before the first date stays with the newest clause; undated clauses move
   assert.deepEqual(sp.move, ['30 Nov: scope agreed. Two open points.']);
 });
 t('one action, or no dates: nothing to move', () => { assert.equal(historySplit('Book the dry run by 3 Dec', T), null); assert.equal(historySplit('Book the dry run', T), null); });
+
+// ---- one line for a run of field changes (same fixture and same words as tests/test_timeline.py, class Fold)
+const ev = (id, ts, ws_id, kind, text, actor = 'a') => ({ id, ts: `2026-12-0${ts}Z`, ws_id, kind, text, actor });
+const FIXTURE = [
+  ev(9, '3T10:00:00', 1, 'field', 'status: waiting -> in_progress'), ev(8, '3T09:00:00', 1, 'field', 'next_step: Call; then wait -> Book the call; priority: P3 -> P2'),
+  ev(7, '3T08:00:00', 1, 'field', 'items 4: due: 2026-12-01 -> 2026-12-05'), ev(6, '3T07:00:00', 1, 'field', 'owner: x -> y'),
+  ev(5, '3T06:00:00', 1, 'note', 'called'), ev(4, '3T05:00:00', 1, 'field', 'status: a -> b'),
+  ev(3, '3T04:00:00', 2, 'field', 'status: a -> b', 'b'), ev(2, '3T03:00:00', 2, 'field', 'priority: P1 -> P2', 'c'), ev(1, '2T23:00:00', 2, 'field', 'owner: a -> b'),
+];
+t('the field names of an event text: a value with "; " does not hide a name or make one', () => {
+  assert.deepEqual(fieldNames('next_step: Call; then wait -> Book the call; priority: P3 -> P2'), ['next_step', 'priority']);
+  assert.deepEqual(fieldNames('items 4: due: 2026-12-01 -> 2026-12-05'), ['due']);
+  assert.deepEqual(fieldNames('session ab12cd34 linked'), []);
+  assert.deepEqual(fieldNames('last_activity: a -> b; status: c -> d'), ['status']);
+});
+t('a run of field changes of one workstream on one day is one line; the rest stays', () => {
+  const out = foldEvents(FIXTURE);
+  assert.deepEqual(out.map((e) => [e.fold ? e.ids : e.id, e.fold ? e.text : e.kind]), [
+    [[9, 8, 7, 6], 'changed status, next step and 3 more'], [5, 'note'], [4, 'field'], [[3, 2], 'changed status and priority'], [1, 'field']]);
+  assert.equal(out[0].actor, 'a'); assert.equal(out[3].actor, ''); assert.equal(out[0].ts, FIXTURE[0].ts);
+  assert.equal(foldEvents(FIXTURE).length, 5); assert.equal(FIXTURE.length, 9, 'the input is not changed');
+  assert.deepEqual(foldEvents([]), []);
+  assert.equal(foldEvents([ev(1, '3T01:00:00', 1, 'field', 'session x'), ev(2, '3T00:00:00', 1, 'field', 'session y')])[0].text, 'made 2 changes');
+});
 
 console.log(`timeline-test: ${n} tests passed`);

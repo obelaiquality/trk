@@ -290,6 +290,28 @@ class Lint(Base):
         self.assertEqual(self.ok('lint'), '(none)\n')
         self.assertEqual(json.loads(self.ok('lint', '--json')), [])
 
+    def test_too_many_in_progress(self):
+        for i in range(4):
+            self.ws('Busy %d' % i)
+        for i in range(5):
+            self.ws('Waits %d' % i, status='waiting')
+        self.assertEqual(self.refs('too_many_in_progress'), [])  # 9 live, 4 busy: not more than half
+        self.ws('Busy 5')  # 10 live, 5 busy: exactly half
+        self.assertEqual(self.refs('too_many_in_progress'), [])
+        self.ws('Busy 6')  # 11 live, 6 busy
+        f = self.find('too_many_in_progress')
+        self.assertEqual([x['ref'] for x in f], ['board'])
+        self.assertEqual(f[0]['detail'], '6 of 11 live workstreams are in progress: which really move this week? Set the others to waiting or park them')
+
+    def test_too_many_in_progress_needs_more_than_8_live(self):
+        for i in range(8):
+            self.ws('Busy %d' % i)
+        self.assertEqual(self.refs('too_many_in_progress'), [])  # 8 of 8 busy, but only 8 live
+        self.ws('Busy 9', status='done')  # done rows are not live
+        self.assertEqual(self.refs('too_many_in_progress'), [])
+        self.ws('Busy 10')
+        self.assertEqual(self.refs('too_many_in_progress'), ['board'])
+
     def test_multi_date_positive(self):
         a = self.ws('A', next_step='Thu 3 Dec: sent. Fri 4 Dec: reply')
         b = self.ws('B', next_step='2026-12-03 asked; 2026-12-05 chase')

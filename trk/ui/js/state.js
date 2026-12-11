@@ -56,13 +56,14 @@ const q = new URLSearchParams(location.search);
 export const S = {
   board: null, ws: new Map(), viewRows: {}, details: new Map(), allDetailsAt: null,
   route: { name: 'view', arg: 'needs_me' }, peek: null, q: '', group: null,
-  cursor: null, picked: new Set(), collapsed: new Set(), showParked: false, showSnoozed: false,
+  cursor: null, picked: new Set(), collapsed: new Set(['earlier']), showParked: false, showSnoozed: false,
   rowsOrder: [], tab: 1, undo: [], redo: [], layer: null, lastSync: 0, loaded: false, first: true,
   today: q.get('today') || localToday(),
   theme: q.get('theme') || tryGet('theme') || '', density: tryGet('density') || '36', collapsedSb: sbStored(),
   draftEdit: null, nextEdit: null, answered: new Set(), answerText: new Map(), tl: new Map(), tlAll: false, tlActor: '', tlKind: '', tlFocus: null, tlHl: null, panelDirty: false, fn: {}, mode: q.get('mode') || tryGet('mode') || 'list',
-  lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, files: new Map(),
+  notes: { parts: [], groups: null, data: null, err: null }, noteOpen: new Set(), noteGroups: new Set(storedGroups()), noteFilter: '', noteSeen: null, sbSeen: null, fact: null, lists: {}, unlinked: [], events: { rows: [], more: false, loading: false, loaded: false }, logOpen: new Set(), logAll: false, files: new Map(),
 };
+function storedGroups() { try { const v = JSON.parse(localStorage.getItem('trk.noteGroups') || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } }
 function sbStored() { try { const v = localStorage.getItem('trk.sidebarCollapsed'); return v == null ? localStorage.getItem('orch.sb') === '1' : v === '1'; } catch { return false; } }
 function tryGet(k) { try { return localStorage.getItem('orch.' + k); } catch { return null; } }
 export function trySet(k, v) { try { localStorage.setItem('orch.' + k, v); } catch { /* storage unavailable */ } }
@@ -208,7 +209,8 @@ export function waitChips(w, max = 2) {
   const more = rest.length ? `<span class="chipt more${hot ? ' bad' : ''}" title="${esc(rest.join(', '))}">+${rest.length}</span>` : '';
   return `<span class="chips" title="${esc(waitTitle(w))}">${ppl.slice(0, max).map((n) => `<span class="chipt${cls(n)}" title="${esc(n)}" style="min-width:calc(${first(n)}ch + 14px)">${esc(show(n))}</span>`).join('')}${more}</span>`;
 }
-export const isSnoozed = (w) => !!w.next_review && w.next_review > S.today;
+// one window with trk q needs_me: a review date past the server's cut (two working days ahead) is snoozed, one inside it is not
+export const isSnoozed = (w) => !!w.next_review && w.next_review > (S.board?.needs_cut || S.today);
 export const isOverdue = (w) => !!w.target_date && w.target_date < S.today && isLive(w);
 export function urgency(w) {
   return (onMe(w) ? 0 : 8) + (w.health === 'red' ? 0 : 4) + (isOverdue(w) ? 0 : 2) + (w.priority === 'P1' ? 0 : w.priority === 'P2' ? 0.5 : 1);

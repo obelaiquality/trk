@@ -2,10 +2,13 @@
 import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline, withoutEmbeds } from './md.js';
+import { foldEvents } from './timeline.js';
 import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
+import { foldPlan, planHtml, groupHolding } from './fold.js';
+import { sidebarHtml as notesSidebar, pageHtml as notesHtml, overviewHtml, groupOf, notesEmpty } from './notes.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
 // ------------------------------------------------------------ list models
@@ -51,6 +54,8 @@ function matchQ(e) {
   const t = S.q.toLowerCase(); const w = e.w;
   return [w.id, w.title, w.next_step, w.waiting_on, w.category, w.priority, w.status, e.text, e.m && e.m.subject, e.m && e.m.to_person].join(' ').toLowerCase().includes(t);
 }
+// done and closed work, no longer live: it steps back to the closed Earlier part of a list
+export const isEarlier = (w) => !w.parked && (w.status === 'done' || w.status === 'closed');
 const NO_SECTION = 'No section';
 export const groupings = () => [['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
 function bucket(rows, g, cmp) {
@@ -107,14 +112,21 @@ export function viewModel(name, { ignoreQ = false } = {}) {
     ({ groups, snoozed } = needsGroups(ignoreQ));
     if (S.group && S.group !== 'reason') groups = bucket(groups.flatMap((g) => g.rows), S.group, byDue);
   } else {
-    let rows = name === 'all' ? [...S.ws.values()].filter((w) => S.showParked || isLive(w) || boardDone(w)).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id }))
-      : name.startsWith('cat:') ? [...S.ws.values()].filter((w) => slug(w.category || 'uncategorised') === name.slice(4) && (S.showParked || isLive(w) || boardDone(w))).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id }))
-      : viewRows(name);
+    // All and a category: done and closed rows are not in the list but in a closed "Earlier" part after it (still searched, one click away).
+    // The board keeps its Done column.
+    const isAll = name === 'all'; const isCat = name.startsWith('cat:'); const fold = (isAll || isCat) && S.mode !== 'board';
+    const inList = (w) => (isAll || slug(w.category || 'uncategorised') === name.slice(4)) && (fold ? isLive(w) || (S.showParked && !isEarlier(w)) : S.showParked || isLive(w) || boardDone(w));
+    let rows = isAll || isCat ? [...S.ws.values()].filter(inList).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id })) : viewRows(name);
     if (!ignoreQ) rows = rows.filter(matchQ);
     const g = S.group && S.group !== 'reason' ? S.group : (DEFAULT_GROUP[name] || (name.startsWith('cat:') ? 'status' : 'category'));
-    groups = bucket(rows, g, SORTS[name] || (name === 'all' || name.startsWith('cat:') ? null : null));
+    groups = bucket(rows, g, SORTS[name] || null);
+    if (fold) {
+      const old = [...S.ws.values()].filter((w) => isEarlier(w) && (isAll || slug(w.category || 'uncategorised') === name.slice(4))).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id })).filter((e) => ignoreQ || matchQ(e))
+        .sort((a, b) => (b.w.closed_on || '').localeCompare(a.w.closed_on || '') || b.w.id - a.w.id);
+      if (old.length) groups.push({ id: 'earlier', label: 'Earlier', cat: null, early: true, rows: old });
+    }
   }
-  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  const total = groups.reduce((n, g) => n + (g.early ? 0 : g.rows.length), 0);
   return { groups, total, snoozed };
 }
 // the pages of the lists; Not clear shows when it has something
@@ -129,17 +141,32 @@ export function renderSidebar() {
   const link = (href, ic, label, n, extra = '', c = '', attrs = '') => `<a class="sb-item" href="${href}" title="${esc(label)}" aria-label="${esc(label)}${n ? ', ' + n : ''}"${c}${attrs}>${icon(ic)}<span class="t">${esc(label)}</span>${extra}${n != null ? `<span class="n num">${n}</span>` : ''}</a>`;
   let html = `<div class="sb-head"><div class="sb-name"><span class="nm">${esc(CFG.product_name)}</span><button class="ibtn" data-act="sb" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}</button></div>
     <button class="sb-search" data-act="palette" aria-label="Search workstreams and add things" title="Search">${icon('search')}<span>Search or add</span></button></div><div class="sb-scroll">`;
-  html += `<div class="sb-label">Views</div>`;
-  for (const v of shownViews()) html += link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '');
-  if (!isHidden(AUTOPILOT.title)) html += link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', ''));
-  if (!isHidden(PORTFOLIO.title)) html += link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio'));
-  if (!isHidden('All workstreams')) html += link('#/view/all', 'all', 'All workstreams', [...S.ws.values()].filter(isLive).length, '', cur('view', 'all'));
-  html += `<div class="sb-label">Categories</div>`;
-  const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])];
-  for (const c of cats) {
+  // each section is at most MAX_LINES lines (js/fold.js): a longer one keeps its first lines and folds the rest under one closed "More" line
+  const here0 = r.name === 'view' || r.name === 'cat' ? `${r.name}:${r.arg}` : r.name === 'autopilot' ? 'autopilot' : '';
+  const remember = () => { try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ } };
+  const section = (title, items, pin) => {
+    const plan = foldPlan(items, { pin }); const g = S.sbSeen !== here0 && here0 ? groupHolding(plan, here0) : null;
+    if (g && !S.noteGroups.has(title + ':' + g)) { S.noteGroups.add(title + ':' + g); remember(); }  // arriving at a folded line opens its group once; a click can close it again
+    return `<div class="sb-label">${title}</div>` + planHtml(plan, { open: S.noteGroups, lineHtml: (x, sub) => (sub ? x.html.replace('class="sb-item"', 'class="sb-item sb-sub-item"') : x.html), groupKey: (n) => title + ':' + n,
+      lead: () => icon('more'), count: (grp) => grp.items.reduce((n, x) => n + (Number(x.n) || 0), 0) });
+  };
+  const views = shownViews().map((v) => ({ key: 'view:' + v.id, n: viewCount(v.id), html: link(`#/view/${v.id}`, v.icon, v.title, viewCount(v.id), '', cur('view', v.id), v.id === 'parked' ? ' data-drop-park="1"' : '') }));
+  if (!isHidden(AUTOPILOT.title)) views.push({ key: 'autopilot', n: apCount(), html: link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', '')) });
+  if (!isHidden(PORTFOLIO.title)) views.push({ key: 'view:portfolio', n: 0, html: link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio')) });
+  if (!isHidden('All workstreams')) { const n = [...S.ws.values()].filter(isLive).length; views.push({ key: 'view:all', n, html: link('#/view/all', 'all', 'All workstreams', n, '', cur('view', 'all')) }); }
+  html += section('Views', views, ['view:needs_me', 'view:all', 'autopilot']);  // the lines people open first stay in view
+  const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
-    html += link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`);
+    return { key: 'cat:' + slug(c), n: list.length, html: link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`) };
+  });
+  html += section('Categories', cats);
+  S.sbSeen = here0;
+  const here = r.name === 'notes' ? r.arg : '';
+  if (here && S.noteSeen !== here) {  // arriving at a part opens its group once; a click can close it again
+    S.noteSeen = here; const g = groupOf(S.notes.groups, here);
+    if (g && !S.noteGroups.has(g)) { S.noteGroups.add(g); try { localStorage.setItem('trk.noteGroups', JSON.stringify([...S.noteGroups])); } catch { /* storage unavailable */ } }
   }
+  html += notesSidebar(S.notes.parts, here, { groups: S.notes.groups, open: S.noteGroups, overview: r.name === 'notes' && !r.arg });
   const other = OTHER.filter((o) => !isHidden(o.title));
   if (other.length) html += `<div class="sb-label">Other</div><div class="sb-sep"></div>`;
   const apN = S.board?.views?.approvals_pending;
@@ -168,6 +195,7 @@ export function pageTitle() {
   if (r.name === 'view') return r.arg === 'all' ? 'All workstreams' : VIEWS.find((v) => v.id === r.arg)?.title || 'View';
   if (r.name === 'cat') return [...CATS, ...new Set([...S.ws.values()].map((w) => w.category))].find((c) => slug(c || '') === r.arg) || 'Category';
   if (r.name === 'ws') return wsById(r.arg)?.title || 'Workstream';
+  if (r.name === 'notes') return r.arg ? `Notes: ${r.arg}` : 'Notes';
   if (r.name === 'autopilot') return AUTOPILOT.title;
   return OTHER.find((o) => o.id === r.name)?.title || CFG.product_name;
 }
@@ -182,7 +210,7 @@ export function renderHeader(model) {
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
   const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
-  html += `<h1 class="lh-title">${onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
+  html += `<h1 class="lh-title">${r.name === 'notes' ? 'Notes' : onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
@@ -238,7 +266,7 @@ function reconcile(container, items) {
 export function renderBody(model) {
   const body = $('#list'); const r = S.route;
   const mode = isListRoute() ? (S.mode === 'board' ? 'board' : 'list') : (r.name === 'view' && r.arg === 'portfolio' ? 'portfolio' : r.name);
-  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' ? 'group' : 'listbox'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
+  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' || mode === 'notes' ? 'group' : 'listbox'); body.setAttribute('aria-label', mode === 'notes' ? 'Notes' : 'Workstreams'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
   if (mode === 'log') return renderLog(body);
@@ -246,8 +274,16 @@ export function renderBody(model) {
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
   body._ws = r.arg;
   if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); decorate(body); } }
+  if (mode === 'notes') showHit(body);
 }
 
+// a hit from search: bring the marked row into view once for each address
+function showHit(body) {
+  const key = hitKey(); if (!S.fact || body._hit === key) return;
+  const el = body.querySelector('.nrow.is-hit'); if (!el) return;
+  body._hit = key; el.scrollIntoView({ block: 'center' });
+}
+const hitKey = () => `${S.route.arg}|${S.fact}`;
 const boardDone = (w) => S.mode === 'board' && w.status === 'done' && !w.parked;  // the board's Done column shows finished work
 // ------------------------------------------------------------ board: one column per status (or category, priority, section), drag a card to change it
 export const BOARD_COLS = ['in_progress', 'waiting', 'blocked', 'stale', 'done'];
@@ -309,7 +345,7 @@ function renderRows(body, model) {
   const items = []; let idx = 0; const order = [];
   const showHdr = model.groups.some((g) => g.label);
   for (const g of model.groups) {
-    const col = S.collapsed.has(g.id);
+    const col = S.collapsed.has(g.id) && !(g.early && S.q);  // Earlier is closed by default; a filter opens it, so a match inside it is seen
     if (g.label) items.push({ key: 'g:' + g.id, sig: g.label + g.rows.length + col + (g.bad ? 1 : 0) + (g.cat ? catMarkId(g.cat) : ''), fill: (el) => { el.className = 'grp' + (g.bad ? ' reason-bad' : ''); el.setAttribute('role', 'button'); el.tabIndex = -1; el.dataset.grp = g.id; el.innerHTML = `<span class="cv">${icon('chev')}</span>${g.cat ? `<span class="gmark">${catIcon(g.cat)}</span>` : ''}<span>${esc(g.label)}</span><span class="c num">${g.rows.length}</span>`; el.setAttribute('aria-expanded', String(!col)); } });
     if (col) continue;
     for (const row of g.rows) {
@@ -365,10 +401,26 @@ export function applyCursorAttrs() {
 
 // ------------------------------------------------------------ other pages
 const wsLinkT = (id, title) => `<a class="lk" href="#/view/all?peek=${Number(id)}">${esc(title || (wsById(id)?.title) || '#' + id)}</a>`;
+// the notes of one part: loading, a part that does not exist, or the page
+function notesPage() {
+  const N = S.notes; const arg = S.route.arg;
+  if (!arg) return N.parts.length ? overviewHtml(N.parts, N.groups, S.noteFilter) : emptyState(notesEmpty.none, notesEmpty.noneHint, 'log');
+  if (N.data && N.data.part.toLowerCase() === String(arg).toLowerCase()) return notesHtml(N.data, { open: S.noteOpen, hit: S.fact });
+  if (N.err) return emptyState('No notes for this part', `There is no part called ${esc(arg)}. Choose one under Notes in the sidebar.`, 'log');
+  return emptyState('Loading notes', 'Reading the tracker.', 'log');
+}
+// the decisions page: the open questions, then the answered ones under a closed "Earlier" part (still on the page, one click away)
+const decisionRows = (list) => `<table class="tbl"><thead><tr><th>Workstream</th><th>Question</th><th>Recommendation</th><th>Status</th></tr></thead><tbody>${list.map((d) => `<tr><td>${wsLinkT(d.ws_id, d.ws_title)}</td><td>${esc(d.question)}</td><td class="dim">${esc(d.recommendation || '')}</td><td><span class="chipt${d.status === 'open' ? ' warn' : ''}">${esc(d.status)}</span></td></tr>`).join('')}</tbody></table>`;
+export function decisionsHtml(rows, open = new Set()) {
+  const now = rows.filter((d) => d.status === 'open'); const old = rows.filter((d) => d.status !== 'open');
+  const earlier = old.length ? `<details class="n-older" data-note="decisions-earlier"${open.has('decisions-earlier') ? ' open' : ''}><summary><h3>Earlier</h3><span class="n-n num">${old.length}</span></summary>${decisionRows(old)}</details>` : '';
+  return (now.length ? decisionRows(now) : '<p class="note-quiet" style="margin:8px 0">No decision is open.</p>') + earlier;
+}
 function pageHtml(name) {
   if (name === 'cost') return costHtml();
   if (name === 'autopilot') return autopilotHtml();
   if (name === 'portfolio') return portfolioHtml();
+  if (name === 'notes') return notesPage();
   const tbl = { drafts: 'messages', approvals: 'approvals', decisions: 'decisions', risks: 'risks' }[name];
   const rows = tbl ? listRows(tbl) : null;
   const loading = (what, ic) => emptyState(`Loading ${what}`, 'Reading the tracker.', ic);
@@ -386,7 +438,7 @@ function pageHtml(name) {
   if (name === 'decisions') {
     if (!rows) return loading('decisions', 'scale');
     if (!rows.length) return emptyState('No decisions recorded', 'Open decisions show here.', 'scale');
-    return `<table class="tbl"><thead><tr><th>Workstream</th><th>Question</th><th>Recommendation</th><th>Status</th></tr></thead><tbody>${rows.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1)).map((d) => `<tr><td>${wsLinkT(d.ws_id, d.ws_title)}</td><td>${esc(d.question)}</td><td class="dim">${esc(d.recommendation || '')}</td><td><span class="chipt${d.status === 'open' ? ' warn' : ''}">${esc(d.status)}</span></td></tr>`).join('')}</tbody></table>`;
+    return decisionsHtml(rows, S.noteOpen);
   }
   if (name === 'risks') {
     if (!rows) return loading('risks', 'alert');
@@ -459,8 +511,13 @@ function renderLog(body) {
   const E = S.events;
   if (!E.loaded) { const h = E.err ? emptyState('The log did not load', esc(E.err) + '. Reload the page to try again.', 'log') : emptyState('Loading the log', 'Reading the latest events.', 'log'); if (body._sig !== h) { body._sig = h; body._inited = false; body.innerHTML = h; } return; }
   if (!E.rows.length) { body._inited = false; body.innerHTML = emptyState('No events yet', 'Events appear when anything changes.', 'log'); return; }
-  const flat = []; let day = '';
-  for (const e of E.rows) { const d = String(e.ts).slice(0, 10); if (d !== day) { day = d; flat.push({ day: d }); } flat.push(e); }
+  const flat = [{ bar: true }]; let day = '';
+  // a run of field changes of one workstream on one day is one line that opens (S.logAll shows every change); the database keeps them all
+  for (const e of S.logAll ? E.rows : foldEvents(E.rows)) {
+    const d = String(e.ts).slice(0, 10); if (d !== day) { day = d; flat.push({ day: d }); }
+    flat.push(e);
+    if (e.fold && S.logOpen.has(e.ids[0])) for (const r of e.rows) flat.push({ ...r, child: true });
+  }
   if (E.more || E.err) flat.push({ more: true });
   body._flat = flat;
   if (!body._inited) {
@@ -474,12 +531,13 @@ function paintLog(body) {
   const flat = body._flat || []; const win = $('.logwin', body); if (!win) return;
   const from = Math.max(0, Math.floor(body.scrollTop / 32) - 10), to = Math.min(flat.length, from + Math.ceil(body.clientHeight / 32) + 20);
   const E = S.events;
-  const sig = from + ':' + to + ':' + flat.length + ':' + (flat[1] && flat[1].id) + (flat[1] && flat[1].text) + E.loading + (E.err || '');
+  const sig = from + ':' + to + ':' + flat.length + ':' + (flat[2] && flat[2].id) + (flat[2] && flat[2].text) + E.loading + (E.err || '') + S.logAll + [...S.logOpen].join(',');
   if (win._sig === sig) return; win._sig = sig;
   win.style.top = from * 32 + 'px';
-  win.innerHTML = flat.slice(from, to).map((e) => e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
+  win.innerHTML = flat.slice(from, to).map((e) => e.bar ? `<div class="logbar"><button class="btn sm" data-act="log-all" aria-pressed="${S.logAll}">${S.logAll ? 'Group changes' : 'Show every change'}</button></div>` : e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
-    : `<div class="logrow"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
+    : e.fold ? `<div class="logrow is-fold"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><button type="button" class="tx fold" data-act="log-fold" data-fold="${Number(e.ids[0])}" aria-expanded="${S.logOpen.has(e.ids[0])}" title="${esc(e.ids.length + ' changes')}"><span class="n-chev" aria-hidden="true"></span><span class="ft">${esc(e.text)}</span><span class="dim3 num fn">${e.ids.length}</span></button>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || e.rows[0].ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`
+    : `<div class="logrow${e.child ? ' is-child' : ''}"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }
 

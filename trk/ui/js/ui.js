@@ -160,7 +160,9 @@ export function openPalette(prefill = '') {
     if (!scope && tl) {
       const ws = [...S.ws.values()].map((w) => ({ w, s: Math.max(fuzzy(w.title, tl), String(w.id) === tl ? 5 : 0, fuzzy(w.next_step || '', tl) ? 0.5 : 0, fuzzy(w.waiting_on || '', tl) ? 0.4 : 0) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 8);
       groups.push(['Workstreams', ws.map(({ w }) => ({ label: w.title, sub: `#${w.id}`, run: () => S.fn.openWs(w.id), icon: w.status }))]);
-      if (remote.length) groups.push(['Items and messages', remote.map((r) => ({ label: r.title, sub: r.kind, run: () => S.fn.openWs(r.ws_id ?? r.ref) }))]);
+      const notes = [...S.fn.noteCommands().filter((c) => fuzzy(c.label, tl)), ...remote.filter((r) => r.kind === 'fact').map((r) => ({ label: r.snippet.replace(/[\[\]]/g, ''), sub: `${r.title} \u00b7 f${r.ref}`, icon: 'log', run: () => S.fn.openFact(r.title, r.ref) }))];
+      if (notes.length) groups.push(['Notes', notes.slice(0, 10)]);
+      if (remote.some((r) => r.kind !== 'fact')) groups.push(['Items and messages', remote.filter((r) => r.kind !== 'fact').map((r) => ({ label: r.title, sub: r.kind, run: () => S.fn.openWs(r.ws_id ?? r.ref) }))]);
     }
     if (scope === '@') {
       const names = new Map();

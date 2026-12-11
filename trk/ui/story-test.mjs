@@ -5,7 +5,7 @@ globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const { detailsParts, detailsHtml, rowPictures, stripHtml, firstSentence, sayOf, coverHtml, splitOptions, unclearNotes, unclearHtml, questionsHtml, answerText } = await import('./js/story.js');
 const { propsHtml, wsPageHtml } = await import('./js/panel.js');
 const { rowInner } = await import('./js/rows.js');
-const { viewModel, groupings, shownViews, boardCols, boardGroup } = await import('./js/list.js');
+const { viewModel, groupings, shownViews, boardCols, boardGroup, viewCount, decisionsHtml } = await import('./js/list.js');
 const { S, applyConfig } = await import('./js/state.js');
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
@@ -113,6 +113,39 @@ t('an open question puts its row under Decide, also when an item of the row is i
   S.viewRows.needs_me = [{ kind: 'item', id: 7, ws_id: 1, title: 'Call the shop', detail: 'todo', due: '2026-12-03' }, { kind: 'ws', id: 1, ws_id: 1 }, { kind: 'ws', id: 2, ws_id: 2 }];
   assert.deepEqual(viewModel('needs_me').groups.map((g) => [g.label, g.rows.map((r) => r.text)]), [['Decide', ['Wall']], ['Due soon', ['Call the shop']], ['Blocked on you', ['Door']]]);
   S.viewRows.needs_me = [];
+});
+t('Needs me counts a row the server lists when its review date is tomorrow (one window, the server\'s)', () => {
+  const day = (n) => { const d = new Date(S.today + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  S.ws.clear(); S.ws.set(1, { id: 1, title: 'Wall', status: 'waiting', waiting_on: 'Alex', question: 'Which tiles?', next_review: day(1) });
+  S.viewRows.needs_me = [{ kind: 'ws', id: 1, ws_id: 1 }];
+  S.board = { needs_cut: day(2) };
+  assert.equal(viewCount('needs_me'), 1); assert.equal(viewModel('needs_me').snoozed, 0);
+  S.ws.get(1).next_review = day(3);  // past the server's window: the server would not list it, and the page agrees
+  assert.equal(viewCount('needs_me'), 0);
+  S.board = null; S.viewRows.needs_me = [];
+});
+t('done and closed rows step back into a closed Earlier part of All and of a category; the board keeps its Done column', () => {
+  S.ws.clear();
+  S.ws.set(1, { id: 1, title: 'Live', status: 'in_progress', category: 'paint' }); S.ws.set(2, { id: 2, title: 'Finished', status: 'done', category: 'paint', closed_on: '2026-12-01' });
+  S.ws.set(3, { id: 3, title: 'Dropped', status: 'closed', category: 'paint', closed_on: '2026-12-02' }); S.ws.set(4, { id: 4, title: 'Other', status: 'done', category: 'tiles', closed_on: '2026-11-01' });
+  for (const name of ['all', 'cat:paint']) {
+    const m = viewModel(name); const last = m.groups[m.groups.length - 1];
+    assert.equal(m.total, 1, name); assert.deepEqual([last.id, last.early, last.rows.map((r) => r.w.id)], ['earlier', true, name === 'all' ? [3, 2, 4] : [3, 2]]);
+    assert.ok(S.collapsed.has('earlier'), 'closed by default');
+    S.showParked = true; assert.equal(viewModel(name).total, 1, 'Show parked does not bring done rows back into the list'); S.showParked = false;
+    S.q = 'finished'; assert.deepEqual(viewModel(name).groups.filter((g) => g.early).map((g) => g.rows.map((r) => r.w.id)), [[2]], 'a search still finds an earlier row'); S.q = '';
+  }
+  S.mode = 'board'; assert.ok(viewModel('all').groups.every((g) => !g.early) && viewModel('all').groups.flatMap((g) => g.rows).length === 3); S.mode = 'list';  // the board shows live and done rows, as before
+  S.ws.clear();
+});
+t('decisions: the open ones first, the answered ones under a closed Earlier part', () => {
+  const d = (id, status) => ({ id, ws_id: 1, ws_title: 'Wall', question: 'Q' + id, status });
+  const h = decisionsHtml([d(1, 'decided'), d(2, 'open'), d(3, 'reversed')]);
+  assert.ok(h.indexOf('Q2') < h.indexOf('Earlier') && h.indexOf('Earlier') < h.indexOf('Q1') && !/<details[^>]* open/.test(h), h);
+  assert.ok(/<details[^>]* open/.test(decisionsHtml([d(1, 'decided')], new Set(['decisions-earlier']))));
+  assert.ok(decisionsHtml([d(1, 'decided')]).includes('No decision is open'));
+  assert.ok(!decisionsHtml([d(2, 'open')]).includes('Earlier'));
+  assert.ok(!decisionsHtml([{ ...d(1, 'open'), question: '<img src=x onerror=a>' }]).includes('<img'));
 });
 t('not clear, until it is cleared', () => {
   const ev = [{ id: 3, kind: 'note', text: 'Not clear: <b>three</b>' }, { id: 1, kind: 'note', text: 'Not clear: one' }, { id: 2, kind: 'note', text: 'Cleared: one' }, { id: 4, kind: 'status', text: 'Not clear: no' }];

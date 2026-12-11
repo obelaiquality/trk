@@ -23,6 +23,10 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_ui_port.py'
 	$(PY) -m unittest discover -s tests -p 'test_media.py'
 	$(PY) -m unittest discover -s tests -p 'test_story.py'
+	$(PY) -m unittest discover -s tests -p 'test_page_renews.py'
+	$(PY) -m unittest discover -s tests -p 'test_facts.py'
+	$(PY) -m unittest discover -s tests -p 'test_groups.py'
+	$(PY) -m unittest discover -s tests -p 'test_search_question.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -46,6 +50,10 @@ ui-check:
 	node trk/ui/dates-test.mjs
 	node trk/ui/timeline-test.mjs
 	node trk/ui/story-test.mjs
+	node trk/ui/renew-test.mjs
+	node trk/ui/notes-test.mjs
+	node trk/ui/notes-groups-test.mjs
+	node trk/ui/fold-test.mjs
 
 ci: test fuzz ui-check
 
