@@ -272,7 +272,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 
 - `multi_date_next_step`: a live workstream whose `next_step` names more than one distinct date (`2026-12-03`, `3 Dec`, `Thu 4 Dec`, `Dec 4`). Times such as 11:14 do not count, and the same date written twice counts once. Move the history to events (`trk event`, then `trk timeline`) and keep one action.
 - `past_target`: a live workstream whose `target_date` has passed.
-- `waiting_no_chase`: a live workstream with status `waiting` and no chase date. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
+- `waiting_no_chase`: a live workstream with status `waiting`, a name in `waiting_on` and no chase date. A waiting row with no name waits on no person and is not flagged. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
 - `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
 

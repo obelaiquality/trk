@@ -2554,9 +2554,9 @@ def lint_findings(db, today_s, draft_days=3):
     chased = {r[0] for r in db.execute("SELECT DISTINCT ws_id FROM messages WHERE status='sent' AND reply_at IS NULL "
                                        "AND expects_reply=1 AND next_chase>=? AND ws_id IS NOT NULL", (today_s,))}
     for w in rows:  # a chase date is next_review, or the next_chase of an open sent message on the row
-        if w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s) and w['id'] not in chased:
-            add('waiting_no_chase', 'ws %d' % w['id'], w['id'],
-                'waiting on %s with no chase date: set next_review' % ((w['waiting_on'] or '').strip() or 'someone'))
+        who = (w['waiting_on'] or '').strip()  # no name: the row waits on no person, so there is nobody to chase
+        if who and w['status'] == 'waiting' and (not w['next_review'] or w['next_review'] < today_s) and w['id'] not in chased:
+            add('waiting_no_chase', 'ws %d' % w['id'], w['id'], 'waiting on %s with no chase date: set next_review' % who)
     for m in db.execute("SELECT m.* FROM messages m LEFT JOIN workstreams w ON w.id=m.ws_id WHERE m.status='draft' AND (w.id IS NULL OR %s) "
                         "ORDER BY m.id" % live):
         created = (m['created_at'] or '')[:10]

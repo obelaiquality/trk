@@ -4,6 +4,7 @@
 
 Upgrade: run `trk init` once on an existing database (schema 7 to 10). Until then the commands and the hook refuse to run.
 
+- CLI, fix: `trk lint` no longer flags `waiting_no_chase` on a waiting row whose `waiting_on` is empty. Such a row waits on no person. A row that names a person is still flagged.
 - Saved checks, schema 10: new `checks` table (append-only, one row per check: ref, previous and new state, verdict `first`, `confirmed`, `changed` or `reopened`, `via`, actor, session, time) and new `misses` table. After the upgrade every unsettled ref shows as never checked, because no check was saved before.
 - New `trk check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..]` saves one direct read of a ref through the normal ref write path and prints `old -> new (verdict)`. It refuses without `via`, and needs no network. Ingest `evidence` takes an optional `via`: with it (and a `ref` and `proposed_state`) the entry is saved as a check; without it nothing changes and no check is saved.
 - New view `trk q checks_due`: unsettled refs (not `done` or `cancelled`) on live, unparked rows whose last saved check is older than the limit for their kind, never-checked first, then oldest. New config key `check_days` (days per ref kind, plus `default`; default 7). A ref moved from done back to open is saved as `reopened`.
