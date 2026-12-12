@@ -174,7 +174,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
 | `trk log [--limit N] [--ws ID] [--all] [--json]` | The newest events of the board (default 100), newest first. Consecutive `field` changes of one workstream on one day show as one line, for example `changed status, next step and 2 more`; `--all` lists every change. The database keeps every event. |
 | `trk dupes [--json]` | Pairs of live workstreams (by title), and of current facts in one part, that say nearly the same: the test of `trk fact add` (half the content words shared), with the shared words as the reason. Only prints; nothing is merged. |
-| `trk lint [--json] [--draft-days N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
+| `trk lint [--json] [--draft-days N] [--state-grace-min N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
 | `trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=<name>] [url=..] [title=..]` | Add a ref to a workstream by hand (see [Row check](#row-check)). One ref per id per workstream. `trk set ref:<id> state=done` updates it; a state you give sets `checked_at` to now. |
 | `trk check <ws> <ref> state="<the tool's own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]` | Save one direct read of a ref (see [Saved checks](#saved-checks-and-recorded-misses)). Prints `ok check 12: ABC-1 open -> done [Closed] (changed)`. `via` is required. For a ref already on the row, `source` and `kind` come from the stored row; a new ref needs both. Needs no network. |
@@ -321,6 +321,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
 - `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.
 - `too_many_in_progress`: more than 8 live workstreams and more than half of them in progress. The message asks which really move this week; set the others to `waiting` or park them.
+- `state_behind_notes`: a live row (status `in_progress` or `waiting`) whose newest note (any actor) is newer than its last change to `status`, `next_step`, `waiting_on` or `status_text` by more than `--state-grace-min` minutes (default 60). A row never changed counts its created time. A note is not a state: after a result, change the row's state in the same step as the note.
 - `thin_row` (only with `"story_required": true`): a live row with neither `problem` nor `details`.
 - `no_question` (only with `"story_required": true`): a live row that waits on you with no open decision and no pending approval.
 

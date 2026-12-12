@@ -2735,7 +2735,50 @@ def dependency_circles(db):
 MAX_LIVE = 8  # lint too_many_in_progress: a board of more live workstreams than this, over half of them in progress
 
 
-def lint_findings(db, today_s, draft_days=3):
+STATE_FIELDS = ('status', 'next_step', 'waiting_on', 'status_text')
+
+
+def state_behind_notes(db, rows, add, grace_min):
+    """Lint: a live row whose newest note is newer, by more than grace_min minutes, than the last change to its status,
+    next_step, waiting_on or status_text. A note is not a state: the board is what the owner reads."""
+    import calendar
+    fmt = '%Y-%m-%dT%H:%M:%SZ'
+    pat = re.compile(r'(?:^|; )(%s): ' % '|'.join(STATE_FIELDS))
+
+    def when(ts):
+        try:
+            return calendar.timegm(time.strptime((ts or '')[:19] + 'Z', fmt))
+        except ValueError:
+            return None
+    for w in rows:
+        if w['status'] not in ('in_progress', 'waiting'):
+            continue
+        note = state = None  # newest note, and the last state change: (seconds, text, field)
+        for e in db.execute("SELECT ts, kind, item_id, text FROM events WHERE ws_id=? AND kind IN ('note','field','status') ORDER BY id", (w['id'],)):
+            t = when(e['ts'])
+            if t is None:
+                continue
+            if e['kind'] == 'note':
+                if not note or t >= note[0]:
+                    note = (t, e['ts'])
+            elif e['item_id'] is None:
+                m = pat.search(e['text'] or '')
+                if m and (not state or t >= state[0]):
+                    state = (t, e['ts'], m.group(1))
+        if not note:
+            continue
+        if not state:
+            t0 = when(w['created_at'])
+            if t0 is None:
+                continue
+            state = (t0, w['created_at'], 'created')
+        if note[0] - state[0] > grace_min * 60:
+            add('state_behind_notes', 'ws %d' % w['id'], w['id'],
+                'ws %d: a note at %s is newer than its state (%s %s): is the status and next step still true?'
+                % (w['id'], note[1], state[2] + ' last changed' if state[2] != 'created' else 'row created', state[1]))
+
+
+def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
     """Board hygiene findings: a list of {rule, ref, ws_id, detail}. Read only."""
     live = "w.parked=0 AND w.status NOT IN ('done','closed','parked')"
     out = []
@@ -2770,6 +2813,7 @@ def lint_findings(db, today_s, draft_days=3):
             add('old_draft', 'msg:%d' % m['id'], m['ws_id'], 'draft to %s is %d days old: send, edit or drop'
                 % ((m['to_person'] or '').strip() or 'no one yet', age))
     missing_media(db, rows, add)
+    state_behind_notes(db, rows, add, state_grace_min)
     busy = sum(1 for w in rows if w['status'] == 'in_progress')
     if len(rows) > MAX_LIVE and busy * 2 > len(rows):
         add('too_many_in_progress', 'board', None, '%d of %d live workstreams are in progress: which really move this week? Set the others to waiting or park them'
@@ -2822,16 +2866,21 @@ def missing_media(db, rows, add):
 
 
 def cmd_lint(args):
-    pos, opts = parse(args, vals=('draft-days',), bools=('json',))
+    pos, opts = parse(args, vals=('draft-days', 'state-grace-min'), bools=('json',))
     if pos:
-        raise UsageError('usage: trk lint [--json] [--draft-days N]')
+        raise UsageError('usage: trk lint [--json] [--draft-days N] [--state-grace-min N]')
+    grace = 60
+    if 'state-grace-min' in opts:
+        if not opts['state-grace-min'].isdigit():
+            raise UsageError('--state-grace-min needs a whole number')
+        grace = int(opts['state-grace-min'])
     days = 3
     if 'draft-days' in opts:
         if not opts['draft-days'].isdigit():
             raise UsageError('--draft-days needs a whole number')
         days = int(opts['draft-days'])
     db = connect()
-    found = lint_findings(db, today(), days)
+    found = lint_findings(db, today(), days, grace)
     if opts.get('json'):
         return jprint(found)
     if not found:
@@ -5457,7 +5506,7 @@ USAGE = """usage: trk <command> [args]
   fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
-  today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] (board hygiene warnings)
+  today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
 

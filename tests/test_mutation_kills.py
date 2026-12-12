@@ -135,8 +135,11 @@ class TestHelpers(unittest.TestCase):
             gap = round((day(d) - day(cli.today())) / 86400)
             self.assertGreaterEqual(gap, n)
             self.assertLessEqual(gap, n + 2 * (n // 5 + 1))
-        self.assertEqual(round((day(cli.add_workdays(5)) - day(cli.today())) / 86400), 7)
-        self.assertEqual(round((day(cli.add_workdays(10)) - day(cli.today())) / 86400), 14)
+        # From a weekday, 5 workdays are 7 days and 10 are 14. From a Saturday
+        # they end on Friday (6 and 13 days); from a Sunday, 5 and 12 days.
+        short = {5: 1, 6: 2}.get(time.localtime().tm_wday, 0)
+        self.assertEqual(round((day(cli.add_workdays(5)) - day(cli.today())) / 86400), 7 - short)
+        self.assertEqual(round((day(cli.add_workdays(10)) - day(cli.today())) / 86400), 14 - short)
 
     def test_trunc_one_esc(self):
         self.assertEqual(cli.trunc(None), '')
