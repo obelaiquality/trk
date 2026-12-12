@@ -106,6 +106,29 @@ function needsGroups(ignoreQ) {
   for (const label of REASONS) if (by.get(label).length) groups.push({ id: 'r:' + label, label, rows: by.get(label).sort(byDue), bad: label === 'Blocked on you' });
   return { groups, snoozed };
 }
+// Split only explicit task waits, never ordinary names. Keep the source row
+// intact for search, editing, detail panels and other layouts.
+function groupTaskWaits(group) {
+  const waits = new Map(), matches = new Map();
+  for (const row of group.rows) {
+    if (!isLive(row.w)) continue;
+    const m = /^([^,;()]+?)\s+\(task (\d+)\)(?:[,;]\s*(?:then\s+)?(.*))?$/i.exec(row.w.waiting_on || '');
+    if (!m) continue;
+    const key = m[1] + ' (#' + m[2] + ')';
+    if (!waits.has(key)) waits.set(key, []);
+    waits.get(key).push({ ...row, remainingWait: m[3] || '' });
+    matches.set(row, key);
+  }
+  for (const [key, rows] of waits) if (rows.length < 3) waits.delete(key);
+  if (!waits.size) return [group];
+  const rest = group.rows.filter(row => !waits.has(matches.get(row)));
+  const result = rest.length ? [{ ...group, rows: rest }] : [];
+  for (const [key, rows] of waits) result.push({
+    id: group.id + ':wait:' + key, label: group.label + ' · Waiting for ' + key, rows
+  });
+  return result;
+}
+
 export function viewModel(name, { ignoreQ = false } = {}) {
   let groups = [], snoozed = 0;
   if (name === 'needs_me') {
@@ -120,6 +143,7 @@ export function viewModel(name, { ignoreQ = false } = {}) {
     if (!ignoreQ) rows = rows.filter(matchQ);
     const g = S.group && S.group !== 'reason' ? S.group : (DEFAULT_GROUP[name] || (name.startsWith('cat:') ? 'status' : 'category'));
     groups = bucket(rows, g, SORTS[name] || null);
+    if (fold && (g === 'category' || g === 'status')) groups = groups.flatMap(groupTaskWaits);
     if (fold) {
       const old = [...S.ws.values()].filter((w) => isEarlier(w) && (isAll || slug(w.category || 'uncategorised') === name.slice(4))).map((w) => ({ v: 'ws', w, key: 'ws:' + w.id })).filter((e) => ignoreQ || matchQ(e))
         .sort((a, b) => (b.w.closed_on || '').localeCompare(a.w.closed_on || '') || b.w.id - a.w.id);
@@ -235,7 +259,7 @@ export function renderHeader(model) {
 // ------------------------------------------------------------ keyed rows
 const cleanReason = (t) => String(t || '').replace(/^\s*parked\b(\s+by\s+\S+)?(\s+\d{1,2}\s+\w{3,9}(\s+\d{4})?)?\s*[:·,-]?\s*/i, '').trim();
 const parkedLine = (w) => ['Parked' + (w.parked_on ? ' ' + shortDay(w.parked_on) : ''), w.parked_by ? 'by ' + w.parked_by : ''].filter(Boolean).join(' ') + (cleanReason(w.parked_reason) ? ' · ' + cleanReason(w.parked_reason) : '');
-function rowHtml(w) {
+function rowHtml(w, remainingWait = w.waiting_on) {
   const parked = !!w.parked || w.status === 'parked';
   const hot = !parked && w.priority === 'P1' && (w.status === 'blocked' || isOverdue(w));
   const due = !parked && w.target_date ? relDue(w.target_date) : '';
@@ -245,7 +269,7 @@ function rowHtml(w) {
   const next = parked ? (w.next_review ? 'Review ' + shortDay(w.next_review) : '') : w.next_step || '';
   const meta = [STATUS_LABEL[parked ? 'parked' : w.status], due, next].filter(Boolean).join(' · ');
   return `<span class="c-pri">${prioGlyph(w.priority, hot)}</span><span class="c-st">${statusGlyph(parked ? 'parked' : w.status)}</span><span class="c-id">${w.id}</span>
-  <span class="c-title">${coverHtml(w, 'c-cover')}<span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips(w)}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
+  <span class="c-title">${coverHtml(w, 'c-cover')}<span class="ct">${esc(w.title)}</span>${line ? `<span class="c-reason" title="${esc(line)}">${esc(line)}</span>` : ''}</span><span class="c-wait">${parked ? '' : waitChips({ ...w, waiting_on: remainingWait })}</span><span class="c-next" title="${esc(next)}">${esc(next)}</span>
   <span class="c-hd">${parked ? '' : healthGlyph(w.health)}</span><span class="c-due${dcls}" title="${esc(absDate(w.target_date))}">${esc(due)}</span><span class="c-av avatar" title="Owner: ${esc(w.owner || CFG.me)}">${esc(initials(w.owner || CFG.me))}</span><span class="c-meta">${esc(meta)}</span>
   <span class="sel" role="checkbox" tabindex="0" aria-checked="false" aria-label="Select ${esc(w.title)}" data-act="sel"></span><button class="row-more" data-act="rowmenu" aria-label="More actions for ${esc(w.title)}" aria-haspopup="menu">${icon('more')}</button>`;
 }
@@ -351,7 +375,7 @@ function renderRows(body, model) {
     for (const row of g.rows) {
       const i = idx++; order.push(row.key);
       const w = row.w;
-      const html = row.v === 'ws' ? rowHtml(w) : rowInner(row);
+      const html = row.v === 'ws' ? rowHtml(w, row.remainingWait) : rowInner(row);
       const closedOld = w.status === 'closed' && w.closed_on && S.today > new Date(new Date(w.closed_on).getTime() + 7 * 86400000).toISOString().slice(0, 10);
       items.push({ key: row.key, sig: html + '|' + row.v + (closedOld ? 1 : 0) + (w.waiting_reason || w.parked ? 'r' : ''),
         fill: (el) => { el.className = row.v === 'ws' ? 'row' + ((w.waiting_reason || w.parked || w.status === 'parked') ? ' has-reason' : '') + (closedOld ? ' closed-old' : '') : `row v v-${row.v}`;

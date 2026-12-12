@@ -227,3 +227,35 @@ class Api(Proof):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewLinks(Proof):
+    def test_unlinked_finding_needs_review(self):
+        self.config(sources=['improve record', 'tracker'], done_needs_proof=True)
+        w = self.ws(details='See P123 and P123. Priority P1.')
+        self.save_check(w, 'change', 'done')
+        self.assertIn('P123', self.ok('lint'))
+        self.assertIn('P123', self.refused('set', str(w), 'status=done'))
+        other = self.ws('Separate follow-up')
+        self.ok('check', str(other), 'P123', 'state=open', 'source=improve record', 'via=read', 'kind=work_item')
+        self.assertNotIn('P123', self.ok('lint'))
+        self.ok('set', str(w), 'status=done')
+        self.assertNotEqual(self.status(other), 'done')
+
+    def test_summary(self):
+        for n in range(12):
+            self.ws(str(n))
+        out = json.loads(self.ok('q','brief','--json'))
+        self.assertEqual(out['ready'], json.loads(self.ok('q','ready','--json'))[:7])
+        self.assertEqual(out['decisions'], [])
+        self.assertNotIn('events', out)
+
+    def test_summary_owner_and_feedback(self):
+        w = self.ws(status='waiting', waiting_on='Alex', priority='P1')
+        self.ins('decisions', ws_id=w, question='Which?', status='decided', quote='Blue')
+        self.ins('decisions', ws_id=self.ws(), question='Unrelated', status='open')
+        self.ok('event', str(w), 'Not clear: why wait?')
+        out = json.loads(self.ok('q', 'brief', '--json'))
+        self.assertEqual(out['needs_me'], json.loads(self.ok('q', 'needs_me', '--json')))
+        self.assertEqual([d['quote'] for d in out['decisions']], ['Blue'])
+        self.assertEqual(out['unclear'][0]['text'], 'why wait?')

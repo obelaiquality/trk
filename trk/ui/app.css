@@ -851,3 +851,9 @@ button.sb-item { background: none; border: 0; font: inherit; font-size: 13px; te
   .n-pn { grid-column: 2; grid-row: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .n-chev { transition: none; } }
+
+.props dt:has(+ dd .event-preview) { align-self: start; padding-top: 3px; }
+.event-preview { min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.event-preview time { display: block; font-size: 12px; }
+.event-preview summary { cursor: pointer; }
+.event-preview details > div { margin-top: 6px; white-space: pre-wrap; color: var(--text-2); }
