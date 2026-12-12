@@ -56,6 +56,26 @@ class Gate(Proof):
         self.config(done_needs_proof=True)
         self.w = self.row()
 
+    def test_reopened_work_returns_to_queue(self):
+        for mode in ('normal', 'signed', 'closed', 'parked', 'disabled'):
+            w = self.row()
+            self.save_check(w, 'issue', 'done')
+            if mode == 'signed':
+                self.ins('decisions', ws_id=w, question='Done: reviewed?', status='decided', quote='Yes')
+            status = 'closed' if mode == 'closed' else 'done'
+            self.ok('set', str(w), 'status=' + status, 'queue_rank=20')
+            if mode == 'parked':
+                self.d.execute('UPDATE workstreams SET parked=1 WHERE id=?', (w,))
+                self.d.commit()
+            if mode == 'disabled':
+                self.config(done_needs_proof=False)
+            self.save_check(w, 'issue', 'open')
+            self.assertEqual(self.status(w), 'in_progress' if mode == 'normal' else status, mode)
+            if mode == 'normal':
+                row = self.d.execute('SELECT closed_on, queue_rank FROM workstreams WHERE id=?', (w,)).fetchone()
+                self.assertEqual(tuple(row), (None, 20))
+                self.assertIn(w, [r['id'] for r in json.loads(self.ok('q', 'ready', '--json'))])
+
     def test_refusal_names_what_is_missing_and_the_command(self):
         err = self.refused('set', str(self.w), 'status=done')
         self.assertEqual(err.strip(), 'trk: done_needs_proof: workstream %d cannot be done because no ref has a saved check that says done; '

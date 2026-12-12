@@ -1238,6 +1238,11 @@ def missing_findings(db, rows):
                 yield w['id'], ref
 
 
+def signed_completion(db, ws_id):
+    return db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
+                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone()
+
+
 def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
@@ -1249,8 +1254,7 @@ def require_proof(db, ws_id, proposed=None):
     refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
                       'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
     open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
-    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
-                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone():
+    if signed_completion(db, ws_id):
         return
     if not open_refs and any(r['last_check'] == 'done' for r in refs):
         missing = [ref for _, ref in missing_findings(db, [proposed])] if proposed else []
@@ -3666,6 +3670,14 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
         # timeline hides it by default); anything else is a note.
         add_event(db, ws, None, actor, session, 'field' if verdict == 'confirmed' else 'note',
                   'check %s: %s -> %s (%s)' % (trunc(ref, 60), prev or 'new', state, verdict))
+    # Keep the state change and its evidence atomic. A reopened work item invalidates
+    # automatic completion, but cannot override an explicit sign-off or archived work.
+    if (prev == 'done' and state == 'open' and old['kind'] == 'work_item'
+            and config()['done_needs_proof']
+            and db.execute("SELECT 1 FROM workstreams WHERE id=? AND status='done' AND parked=0", (ws,)).fetchone()
+            and not signed_completion(db, ws)):
+        update_row(db, 'workstreams', ws, {'status': 'in_progress', 'closed_on': None,
+                   'status_text': 'Reopened for review of ' + ref}, actor, session)
     return {'check_id': cid, 'ref_id': ref_id, 'prev': prev, 'state': state, 'verdict': verdict}
 
 
