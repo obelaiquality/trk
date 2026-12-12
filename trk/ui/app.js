@@ -1,5 +1,5 @@
 // Orchestrator app: boot, routing, data, actions, keyboard. One ES module plus helpers in ./js/.
-import { CFG, isHidden, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, VIEWS, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
+import { CFG, isHidden, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, refreshViews, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
 import { autoGrow, growAll, openIconGrid, toast, pushUndo, openPicker, openPalette, openMenu, closeLayer } from './js/ui.js';
 import { initDrag } from './js/drag.js';
 import { initSidebarResize, applySidebarW } from './js/sidebar.js';
@@ -12,7 +12,6 @@ const notesResults = () => overviewResultsHtml(S.notes.parts, S.notes.groups, S.
 import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
-const VIEW_NAMES = VIEWS.map((v) => v.id);
 
 // ------------------------------------------------------------------ theme and density
 function applyTheme() {
@@ -57,6 +56,7 @@ function setParams(patch) {
 window.addEventListener('hashchange', () => applyRoute());
 function applyRoute() { const prev = S.peek; parseHash(); S._ci = 0; S.picked.clear(); if (S.route.name !== 'view' && S.route.name !== 'cat') S.cursor = null; afterRoute(prev); S.layer && closeLayer(true); }
 async function afterRoute() {
+  if (S.loaded && refreshViews(S.route).some(name => !(name in S.viewRows))) refresh();
   if (S.peek && !S.ws.has(S.peek) && S.loaded) { S.peek = null; }
   if (S.peek && S.loaded) { const w = wsById(S.peek); if (w) S.cursor = 'ws:' + w.id; }
   renderAll();
@@ -91,9 +91,13 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [board, ap, roa, notes, ...rows] = await Promise.all([get('/api/board'), get('/api/views/autopilot').catch(() => null), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null), ...VIEW_NAMES.map((n) => get('/api/views/' + n).catch(() => []))]);
-    applyConfig(board.config); S.board = board; if (ap) S.viewRows.autopilot = ap; if (roa) S.roa = roa; if (notes) { S.notes.parts = notes.parts; S.notes.groups = notes.groups || null; } S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
-    VIEW_NAMES.forEach((n, i) => { S.viewRows[n] = rows[i]; });
+    const [board, roa, notes] = await Promise.all([get('/api/board'), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null)]);
+    applyConfig(board.config);
+    const names = refreshViews(S.route);
+    const rows = await Promise.all(names.map(n => get('/api/views/' + n).catch(() => S.viewRows[n] || [])));
+    S.viewRows = Object.fromEntries(names.map((n, i) => [n, rows[i]]));
+    if (refreshViews(S.route).some(n => !(n in S.viewRows))) again = true;
+    S.board = board; if (roa) S.roa = roa; if (notes) { S.notes.parts = notes.parts; S.notes.groups = notes.groups || null; } S.ws = new Map(board.workstreams.map((w) => [w.id, w]));
     S.lastSync = Date.now(); S.loaded = true; S.offline = false;
     const id = S.route.name === 'ws' ? S.route.arg : S.peek;
     const jobs = [];

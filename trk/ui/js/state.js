@@ -34,6 +34,11 @@ export const VIEWS = [
 // Autopilot suggestions (GET /api/views/autopilot): a page of their own, not a workstream list.
 export const PORTFOLIO = { id: 'portfolio', title: 'Portfolio', icon: 'coin' };
 export const AUTOPILOT = { id: 'autopilot', title: 'Autopilot', icon: 'autopilot' };
+// Hidden pages can still be opened by a saved link.
+export function refreshViews(route) {
+  const active = route.name === 'view' ? route.arg : route.name;
+  return [...VIEWS, AUTOPILOT].filter(v => !isHidden(v.title) || v.id === active).map(v => v.id);
+}
 export const AP_KINDS = {
   stale: { label: 'Stale', icon: 'stale' }, due_soon: { label: 'Due soon', icon: 'calendar' }, overdue: { label: 'Overdue', icon: 'alert', bad: true },
   blocker: { label: 'Blocked', icon: 'blocked', bad: true }, waiting_too_long: { label: 'Waiting too long', icon: 'hourglass' },

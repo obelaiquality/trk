@@ -1218,7 +1218,22 @@ def reply_closed_note(ids):
     return ' (closed %s as replied)' % ', '.join('msg:%d' % i for i in ids) if ids else ''
 
 
-def require_proof(db, ws_id):
+def missing_findings(db, rows):
+    """Improve boards use P numbers. Ignore priorities P1–P3 and allow
+    a finding to live on a separately tracked follow-up."""
+    if 'improve record' not in config()['sources']:
+        return
+    linked = {r[0] for r in db.execute("SELECT ref FROM refs WHERE source='improve record'")}
+    seen = set()
+    for w in rows:
+        text = ' '.join(w.get(k) or '' for k in ('title', 'details', 'problem', 'outcome', 'next_step'))
+        for ref in re.findall(r'\bP(?:[4-9]|[1-9][0-9]+)\b', text):
+            if ref not in linked and ref not in seen:
+                seen.add(ref)
+                yield w['id'], ref
+
+
+def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
     still unsettled, or a decided decision with a quote whose question starts with "Done:" (a quote about the plan does not say
@@ -1229,10 +1244,14 @@ def require_proof(db, ws_id):
     refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
                       'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
     open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
-    if not open_refs and any(r['last_check'] == 'done' for r in refs):
-        return
     if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
                   "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone():
+        return
+    if not open_refs and any(r['last_check'] == 'done' for r in refs):
+        missing = [ref for _, ref in missing_findings(db, [proposed])] if proposed else []
+        if missing:
+            raise TrkError('done_needs_proof: workstream %d cannot be done. Link %s here or on a follow-up, or correct the text.'
+                           % (ws_id, ', '.join(missing)))
         return
     what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
     raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
@@ -1322,7 +1341,7 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
             if fields['status'] == 'done' and config()['done_needs_proof']:
-                require_proof(db, rid)
+                require_proof(db, rid, {**dict(old), **fields})
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
     elif table == 'refs' and fields.get('state'):
@@ -2786,6 +2805,8 @@ def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
     def add(rule, ref, ws_id, detail):
         out.append({'rule': rule, 'ref': ref, 'ws_id': ws_id, 'detail': detail})
     rows = db.execute('SELECT w.* FROM workstreams w WHERE %s ORDER BY w.id' % live).fetchall()
+    for wid, ref in missing_findings(db, map(dict, rows)):
+        add('missing_finding', 'ws %d' % wid, wid, 'link %s here or on a follow-up after checking the improve record' % ref)
     for w in rows:
         n = len(date_tokens(w['next_step']))
         if n > 1:
@@ -3962,6 +3983,24 @@ def cmd_q(args):
     if len(pos) != 1:
         raise UsageError('usage: trk q <view>  (views: %s)' % ' '.join(view_names()))
     db = connect()
+    if pos[0] == 'brief' and opts.get('json'):
+        # One consistent snapshot, without loading events, facts or unrelated decisions.
+        try:
+            db.execute('BEGIN')
+            waits = run_view(db, 'needs_me')
+            held = {w['ws_id'] for w in waits}
+            decisions = []
+            if held:
+                # Use the same view as the owner list, including boards with many waits.
+                views_sql, params = views(db)
+                held_sql = views_sql['needs_me'][0]
+                decisions = [dict(d) for d in db.execute(
+                    'SELECT ws_id, status, question, quote FROM decisions WHERE ws_id IN '
+                    '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY id', params)]
+            return jprint({'ready': run_view(db, 'ready')[:7], 'needs_me': waits,
+                           'unclear': run_view(db, 'unclear'), 'decisions': decisions})
+        finally:
+            db.close()
     rows = run_view(db, pos[0])
     if opts.get('json'):
         return jprint(rows)
@@ -5490,7 +5529,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | search "<text>" [--limit N]
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | q brief --json | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
