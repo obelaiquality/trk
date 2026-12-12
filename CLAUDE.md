@@ -32,7 +32,7 @@ trk sessions [--unlinked]   /   trk link <session_id> item:<id>|<ws id>|--clear
 trk doctor [--json]                                 check the setup: which board, schema, hook, last session
 trk hook --install                                  print the optional Claude Code hook snippet (see docs/SESSIONS.md)
 trk today [--json] [--max N]                        your top actions for today (overdue, due today, blocked on you, drafts, replies owed)
-trk lint [--json] [--draft-days N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, dependency circles, old drafts)
+trk lint [--json] [--draft-days N] [--state-grace-min N]                  board hygiene warnings (next steps with many dates, past targets, no chase date, dependency circles, old drafts)
 trk roa [--json]                                    ranked items with Fund / Later / Cut and the weekly hours budget
 trk learn [--json]                                  weekly note: how your hour guesses compare with what happened
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
@@ -60,6 +60,7 @@ Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage e
 8. Test each live row against the evidence, not only the sources (the row check in the `sweep` skill; `trk q review_rows`). `done` is delivered work; `closed` is superseded, dropped or taken over, with the reason in `status_reason`.
 9. Save every direct read: right after you read a ref at its source, run `trk check <ws> <ref> state="<the tool's own word>" via="<how you read it>"`. A subagent's summary or a keyword search is not a check. Start a sweep or a status with `trk misses` and `trk q checks_due`. When the user corrects a claim you made, run `trk miss`.
 10. Facts: read `trk facts "<part>"` before you work on a part. Save a fact only when someone decides, a test proves something, or something was tried and dropped, with `trk fact add` and a proof. A new fact replaces the old one (`replaces=ID`). Working papers are not facts. See `docs/FACTS.md`.
+11. After each result, change the row's state (status, next_step) in the same step as the note: a note is not a state (`trk lint` flags `state_behind_notes`).
 
 ## Delegation
 

@@ -477,7 +477,7 @@ class Lint(Base):
         self.note(w, '2026-12-08T11:00:00Z')
         f = self.behind()
         self.assertEqual(len(f), 1)
-        self.assertIn('(created last changed 2026-12-08T09:00:00Z)', f[0]['detail'])
+        self.assertIn('(row created 2026-12-08T09:00:00Z)', f[0]['detail'])
 
     def test_state_behind_notes_by_real_set_and_option(self):
         w = self.ws('Alpha', created_at='2026-12-08T09:00:00Z')
