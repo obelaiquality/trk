@@ -17,3 +17,7 @@ test('Shared task waits keep individual reviewers visible', () => {
   S.q='Lee';
   assert.equal(list.viewModel('all').groups[0].rows[0].remainingWait,undefined);
 });
+test('queue position is global and held tasks follow ready ones', () => {
+  const rows = [{id:1, priority:'P1',queue_rank:10},{id:2,queue_position:2},{id:3,queue_position:1}];
+  assert.deepEqual(state.sortWs(rows).map(w=>w.id),[3,2,1]);
+});

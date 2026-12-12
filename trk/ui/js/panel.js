@@ -51,6 +51,7 @@ export function propsHtml(w, d, fold) {
     [1, prop('Status', 'status', pill(w.parked ? 'parked' : w.status))],
     [w.health, prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)],
     [1, prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)],
+    [w.queue_rank || w.queue_position, prop('Queue rank', 'queue_rank', `<span class="t">${esc(w.queue_rank ?? 'Auto')}${w.queue_position ? ' · Ready #' + esc(w.queue_position) : ''}</span>`)],
     [1, prop('Owner', 'owner', `<span class="t">${esc(w.owner || CFG.me)}</span>`)],
     [w.waiting_on, prop('Waiting on', 'waiting_on', w.waiting_on ? waitChips(w) : none)],
     [w.waiting_reason, prop('Waiting for', 'waiting_reason', w.waiting_reason ? `<span class="t wrapt">${esc(w.waiting_reason)}</span>` : none)],

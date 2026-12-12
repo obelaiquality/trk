@@ -221,6 +221,12 @@ export function urgency(w) {
   return (onMe(w) ? 0 : 8) + (w.health === 'red' ? 0 : 4) + (isOverdue(w) ? 0 : 2) + (w.priority === 'P1' ? 0 : w.priority === 'P2' ? 0.5 : 1);
 }
 export function sortWs(list) {
+  if (list.some(w => w.queue_rank != null || w.queue_position != null)) {
+    const rank = v => v ?? Number.MAX_SAFE_INTEGER;
+    return list.slice().sort((a, b) => rank(a.queue_position) - rank(b.queue_position)
+      || (a.priority || 'P3').localeCompare(b.priority || 'P3') || rank(a.queue_rank) - rank(b.queue_rank)
+      || (a.target_date || '9').localeCompare(b.target_date || '9') || a.id - b.id);
+  }
   return list.slice().sort((a, b) => urgency(a) - urgency(b) || (a.target_date || '9').localeCompare(b.target_date || '9') || a.id - b.id);
 }
 export const initials = (n) => (n || '?').split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
