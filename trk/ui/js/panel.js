@@ -4,9 +4,9 @@ import { playing } from './media.js';
 import { detailsHtml, questionsHtml, unclearHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
-import { decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
+import { fieldNames, foldText, decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
 import { findDates } from './dates.js';
-import { isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
+import { STATUS_LABEL, isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
 export function keepFocus(root, fn) {
   const ae = document.activeElement; let keep = null;
@@ -21,9 +21,27 @@ const tabNow = () => (isHidden(TABS[S.tab - 1]) ? 1 : S.tab);  // a hidden tab s
 const TAB_TITLES = ['Overview', 'Items', 'Drafts', 'People', 'Approvals and decisions', 'Dependencies and risks', 'Deploys', 'Timeline: events newest first, each with a reference such as e12'];
 
 function prop(label, field, valueHtml, editable = true) {
-  return `<dt>${esc(label)}</dt><dd>${editable ? `<button class="pv" data-act="pick" data-field="${field}" aria-label="Change ${esc(label.toLowerCase())}">${valueHtml}</button>` : `<span class="pv">${valueHtml}</span>`}</dd>`;
+  return `<dt>${esc(label)}</dt><dd>${editable ? `<button class="pv" data-act="pick" data-field="${field}" aria-label="Change ${esc(label.toLowerCase())}">${valueHtml}</button>` : `<div class="pv">${valueHtml}</div>`}</dd>`;
 }
 const none = '<span class="dim3 t">None</span>';
+
+function eventPreview(event) {
+  const text = withoutEmbeds(event.text, true).trim();
+  const time = `<time class="dim3" title="${esc(fullTs(event.ts))}">${esc(relTs(event.ts))}</time>`;
+  const names = ['field', 'status'].includes(event.kind) ? fieldNames(text) : [];
+  const status = text.match(/(?:^|; )status: [a-z_]* -> ([a-z_]+)(?:; |$)/);
+  let summary = '';
+  if (names.length) {
+    const change = foldText(names, 1);
+    summary = status && STATUS_LABEL[status[1]] ? 'Moved to ' + STATUS_LABEL[status[1]] : change[0].toUpperCase() + change.slice(1);
+  } else if (text.length > 110) {
+    summary = text.slice(0, 106).replace(/\s+\S*$/, '') + '…';
+  }
+  const body = summary
+    ? `<details><summary>${esc(summary)}</summary><div>${esc(text)}</div></details>`
+    : esc(text || 'Activity recorded');
+  return `<div class="event-preview">${time}${body}</div>`;
+}
 
 // fold (the side panel): the properties with no value go behind one line, "N more fields"
 export function propsHtml(w, d, fold) {
@@ -40,7 +58,7 @@ export function propsHtml(w, d, fold) {
     [w.next_review, prop('Snoozed until', 'next_review', w.next_review ? `<span class="t">${esc(absDate(w.next_review))}</span>` : none)],
     [w.category, prop('Category', 'category', `<span class="t">${esc(w.category || 'None')}</span>`)],
     [(w.tokens ?? w.tokens_used) || (w.cost_usd ?? w.ai_cost_usd) || w.actual_days, prop('Cost', 'cost', `<span class="t num">${esc(cost)}</span>`, false)],
-    [1, prop('Last event', 'last', last ? `<span class="t wrapt" title="${esc(fullTs(last.ts))}">${esc(relTs(last.ts))}: ${esc(withoutEmbeds(last.text, true))}</span>` : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)],
+    [1, prop('Last event', 'last', last ? eventPreview(last) : `<span class="dim3 t">${w.last_activity ? esc(absDate(w.last_activity)) : 'None'}</span>`, false)],
   ];
   const dl = (list) => `<dl class="props">${list.map(([, h]) => h).join('')}</dl>`;
   const empty = fold ? rows.filter(([has]) => !has) : [];
