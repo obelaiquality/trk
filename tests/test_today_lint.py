@@ -412,6 +412,85 @@ class Lint(Base):
         self.assertEqual(found[0]['detail'], 'row is closed but has 2 open items and 2 unsent messages: close or move them')
         self.assertIn('1 open item and 0 unsent messages', found[1]['detail'])
 
+    # --- state_behind_notes: a note is not a state ---
+    NOW = '2026-12-08T15:00:00Z'
+
+    def stale_ws(self, status='in_progress', **kw):
+        """A row created and last changed (status) at 09:00, as an event the CLI would write."""
+        w = self.ws('Alpha', status=status, created_at='2026-12-08T09:00:00Z', **kw)
+        self.ins('events', ws_id=w, kind='field', actor='tester', ts='2026-12-08T09:00:00Z', text='status: waiting -> %s' % status)
+        return w
+
+    def note(self, w, ts, text='done, pushed, tests pass'):
+        self.ins('events', ws_id=w, kind='note', actor='tester', ts=ts, text=text)
+
+    def behind(self, grace=None):
+        from unittest import mock
+        with mock.patch.object(cli, 'now_ts', return_value=self.NOW):
+            rows = cli.lint_findings(self.d, TODAY) if grace is None else cli.lint_findings(self.d, TODAY, 3, grace)
+        return [r for r in rows if r['rule'] == 'state_behind_notes']
+
+    def test_state_behind_notes_flags_note_two_hours_after_state(self):
+        w = self.stale_ws()
+        self.note(w, '2026-12-08T11:00:00Z')
+        f = self.behind()
+        self.assertEqual([(x['ref'], x['ws_id']) for x in f], [('ws %d' % w, w)])
+        self.assertEqual(f[0]['detail'], 'ws %d: a note at 2026-12-08T11:00:00Z is newer than its state (status last changed '
+                         '2026-12-08T09:00:00Z): is the status and next step still true?' % w)
+
+    def test_state_behind_notes_grace_period(self):
+        w = self.stale_ws()
+        self.note(w, '2026-12-08T09:30:00Z')  # 30 minutes: inside the default 60
+        self.assertEqual(self.behind(), [])
+        self.assertEqual(len(self.behind(grace=20)), 1)  # a shorter grace flags it
+        self.note(w, '2026-12-08T10:00:00Z')  # exactly 60: not more than the grace
+        self.assertEqual(self.behind(), [])
+        self.note(w, '2026-12-08T10:01:00Z')
+        self.assertEqual(len(self.behind()), 1)
+
+    def test_state_behind_notes_skips_parked_done_and_closed(self):
+        for status in ('done', 'closed', 'parked'):
+            self.note(self.stale_ws(status=status), '2026-12-08T12:00:00Z')
+        self.note(self.stale_ws(parked=1), '2026-12-08T12:00:00Z')
+        self.assertEqual(self.behind(), [])
+        w = self.stale_ws(status='waiting')  # waiting is live
+        self.note(w, '2026-12-08T12:00:00Z')
+        self.assertEqual([x['ws_id'] for x in self.behind()], [w])
+
+    def test_state_behind_notes_cleared_by_each_state_field(self):
+        w = self.stale_ws()
+        self.note(w, '2026-12-08T11:00:00Z')
+        self.assertEqual(len(self.behind()), 1)
+        for field in ('next_step', 'waiting_on', 'status_text', 'status'):
+            self.ins('events', ws_id=w, kind='field', actor='tester', ts='2026-12-08T11:30:00Z',
+                     text='%s: a -> b' % field)
+            self.assertEqual(self.behind(), [], field)
+            self.d.execute("UPDATE events SET ts='2026-12-08T09:00:00Z' WHERE text LIKE ? AND ts='2026-12-08T11:30:00Z'", (field + ':%',))
+            self.d.commit()
+            self.assertEqual(len(self.behind()), 1, field)
+        self.ins('events', ws_id=w, kind='field', actor='tester', ts='2026-12-08T11:30:00Z', text='priority: P2 -> P1')
+        self.assertEqual(len(self.behind()), 1)  # a change to another field is not a state change
+
+    def test_state_behind_notes_row_never_changed_counts_created(self):
+        w = self.ws('Alpha', created_at='2026-12-08T09:00:00Z')
+        self.assertEqual(self.behind(), [])
+        self.note(w, '2026-12-08T11:00:00Z')
+        f = self.behind()
+        self.assertEqual(len(f), 1)
+        self.assertIn('(created last changed 2026-12-08T09:00:00Z)', f[0]['detail'])
+
+    def test_state_behind_notes_by_real_set_and_option(self):
+        w = self.ws('Alpha', created_at='2026-12-08T09:00:00Z')
+        self.ok('event', str(w), 'done, pushed')
+        self.d.execute("UPDATE events SET ts='2026-12-08T11:00:00Z'")
+        self.d.commit()
+        self.assertEqual(len(self.behind()), 1)
+        self.ok('set', str(w), 'next_step=Review the result')
+        self.d.execute("UPDATE events SET ts='2026-12-08T11:30:00Z' WHERE kind='field'")
+        self.d.commit()
+        self.assertEqual(self.behind(), [])
+        self.assertEqual(self.cli('lint', '--state-grace-min', 'x')[0], 64)
+
     def test_text_output_and_always_exit_0(self):
         self.ws('Late', target_date='2000-01-03')
         code, out, err = self.cli('lint')
