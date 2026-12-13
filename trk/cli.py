@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import re, sqlite3, sys, json, os, time
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -947,8 +947,13 @@ def ddl_v11(db):
                "DELETE FROM search WHERE kind='fact' AND ref=CAST(old.id AS TEXT); %s; END" % FACT_IN_SEARCH)
 
 
+def ddl_v12(db):
+    if not any(r[1] == 'queue_rank' for r in db.execute('PRAGMA table_info(workstreams)')):
+        db.execute('ALTER TABLE workstreams ADD COLUMN queue_rank INTEGER CHECK(queue_rank BETWEEN 1 AND 999999999)')
+
+
 MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
-              11: ddl_v11}
+              11: ddl_v11, 12: ddl_v12}
 
 
 def migrate(db):
@@ -1233,6 +1238,11 @@ def missing_findings(db, rows):
                 yield w['id'], ref
 
 
+def signed_completion(db, ws_id):
+    return db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
+                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone()
+
+
 def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
@@ -1244,8 +1254,7 @@ def require_proof(db, ws_id, proposed=None):
     refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
                       'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
     open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
-    if db.execute("SELECT 1 FROM decisions WHERE ws_id=? AND status='decided' AND trim(COALESCE(quote,''))<>'' "
-                  "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone():
+    if signed_completion(db, ws_id):
         return
     if not open_refs and any(r['last_check'] == 'done' for r in refs):
         missing = [ref for _, ref in missing_findings(db, [proposed])] if proposed else []
@@ -1337,7 +1346,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     ev_kind = kind or 'field'
     sent_now = False
     if table == 'workstreams':
-        fields.setdefault('last_activity', today())
+        if set(fields) != {'queue_rank'}:
+            fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
             if fields['status'] == 'done' and config()['done_needs_proof']:
@@ -1551,14 +1561,21 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
-    # ready: live rows that nothing holds: no open dependency, and waiting_on names no one.
-    V['ready'] = ("""
-SELECT 'ws' AS kind, w.id AS id, w.id AS ws_id, w.title AS title, w.status AS status, COALESCE(w.priority,'P3') AS priority,
- w.target_date AS target_date, w.next_step AS next_step
-FROM workstreams w WHERE NOT %s
- AND NOT EXISTS (SELECT 1 FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws WHERE d.ws_id=w.id AND %s)
- AND trim(COALESCE(w.waiting_on,''))=''
-ORDER BY priority, COALESCE(w.target_date,'')='', w.target_date, w.id""" % (HIDDEN_SQL, OPEN_DEP_SQL), {})
+    # One ordering for builders, the board and printed copies. Holds keep their rank.
+    backlog = """
+SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
+ w.target_date, w.next_step, w.next_review, w.category, w.owner,
+ COALESCE(NULLIF(trim(w.waiting_on),''), (
+   SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
+          d.blocked_by_person, 'dependency'), ', ')
+   FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+   WHERE d.ws_id=w.id AND %s),
+   CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
+FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
+    order = "priority, queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
+    V['backlog'] = ("SELECT * FROM (" + backlog + ") ORDER BY hold IS NOT NULL, " + order, {})
+    V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
+FROM (""" + backlog + ") WHERE hold IS NULL ORDER BY " + order, {})
     # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
     V['unclear'] = ("""
 SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
@@ -3653,6 +3670,14 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
         # timeline hides it by default); anything else is a note.
         add_event(db, ws, None, actor, session, 'field' if verdict == 'confirmed' else 'note',
                   'check %s: %s -> %s (%s)' % (trunc(ref, 60), prev or 'new', state, verdict))
+    # Keep the state change and its evidence atomic. A reopened work item invalidates
+    # automatic completion, but cannot override an explicit sign-off or archived work.
+    if (prev == 'done' and state == 'open' and old['kind'] == 'work_item'
+            and config()['done_needs_proof']
+            and db.execute("SELECT 1 FROM workstreams WHERE id=? AND status='done' AND parked=0", (ws,)).fetchone()
+            and not signed_completion(db, ws)):
+        update_row(db, 'workstreams', ws, {'status': 'in_progress', 'closed_on': None,
+                   'status_text': 'Reopened for review of ' + ref}, actor, session)
     return {'check_id': cid, 'ref_id': ref_id, 'prev': prev, 'state': state, 'verdict': verdict}
 
 
@@ -3978,6 +4003,32 @@ def cmd_spec(args):
                         shown += 1
 
 
+def cmd_groom(args):
+    """Move the given live rows to the front of their priority bands in one transaction."""
+    pos, opts = parse(args, vals=('actor', 'session'))
+    if not pos or any(not (v.isascii() and v.isdigit() and 0 < len(v) <= 19) for v in pos):
+        raise UsageError('usage: trk groom ID [ID ...]')
+    ids = list(map(int, pos))
+    chosen = set(ids)
+    if len(chosen) != len(ids):
+        raise UsageError('enter each workstream once')
+    actor, session = get_actor(opts)
+    db = connect()
+    with Tx(db):
+        rows = {r['id']: r for r in run_view(db, 'backlog')}
+        if chosen - rows.keys():
+            raise TrkError('unknown or inactive workstreams: %s' % sorted(chosen - rows.keys()))
+        tail = sorted((i for i, r in rows.items() if i not in chosen and r['queue_rank'] is not None),
+                      key=lambda i: (rows[i]['queue_rank'], rows[i]['target_date'] or '9999-99-99', i))
+        counts = {}
+        for i in ids + tail:
+            priority = rows[i]['priority']
+            counts[priority] = rank = counts.get(priority, 0) + 10
+            if rows[i]['queue_rank'] != rank:
+                update_row(db, 'workstreams', i, {'queue_rank': rank}, actor, session)
+    print('ordered %d workstreams within priority bands' % len(ids))
+
+
 def cmd_q(args):
     pos, opts = parse(args, bools=('json',))
     if len(pos) != 1:
@@ -4096,11 +4147,24 @@ def esc(s):
     return one(s).replace('\\', '\\\\').replace('|', '\\|')
 
 
+def queue_positions(db):
+    return {r['id']: n for n, r in enumerate(run_view(db, 'ready'), 1)}
+
+
 def render_text(db):
     ws = [dict(r) for r in db.execute('SELECT * FROM workstreams ORDER BY id')]
     out = ['# Work tracker', '',
            'Generated by `trk render` from `%s`. Do not edit by hand: use `trk`.' % os.path.basename(db_path()), '',
            'Snapshot: %s (%d workstreams)' % (time.strftime('%Y-%m-%d %H:%M', time.localtime()), len(ws)), '']
+    if any(w['queue_rank'] is not None for w in ws):
+        backlog = run_view(db, 'backlog')
+        positions = {r['id']: n for n, r in enumerate(backlog)}
+        ws.sort(key=lambda w: positions.get(w['id'], len(backlog)))
+        out += ['## Ready in order', '']
+        ready = [r for r in backlog if r['hold'] is None]
+        out += ['%d. #%d [%s] %s' % (n, r['id'], r['priority'], esc(r['title']))
+                for n, r in enumerate(ready, 1)] or ['Nothing ready.']
+        out.append('')
     parked_rows = run_view(db, 'parked')
     out.append('## Parked')
     out.append('')
@@ -4483,7 +4547,9 @@ def api_board(db):
     cover = covers(db)
     me_l = who.strip().lower()
     cost = {r['id']: r for r in run_view(db, 'cost_by_ws')}
+    queue = queue_positions(db)
     for w in wss:
+        w['queue_position'] = queue.get(w['id'])
         # waiting_on holds people only: one chip per name. wait_me marks the rows that wait on the configured me.
         names = [split_name(x) for x, _ in split_top(w['waiting_on'] or '')]
         w['wait_people'] = [n for n in names if n]
@@ -5529,7 +5595,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | q <view> | q brief --json | search "<text>" [--limit N]
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | q <view> | q brief --json | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
@@ -5547,10 +5613,10 @@ USAGE = """usage: trk <command> [args]
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
   hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready unclear"""
+views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready backlog unclear"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
-            'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q,
+            'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q, 'groom': cmd_groom,
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,

@@ -49,7 +49,7 @@ t('pictures of a row: newest first, each once', () => {
 t('the side panel folds the empty properties', () => {
   const w = { id: 1, title: 'A', status: 'waiting', priority: 'P2', owner: 'Alex', health: null, waiting_on: 'Sam', tokens: 0, cost_usd: 0 };
   const h = propsHtml(w, null, true);
-  order(h, ['Status', 'Waiting on', 'Last event', '6 more fields']); assert.ok(!h.includes('Snoozed until'));
+  order(h, ['Status', 'Waiting on', 'Last event', '7 more fields']); assert.ok(!h.includes('Snoozed until'));
   S.moreFields = true; order(propsHtml(w, null, true), ['Last event', 'aria-expanded="true"', 'Snoozed until']); S.moreFields = false;
   assert.ok(propsHtml(w, null).includes('Snoozed until'), 'the full page shows every property');
 });

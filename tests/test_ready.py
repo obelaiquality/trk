@@ -99,10 +99,12 @@ class ReadyView(Ready):
         self.ws('Stale, and Sam has it', status='stale', waiting_on='Sam')
         self.assertEqual(self.ready_ids(), [ok, first])
 
-    def test_nothing_holds_a_waiting_row_with_no_person(self):
+    def test_explicit_hold_survives_a_missing_person(self):
         a = self.ws('Waiting, no name', status='waiting', waiting_on='')
         b = self.ws('Blocked, blank name', status='blocked', waiting_on='  ')
-        self.assertEqual(self.ready_ids(), [a, b])
+        self.assertEqual(self.ready_ids(), [])
+        self.ok("set", str(a), "status=in_progress")
+        self.assertEqual(self.ready_ids(), [a])
 
     def test_a_resolved_or_finished_blocker_frees_the_row(self):
         a = self.ws('A')
