@@ -156,6 +156,16 @@ class Check(Base):
         self.assertEqual([c['verdict'] for c in self.checks()], ['first', 'confirmed', 'changed', 'confirmed', 'reopened'])
         self.assertEqual([c['prev_state'] for c in self.checks()], [None, 'open', 'open', 'done', 'done'])
 
+    def test_githubs_own_word_merged_reads_as_done_in_a_source_with_no_state_map(self):
+        # P117: MERGED came out as unknown, so done_needs_proof refused a merged pull request
+        out = self.check('PR-7', 'MERGED', 1, 'code_host get PR-7', 'source=chat', 'kind=change')
+        self.assertIn('new -> done [MERGED]', out)
+        self.assertEqual(self.q("SELECT state FROM refs WHERE ref='PR-7'")[0]['state'], 'done')
+
+    def test_a_source_state_map_still_wins_over_the_plain_word(self):
+        out = self.check('PR-8', 'merged', 1, 'code_host get PR-8', 'source=code_host', 'kind=change')
+        self.assertIn('new -> done [merged]', out)
+
     def test_a_settled_ref_going_to_unknown_is_reopened(self):
         self.add_ref()
         self.check(state='Closed')

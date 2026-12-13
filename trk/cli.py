@@ -463,6 +463,10 @@ def role_sources():
     return out
 
 
+# Words a code host uses for itself that mean one thing in every source (GitHub's own MERGED). A source's state_map wins over this.
+PLAIN_WORDS = {'merged': 'done'}
+
+
 def normalise_state(source, raw):
     """A tool's state -> a normalised ref state. A normalised state passes through; else the source's state_map
     (case ignored); else the word read as a normalised state (case ignored, a space as '_': "In review"); else
@@ -477,7 +481,7 @@ def normalise_state(source, raw):
         if d['name'] == source and v.lower() in d['state_map']:
             return d['state_map'][v.lower()]
     loose = '_'.join(v.lower().split())
-    return loose if loose in states else 'unknown'
+    return loose if loose in states else PLAIN_WORDS.get(loose, 'unknown')
 
 
 def notes_me(db=None):
