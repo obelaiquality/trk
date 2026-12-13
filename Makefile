@@ -55,6 +55,7 @@ ui-check:
 	node trk/ui/renew-test.mjs
 	node trk/ui/notes-test.mjs
 	node trk/ui/notes-groups-test.mjs
+	node trk/ui/notes-growth-test.mjs
 	node trk/ui/fold-test.mjs
 	node trk/ui/board.test.mjs
 	node trk/ui/views.test.mjs
