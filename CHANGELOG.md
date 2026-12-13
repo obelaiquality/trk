@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fix (P208): the event text cuts an old value to 40 characters, so an overwritten status text could not be restored. The whole old and new value of a cut change now stays in a small table `event_values` (made on first use, no schema bump; only cut values are stored). New `trk history <ws-id> [field] [--json]` prints them; `trk export --json` carries them, `--redact` drops them. Tests: `tests/test_history.py`.
 - New lint rule `state_behind_notes`: a live row whose newest note is newer than its last status, next_step, waiting_on or status_text change by more than `--state-grace-min N` minutes (default 60). Tests: `tests/test_today_lint.py`.
 
 - Short lists: every sidebar section (Views, Categories, Notes) is at most 8 lines; a longer one folds under a closed "More" line (one shared helper, `trk/ui/js/fold.js`). Done and closed workstreams, and answered decisions, step back into a closed "Earlier" part of All, a category and the decisions page (no data changes). On the Log page, and in the new `trk log [--limit N] [--ws ID] [--all] [--json]`, a run of field changes of one workstream on one day is one line that opens. New `trk dupes [--json]` lists near copies of live workstreams and of facts in one part (it only prints). New lint rule `too_many_in_progress` (more than 8 live workstreams, over half in progress). Tests: `tests/test_timeline.py`, `tests/test_facts.py`, `tests/test_today_lint.py`, `trk/ui/fold-test.mjs`, `trk/ui/story-test.mjs`, `trk/ui/timeline-test.mjs`.

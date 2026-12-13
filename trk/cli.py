@@ -1159,6 +1159,18 @@ def add_event(db, ws_id, item_id, actor, session_id, kind, text):
     return cur.lastrowid
 
 
+def save_event_values(db, event_id, full):
+    """Keep the whole old and new value of a field whose event text was cut, so an overwrite can be undone (trk history).
+    Only cut values are stored, so the cost is the long text itself, once. The table is made on first use: no schema bump."""
+    if not full:
+        return
+    db.execute('CREATE TABLE IF NOT EXISTS event_values(event_id INTEGER NOT NULL, field TEXT NOT NULL, old TEXT, new TEXT, '
+               'PRIMARY KEY(event_id, field))')
+    for n, ov, nv in full:
+        db.execute('INSERT OR REPLACE INTO event_values(event_id, field, old, new) VALUES(?,?,?,?)',
+                   (event_id, n, None if ov is None else str(ov), None if nv is None else str(nv)))
+
+
 def default_actor():
     return os.environ.get('TRK_ACTOR') or 'orchestrator'
 
@@ -1389,19 +1401,24 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         raise TrkError('%s: %s' % (table, e))
     if event:
         parts = []
+        full = []  # (field, old, new) where the event text below cuts a value: kept whole in event_values
         for n in names:
             if n in ('updated_at',) or (n == 'last_activity' and n not in fields):
                 continue
             if n in ('last_activity', 'closed_on', 'closed_at', 'sent_at', 'reply_at') and old[n] != fields[n] and len(names) > 2:
                 continue
-            parts.append('%s: %s -> %s' % (n, trunc(old[n] if n in old.keys() else None, 40), trunc(fields[n], 80)))
+            ov = old[n] if n in old.keys() else None
+            parts.append('%s: %s -> %s' % (n, trunc(ov, 40), trunc(fields[n], 80)))
+            if len(plain(ov)) > 40 or len(plain(fields[n])) > 80:
+                full.append((n, ov, fields[n]))
         ws_id = rid if table == 'workstreams' else (old['ws_id'] if 'ws_id' in old.keys() else None)
         item_id = rid if table == 'items' else None
         who = ('%s %s: ' % (table, rid)) if table != 'workstreams' else ''
         text = who + '; '.join(parts)
         if table == 'messages' and fields.get('status') == 'approved' and old['status'] != 'approved':
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
-        add_event(db, ws_id, item_id, actor, session, ev_kind, text)
+        eid = add_event(db, ws_id, item_id, actor, session, ev_kind, text)
+        save_event_values(db, eid, full)
     if sent_now:
         supersede_older(db, rid, fields.get('ws_id', old['ws_id']), fields.get('to_person', old['to_person']), actor, session)
     return rid
@@ -3826,6 +3843,40 @@ def cmd_timeline(args):
         print('(%d field change%s hidden: trk timeline %d --all)' % (hidden, '' if hidden == 1 else 's', wid))
 
 
+def history_rows(db, wid, field=None):
+    """Whole old and new values of cut field changes on workstream wid (its items' and messages' too), newest first."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='event_values'").fetchone():
+        return []
+    sql = ('SELECT e.id, e.ts, e.actor, v.field, v.old, v.new FROM event_values v JOIN events e ON e.id=v.event_id '
+           'WHERE e.ws_id=?')
+    args = [wid]
+    if field:
+        sql += ' AND v.field=?'
+        args.append(field)
+    return [dict(r, ref='e%d' % r['id']) for r in db.execute(sql + ' ORDER BY e.id DESC', args)]
+
+
+def cmd_history(args):
+    pos, opts = parse(args, bools=('json',))
+    usage = 'usage: trk history <ws-id> [field] [--json] (the whole old and new value of changes the event text cut short)'
+    if not 1 <= len(pos) <= 2:
+        raise UsageError(usage)
+    t, wid = target(pos[0])
+    if t != 'workstreams':
+        raise UsageError(usage)
+    db = connect()
+    if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (wid,)).fetchone():
+        raise TrkError('workstream %s not found' % wid)
+    rows = history_rows(db, wid, pos[1] if len(pos) == 2 else None)
+    if opts.get('json'):
+        return jprint(rows)
+    if not rows:
+        print('(no cut values kept)')
+    for r in rows:
+        print('%s  %s  %s  %s' % (r['ref'], timeline_when(r['ts']), plain(r['actor'] or '-'), r['field']))
+        print('  old: %s\n  new: %s' % (plain(r['old']), plain(r['new'])))
+
+
 DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
 
 
@@ -4095,6 +4146,8 @@ def board_export(db, redact=False):
     drop = set()
     for t in ALL_TABLES:
         out[t] = [dict(r) for r in db.execute('SELECT * FROM %s' % t)]
+    if not redact and db.execute("SELECT 1 FROM sqlite_master WHERE name='event_values'").fetchone():
+        out['event_values'] = [dict(r) for r in db.execute('SELECT * FROM event_values')]  # private prose: not in a redacted export
     if redact:
         drop = {w['id'] for w in out['workstreams'] if w.get('parked') == 1 or w.get('comms_rules')}
         out['workstreams'] = [w for w in out['workstreams'] if w['id'] not in drop]
@@ -5604,6 +5657,7 @@ USAGE = """usage: trk <command> [args]
   usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
+  history <ws-id> [field] [--json] (the whole old and new value of a change the event text cut short; undo an overwrite)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
   check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..] (save one direct read of a ref)
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
@@ -5620,7 +5674,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
             'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
-            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'log': cmd_log,
+            'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'history': cmd_history, 'log': cmd_log,
             'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
             'dupes': lambda a: __import__('trk.facts', fromlist=['x']).cmd_dupes(a),
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
