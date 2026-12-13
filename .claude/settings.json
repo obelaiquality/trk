@@ -10,12 +10,16 @@
       "Bash(make run)",
       "Bash(git status)",
       "Bash(git diff)",
-      "Bash(git log --oneline -20)"
+      "Bash(git log --oneline -20)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh pr comment:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr edit:*)"
     ],
     "ask": [
       "Bash(git push:*)",
-      "Bash(gh repo create:*)",
-      "Bash(gh pr merge:*)"
+      "Bash(gh repo create:*)"
     ],
     "deny": [
       "Read(./.env)",
