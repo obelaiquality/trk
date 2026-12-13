@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fix (P117): GitHub's own state word `MERGED` was read as `unknown` in a source with no `state_map`, so `done_needs_proof` refused a merged pull request. It now reads as `done`; a source's `state_map` still wins. Test: `tests/test_checks.py`.
 - Fix (P208): the event text cuts an old value to 40 characters, so an overwritten status text could not be restored. The whole old and new value of a cut change now stays in a small table `event_values` (made on first use, no schema bump; only cut values are stored). New `trk history <ws-id> [field] [--json]` prints them; `trk export --json` carries them, `--redact` drops them. Tests: `tests/test_history.py`.
 - New lint rule `state_behind_notes`: a live row whose newest note is newer than its last status, next_step, waiting_on or status_text change by more than `--state-grace-min N` minutes (default 60). Tests: `tests/test_today_lint.py`.
 
