@@ -77,4 +77,13 @@ Run this on every draft before you show it:
 
 ## Your own voice
 
+The rules above are a floor, not a voice. To sound like you, a draft needs your real habits, so measure them:
+
+1. Collect messages you typed yourself: short chat replies are best. Leave out long, structured messages sent after you started using an AI drafter, because they show the drafter's voice, not yours.
+2. Count what they share: typical length, how you open (name only, with or without a comma, or no greeting in a thread), sign-off or none, how you ask, chase and thank, and the words you never use.
+3. Write those as rules with the counts next to them, and add two real before-and-after pairs: a draft you rejected and the version you sent.
+
+Length is the strongest signal. In one real case, the sender's own chat messages had a median of 8 words, and almost every message over 40 words was an AI draft.
+
+
 The `draft` skill and the `drafter` agent read this file. If you keep a personal voice sample (a file with a few of your real messages), tell the orchestrator its path, for example in `CLAUDE.md` or in your request. The drafter then matches that sample, and where the sample and this file disagree, the sample wins. trk has no config key for it: the setting is only a file path, and a config key would add schema, docs and tests for no gain.
