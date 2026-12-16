@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "trk"
 version = "0.2.0"
-description = "A personal work orchestrator for Claude Code: a SQLite tracker CLI plus a local web UI."
+description = "Local issue tracker for software and game development with a SQLite CLI, web UI, visual review and Claude Code integration."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []

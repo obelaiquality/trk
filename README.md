@@ -2,7 +2,7 @@
 
 # trk
 
-**One SQLite board that you and your Claude Code sessions share.**
+**A local issue tracker for software and game development.**
 
 <!-- badges:start -->
 [![ci](https://github.com/obelaiquality/trk/actions/workflows/ci.yml/badge.svg)](https://github.com/obelaiquality/trk/actions/workflows/ci.yml)
@@ -16,13 +16,45 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/obelaiquality/trk/badge)](https://securityscorecards.dev/viewer/?uri=github.com/obelaiquality/trk)
 <!-- badges:end -->
 
-<img src="docs/screenshots/board.png" alt="The trk board" width="900">
+<img src="docs/screenshots/review.png" alt="TRK showing a playtest issue with before and after screenshots, an owner and a next step" width="900">
 
 </div>
 
-## What it is
+Track a bug from reproduction to release, or a playtest observation from the first screenshot to an art decision. Use the CLI, the local web app or Claude Code. They share one SQLite board. Screenshots and clips live in folders beside it.
 
-trk is a work tracker for people who run many Claude Code sessions. It keeps workstreams, items, drafts, approvals and cost in one SQLite file on your disk. You use it from a command line tool and a local web app. Claude reads and writes the same board, so a new session starts with the full picture instead of from nothing.
+[Quick start](#quick-start) · [Software engineering](#software-engineering) · [Game development](#game-development) · [Screenshots and video](docs/VISUAL-REVIEW.md)
+
+## Software engineering
+
+A workstream is a ticket with a problem, an owner, a next step and an outcome. Keep the failing case, decisions and verification together so another developer can pick up the work. Use the backlog to order fixes within priority bands.
+
+```sh
+trk add ws "Retry timed-out uploads safely" category=Engineering priority=P1
+# Use the ID printed above. This example assumes 1.
+trk set 1 status=in_progress next_step="Replay the timeout test with two workers."
+trk event 1 "Reproduced on staging. The server wrote the file before the response timed out."
+trk set 1 outcome="Two concurrent retries return the same file ID."
+trk q backlog
+```
+
+![An upload bug with its reproduction, expected outcome and next test](docs/screenshots/engineering.png)
+
+## Game development
+
+Keep the build, level and player observation on the ticket. Attach the original frame and the proposed fix at the same camera distance. A reviewer can open either thumbnail and step between captures with the arrow keys.
+
+```sh
+trk add ws "Make the landing visible in fog" priority=P1
+# Substitute the returned ID and your own captures.
+trk attach 2 ./fog.png "Build 041 · North ridge · Fog hides the edge"
+trk attach 2 ./rim.png "Build 042 · Same jump · Amber rim"
+trk set 2 status=waiting waiting_on="Art review" next_step="Choose a rim light for the far ledge."
+trk ui --open
+```
+
+![Full-size image viewer showing the new landing edge and controls for moving between two captures](docs/screenshots/lightbox.png)
+
+These screenshots use a sample board and an illustrated test scene. [See how to add a gameplay clip, link existing captures and back up evidence](docs/VISUAL-REVIEW.md).
 
 ## Features
 
@@ -35,7 +67,9 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
 | **OpenSpec** progress shows on each workstream that has a spec folder. | |
 | **Claude Code skills** for setup, status, sweep, connect, draft, message, spec and autopilot. | **No dependencies.** Python 3.9 standard library only. |
 
-## Screenshots
+## More screenshots
+
+![Workstreams grouped on the board](docs/screenshots/board.png)
 
 <table>
 <tr>
@@ -60,13 +94,15 @@ trk is a work tracker for people who run many Claude Code sessions. It keeps wor
    pipx install git+https://github.com/obelaiquality/trk
    ```
 
-2. Create your board. This also records it as your default tracker, so every folder finds it.
+2. Create your board. The first board becomes your default. Use `trk init --default` to select a new default.
 
    ```
    trk init
    ```
 
-3. In Claude Code, add the plugin. It brings the skills and the hook that links sessions to your items.
+3. Run `trk ui --open` to open the board.
+
+4. Optional for Claude Code users. Add the plugin. It brings the skills and the hook that links sessions to your items.
 
    ```
    /plugin marketplace add obelaiquality/trk
