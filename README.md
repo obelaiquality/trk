@@ -115,20 +115,18 @@ See [visual review](docs/VISUAL-REVIEW.md) for media storage and backup instruct
 
 ## Use TRK with coding agents
 
-Any agent that can run the CLI can use the same board as you. Give the agent access to the correct board and tell it to use the CLI for tracker changes. Do not let it edit the database directly.
+Use the same local board with Codex, OpenCode, Claude Code or another agent that can run terminal commands.
 
-TRK includes a Claude Code plugin with skills for setup, status, drafts, source checks and other tasks. Other agents can use the CLI, but do not automatically get these plugin features.
+| Agent | Integration |
+|---|---|
+| OpenAI Codex | CLI and portable TRK skill |
+| OpenCode | CLI and project instructions |
+| Claude Code | CLI and existing plugin |
+| Other local agents | CLI and portable instructions |
 
-In Claude Code, run:
+Follow the [agent integration guide](docs/AGENT-INTEGRATIONS.md) to set up your agent. The guide explains which functions are specific to Claude Code.
 
-```
-/plugin marketplace add obelaiquality/trk
-/plugin install trk@trk
-```
-
-Ask Claude Code to run the setup skill. Then ask it to show work that needs your input or record the result of a test.
-
-See [session links](docs/SESSIONS.md), [OpenSpec](docs/OPENSPEC.md) and [agent instructions](AGENTS.md).
+The [portable skill](skills/trk-work/SKILL.md) gives agents a common workflow for status, work and evidence. It does not require a specific model.
 
 ## Additional functions
 
