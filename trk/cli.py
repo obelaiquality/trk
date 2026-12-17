@@ -1,6 +1,6 @@
 # trk: a personal work orchestrator for Claude Code. SQLite is the source of truth; the markdown file is a rendered view.
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
-import re, sqlite3, sys, json, os, time
+import re, sqlite3, sys, json, os, time, contextlib
 
 SCHEMA_VERSION = 12
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
@@ -267,7 +267,7 @@ def config():
             raise TrkError('config: cannot read %s: %s' % (path, e))
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
-    known = {'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
+    known = {'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
              'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
@@ -337,6 +337,9 @@ def config():
             if not isinstance(v, str) or not v.strip() or '\0' in v:
                 raise TrkError('config: %s must be a non-empty string' % k)
             cfg[k] = v.strip()
+        elif k == 'capability_profiles':
+            from trk.routing import validate_profiles
+            cfg[k] = validate_profiles(v)
         elif k == 'sources_enabled':
             if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: sources_enabled must be a list of strings')
@@ -1944,6 +1947,8 @@ def tick(db, today_s=None, dry=False):
         except sqlite3.Error:
             pass
         raise
+    from trk.routing import annotate
+    annotate(rows, config())
     stats['rows'] = rows
     return stats
 
@@ -1954,6 +1959,8 @@ def cmd_tick(args):
         raise UsageError('usage: trk tick [--dry-run] [--json] [--record]')
     db = connect()
     r = tick(db, today(), bool(opts.get('dry-run')))
+    if not opts.get('dry-run'):
+        sweep_after_write(db)
     if opts.get('record'):
         db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('autopilot.last_run', ?, 97)",
                    (now_ts(),))
@@ -1965,7 +1972,7 @@ def cmd_tick(args):
     print('tick%s: %d new, %d still open, %d expired' % (' (dry run)' if opts.get('dry-run') else '', r['new'] + r['reopened'], r['still_open'], r['expired']))
     for s in r['rows']:
         print('%-2s %-17s #%-3s %-52s %-6s %s' % (s['priority'], s['kind'], s['ws_id'] if s['ws_id'] is not None else '-', trunc(s['title'], 52),
-                                                   s['route_model'] or '-', ('[msg] ' if s['comms'] else '') + trunc(s['action'], 60)))
+                                                   s.get('route_target', s['route_model']) or '-', ('[msg] ' if s['comms'] else '') + trunc(s['action'], 60)))
 
 
 # Model for each work class. This default table follows a "one tier down from the orchestrator" rule: the orchestrator
@@ -2043,24 +2050,14 @@ def route(db, text, pri=None, attempt=1):
     return model, reason, cls
 
 
+def cmd_session_usage(args):
+    from trk.session_usage import cmd_session_usage as run
+    return run(args)
+
+
 def cmd_route(args):
-    pos, opts = parse(args, vals=('pri', 'attempt'), bools=('json',))
-    if not pos:
-        raise UsageError('usage: trk route <class-or-free-text> [--pri P1|P2|P3] [--attempt N] [--json]')
-    pri = opts.get('pri')
-    if pri is not None and pri not in ENUMS[('workstreams', 'priority')]:
-        raise UsageError('--pri must be P1, P2 or P3')
-    try:
-        attempt = int(opts.get('attempt', 1))
-        if attempt < 1:
-            raise ValueError
-    except ValueError:
-        raise UsageError('--attempt must be a positive integer')
-    db = connect()
-    model, reason, cls = route(db, ' '.join(pos), pri, attempt)
-    if opts.get('json'):
-        return jprint({'model': model, 'reason': reason, 'work_class': cls, 'attempt': attempt, 'pri': pri})
-    print('%s  %s' % (model, reason))
+    from trk.routing import cmd_route as run
+    return run(args)
 
 
 # ---------------------------------------------------------------- usage-sync: tokens and cost from Claude Code transcripts
@@ -3439,6 +3436,7 @@ def cmd_event(args):
             closed = match_reply(db, ws_id, text, db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], actor, session)
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
+    sweep_after_write(db)
     print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
 
 
@@ -4056,6 +4054,106 @@ def cmd_spec(args):
                         if shown < 5:
                             print('    %s: %s' % (plain(it['id']), plain(trunc(iss, 160))))
                         shown += 1
+
+
+def sweep_report(db):
+    """P648. Only ids, no event text, file reads or global backlog mutations."""
+    live = "coalesce(parked,0)=0 and status not in ('done','closed','parked')"
+    rules = {
+        'overdue_review': ("next_review < ? and next_review <> ''", (today(),)),
+        'missing_next_step': ("status='in_progress' and trim(coalesce(next_step,''))=''", ()),
+        'missing_wait': ("status='waiting' and trim(coalesce(waiting_on,''))=''", ()),
+        'inactive_dependency': ("""id in (select d.ws_id from dependencies d join workstreams b
+             on b.id=d.blocked_by_ws where b.status in ('done','closed') and coalesce(d.resolved_on,'')='')""", ()),
+        'shared_job_status': ("""status_text in (select status_text from workstreams where """ + live +
+            """ and (status_text like '% failed:%' or status_text like '% running')
+                group by status_text having count(*)>=3)""", ()),
+    }
+    review = {}
+    for kind, (test, args) in rules.items():
+        rows = db.execute('select id from workstreams where ' + live + ' and ' + test + ' order by id limit 20', args)
+        ids = [r[0] for r in rows]
+        if ids:
+            review[kind] = ids
+    obsolete = db.execute("""select s.id from suggestions s join workstreams w on s.ws_id=w.id
+        where s.source='tick' and s.status='open' and coalesce(s.snooze_until,'')=''
+        and w.status in ('done','closed') order by s.id limit 50""").fetchall()
+    return review, [r[0] for r in obsolete]
+
+
+def sweep(db, mode):
+    def state():
+        row = db.execute("select body from notes where key='sweep.enabled_since_pass'").fetchone()
+        return int(row[0]) if row and str(row[0]).isdigit() else None
+
+    def previous():
+        r = db.execute("select body from notes where key='sweep.report'").fetchone()
+        try:
+            report = json.loads(r[0]) if r else {}
+            return report if isinstance(report, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def watermark():
+        return db.execute('select coalesce(max(id),0) from events').fetchone()[0]
+
+    now = int(time.time())
+
+    def due():
+        last = state()
+        if last is None or now - last < 6 * 3600:
+            return False
+        report = previous()
+        return report.get('day') != today() or report.get('event') != watermark()
+
+    if mode == 'last':
+        return previous() or {'skipped': True}
+
+    if mode == 'due' and not due():
+        return {'skipped': True}
+    if mode == 'disable':
+        db.execute("delete from notes where key='sweep.enabled_since_pass'")
+        return {'enabled': False}
+    with Tx(db) if mode != 'preview' else contextlib.nullcontext():
+        if mode == 'due' and not due():
+            return {'skipped': True}
+        review, ids = sweep_report(db)
+        if mode != 'preview':
+            db.executemany("update suggestions set status='expired', updated_at=? where id=?",
+                           [(now_ts(), i) for i in ids])
+            db.execute("insert or replace into notes(key,body,ord) values('sweep.enabled_since_pass',?,98)", (str(now),))
+        result = {'review': review, 'eligible': len(ids), 'expired': len(ids) if mode != 'preview' else 0,
+                  'enabled': state() is not None, 'event': watermark(), 'day': today()}
+        if mode != 'preview':
+            db.execute("insert or replace into notes(key,body,ord) values('sweep.report',?,99)", (json.dumps(result),))
+        return result
+
+
+def sweep_after_write(db):
+    # Post-commit only. Never wait for another writer or make an event fail.
+    try:
+        db.execute('pragma busy_timeout=0')
+        until = time.monotonic() + 0.025
+        db.set_progress_handler(lambda: int(time.monotonic() > until), 500)
+        sweep(db, 'due')
+    except sqlite3.Error:
+        pass
+    finally:
+        db.set_progress_handler(None, 0)
+
+
+def cmd_sweep(args):
+    pos, opts = parse(args, bools=('json', 'enable', 'disable', 'due', 'last'))
+    modes = [k for k in ('enable', 'disable', 'due', 'last') if opts.get(k)]
+    if pos or len(modes) > 1:
+        raise UsageError('usage: trk sweep [--enable | --disable | --due | --last] [--json]')
+    db = connect()
+    result = sweep(db, modes[0] if modes else 'preview')
+    if opts.get('json'):
+        return jprint(result)
+    for kind, ids in result.pop('review', {}).items():
+        print('%s: %s' % (kind, ' '.join('#%d' % i for i in ids)))
+    print(' '.join('%s=%s' % pair for pair in result.items()))
 
 
 def cmd_groom(args):
@@ -4713,6 +4811,8 @@ def api_suggestions(db, q):
     rows = [dict(r) for r in db.execute(sql, par)]
     for r in rows:
         r['snoozed'] = 1 if r['snooze_until'] and r['snooze_until'] > t else 0
+    from trk.routing import annotate
+    annotate(rows, config())
     return rows
 
 
@@ -5652,13 +5752,13 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | q <view> | q brief --json | search "<text>" [--limit N]
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
-  spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--json]
-  usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
+  spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--profiles FILE] [--requires TAG,...] [--json]
+  session-usage [FILE|-] [--dry-run] [--json] | usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
   work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   history <ws-id> [field] [--json] (the whole old and new value of a change the event text cut short; undo an overwrite)
@@ -5674,9 +5774,9 @@ USAGE = """usage: trk <command> [args]
 views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready backlog unclear"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
-            'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q, 'groom': cmd_groom,
+            'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q, 'groom': cmd_groom, 'sweep': cmd_sweep,
             'search': cmd_search, 'ingest': cmd_ingest, 'render': cmd_render, 'export': cmd_export, 'ui': cmd_ui,
-            'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync,
+            'stats': cmd_stats, 'spec': cmd_spec, 'tick': cmd_tick, 'route': cmd_route, 'usage-sync': cmd_usage_sync, 'session-usage': cmd_session_usage,
             'work': cmd_work, 'hook': cmd_hook, 'sessions': cmd_sessions, 'link': cmd_link,
             'roa': cmd_roa, 'learn': cmd_learn, 'doctor': cmd_doctor, 'timeline': cmd_timeline, 'history': cmd_history, 'log': cmd_log,
             'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
