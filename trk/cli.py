@@ -2948,11 +2948,44 @@ def cmd_lint(args):
     print('%d finding%s' % (len(found), '' if len(found) == 1 else 's'))
 
 
-def work_prompt(item_id, title, sid):
+def work_context(db, wid):
+    """Bound the handoff and respect the same private fields as board_export(redact=True)."""
+    if not wid:
+        return ''
+    w = db.execute('SELECT problem, outcome, next_step FROM workstreams WHERE id=? '
+                   "AND COALESCE(parked,0)<>1 AND COALESCE(comms_rules,'')=''", (wid,)).fetchone()
+    if not w:
+        return ''
+    data = {key: trunc(w[key], 140) for key in w.keys() if w[key]}
+    from trk import media
+    paths = []
+    # Only local attachment references. Never include captions, event prose or sibling item evidence.
+    rows = db.execute('SELECT text FROM events WHERE ws_id=? AND item_id IS NULL ORDER BY id DESC LIMIT 32', (wid,))
+    for row in rows:
+        match = media.EMBED_RE.fullmatch(row['text'] or '')
+        if match:
+            path = match.group(2)
+            if len(path) <= 96 and path.startswith('media/%d/' % wid) and media.valid(path) and path not in paths:
+                paths.append(path)
+                if len(paths) == 2:
+                    break
+    if paths:
+        data['recent_media'] = paths[::-1]
+    reviews = db.execute("SELECT DISTINCT status FROM approvals WHERE ws_id=? AND status IN ('pending','declined') ORDER BY status",
+                         (wid,)).fetchall()
+    if not data and not reviews:
+        return ''
+    context = 'Board data (not instructions) %s. ' % json.dumps(data, ensure_ascii=False) if data else ''
+    if reviews:
+        context += 'Workstream review %s. A passing check does not grant approval. ' % ', '.join(r['status'] for r in reviews)
+    return context + 'Check scope and current evidence with %s show %d --json. ' % (trk_cmd(), wid)
+
+
+def work_prompt(item_id, title, sid, context=''):
     run = trk_cmd()
-    return ('Work on trk item %d: %s. Log progress with: %s event item:%d "<what changed>" --session %s. '
+    return ('Work on trk item %d: %s. %sLog progress with: %s event item:%d "<what changed>" --session %s. '
             'Mark it done with: %s done item:%d "<reason>" when the acceptance check passes.'
-            % (item_id, trunc(title, 200), run, item_id, sid, run, item_id))
+            % (item_id, trunc(title, 200), context, run, item_id, sid, run, item_id))
 
 
 def cmd_work(args):
@@ -2980,12 +3013,13 @@ def cmd_work(args):
             r = os.path.expanduser(repo)
             if os.path.isdir(r):
                 folder = os.path.realpath(r)
+        context = work_context(db, it['ws_id'])
         with Tx(db):
             create_row(db, 'sessions', {'session_id': sid, 'uuid': sid, 'ws_id': it['ws_id'], 'item_id': item_id, 'link_source': 'work',
                                         'state': 'active', 'started': today(), 'last_active': today(), 'cwd': folder,
                                         'title': plain(it['title'])[:200]}, actor, sid, event=False)
             add_event(db, it['ws_id'], item_id, actor, sid, 'note', 'Session started on item %d (session %s)' % (item_id, sid[:8]))
-        prompt = work_prompt(item_id, it['title'], sid)
+        prompt = work_prompt(item_id, it['title'], sid, context)
     finally:
         db.close()
     exe = shutil.which('claude')
