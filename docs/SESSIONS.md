@@ -25,7 +25,7 @@ It makes a session row (linked, source `work`), logs an event on the item, chang
 
 The prompt can include the parent workstream problem, outcome and next step. TRK limits each field to 140 characters. It can also list up to two recent files in the board media folder and summarize review history. Verify the current decision and scope before you use the evidence. A passing check does not grant approval.
 
-TRK omits private details and skips the summary for parked workstreams and workstreams with communication rules. Keep sensitive text out of the summary fields. Use `--print` to inspect the command before you run it. This option still creates a session and an event.
+TRK omits private details and skips the summary for parked, done or closed workstreams and those with communication rules. Keep sensitive text out of the summary fields. Use `--print` to inspect the command before you run it. This option still creates a session and an event.
 
 ## The hook (optional)
 

@@ -2952,8 +2952,8 @@ def work_context(db, wid):
     """Bound the handoff and respect the same private fields as board_export(redact=True)."""
     if not wid:
         return ''
-    w = db.execute('SELECT problem, outcome, next_step FROM workstreams WHERE id=? '
-                   "AND COALESCE(parked,0)<>1 AND COALESCE(comms_rules,'')=''", (wid,)).fetchone()
+    w = db.execute('SELECT problem, outcome, next_step FROM workstreams w WHERE id=? '
+                   "AND NOT %s AND COALESCE(comms_rules,'')=''" % HIDDEN_SQL, (wid,)).fetchone()
     if not w:
         return ''
     data = {key: trunc(w[key], 140) for key in w.keys() if w[key]}

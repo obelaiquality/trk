@@ -61,6 +61,15 @@ class WorkBrief(Base):
         self.assertNotIn("Workstream review declined", prompt)
         self.assertIn("does not grant approval", prompt)
 
+    def test_hidden_status_never_adds_parent_context(self):
+        for status in ("parked", "done", "closed"):
+            with self.subTest(status=status):
+                w = self.ws("Internal", problem="private subject", status=status)
+                self.frame(w, "restricted")
+                prompt = self.prompt(w)
+                self.assertNotIn("private subject", prompt)
+                self.assertNotIn("restricted.png", prompt)
+
     def test_restricted_parent_and_plain_parent_do_not_expand(self):
         for fields in ({"comms_rules": "internal only", "problem": "private subject"},
                        {"details": "private subject"}, {}):
