@@ -70,6 +70,17 @@ class WorkBrief(Base):
                 self.assertNotIn("private subject", prompt)
                 self.assertNotIn("restricted.png", prompt)
 
+    def test_omit_unverified_image_embeds_from_public_fields(self):
+        w = self.ws("Import", problem="Retry ![caption](media/2/other.png)",
+                    outcome="One row ![claim](https://example.test/fake.png)",
+                    next_step="Check ![invalid](media/1/../missing.png)")
+        self.frame(w, "verified")
+        prompt = self.prompt(w)
+        for phrase in ("Retry", "One row", "Check", "verified.png"):
+            self.assertIn(phrase, prompt)
+        for phrase in ("caption", "other.png", "example.test", "missing.png"):
+            self.assertNotIn(phrase, prompt)
+
     def test_restricted_parent_and_plain_parent_do_not_expand(self):
         for fields in ({"comms_rules": "internal only", "problem": "private subject"},
                        {"details": "private subject"}, {}):

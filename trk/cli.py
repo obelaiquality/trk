@@ -2956,8 +2956,13 @@ def work_context(db, wid):
                    "AND NOT %s AND COALESCE(comms_rules,'')=''" % HIDDEN_SQL, (wid,)).fetchone()
     if not w:
         return ''
-    data = {key: trunc(w[key], 140) for key in w.keys() if w[key]}
     from trk import media
+    # Keep prose, but only the scoped media check below may include embedded images.
+    data = {}
+    for key in w.keys():
+        text = media.EMBED_RE.sub(' ', w[key] or '').strip()
+        if text:
+            data[key] = trunc(text, 140)
     paths = []
     base = os.path.realpath(root_dir())
     dirs = {'media': os.path.join(base, 'media')}
