@@ -1,0 +1,8 @@
+{
+  "name": "trk",
+  "version": "0.2.0",
+  "description": "Review priorities, verify sources and record evidence on a local TRK board.",
+  "author": {"name": "obelaiquality"},
+  "license": "MIT",
+  "skills": "./skills/"
+}

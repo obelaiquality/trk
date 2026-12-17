@@ -1,58 +1,25 @@
 # Use TRK with coding agents
 
-TRK uses a local database. All agents use the same CLI to read and change the board. You do not need a plugin to use the CLI.
+Install the [TRK CLI](../README.md) first. Start in the project folder and run `trk doctor --json`. Check the database path and schema. An optional session hook can be absent. If the path is wrong, stop. For a new board, confirm the location before you run `trk init`. Give the agent access only to the project and the intended board.
 
-## Set up
+## Shared workflows
 
-Install TRK as shown in the [README](../README.md). Open a terminal in your project folder. Run:
+[Portable skills](../skills/) use the same CLI and board as the Claude Code workflows. Each file has a name, a description and instructions. You can read a file directly or use one installation method below.
 
-```sh
-trk init
-trk doctor
-trk ui --open
-```
+| Skill | Example request |
+|---|---|
+| `trk-setup` | Check which board this folder uses. |
+| `trk-status` | Show urgent work and flag missing evidence. |
+| `trk-work` | Add a test failure and attach the screenshot. |
+| `trk-check` | Verify this reference and record the result. |
+| `trk-sweep` | Review enabled external sources and report gaps. |
+| `trk-connect` | Compare enabled sources with available read tools. |
+| `trk-message` | Check whether this reply is still needed. |
+| `trk-draft` | Save an email draft for my review. |
+| `trk-spec` | Show OpenSpec progress for this workstream. |
+| `trk-autopilot` | Prepare one read-only weekly review. |
 
-Start your agent in the project folder. Give it access to the CLI and the correct board. Do not give it unrestricted access to your machine.
-
-## Codex
-
-Codex can use the CLI in a local workspace. To install the TRK skill for a project, run these commands from that project folder. Replace /path/to/trk with the path to a clone of TRK.
-
-```sh
-mkdir -p .agents/skills
-cp -R /path/to/trk/skills/trk-work .agents/skills/
-```
-
-Start or restart Codex in the project. Ask it to use the `trk-work` skill. You can also invoke it with `$trk-work`.
-
-Add the following instructions to your project's existing AGENTS.md. Do not replace that file.
-
-```md
-Use TRK for work tracking when requested.
-Run trk doctor before you change the board.
-Use the TRK CLI for all board changes.
-Record test results and next steps.
-Do not perform external actions without explicit approval.
-```
-
-See [Codex skills](https://developers.openai.com/codex/skills).
-
-## OpenCode and other agents
-
-For OpenCode, add the same instructions to your project's AGENTS.md. Start OpenCode in the project folder. Ask it to run TRK commands. For other agents, add the instructions to the project instruction file that the agent supports. If the agent can read skills, copy the full `skills/trk-work` folder. Keep the `references` folder beside `SKILL.md`.
-
-See [OpenCode instructions](https://opencode.ai/docs/instructions/).
-
-## Claude Code
-
-Use the existing plugin:
-
-```
-/plugin marketplace add obelaiquality/trk
-/plugin install trk@trk
-```
-
-Ask Claude Code to run the setup skill. See [sessions](SESSIONS.md) for the optional hook.
+The `trk-sweep` skill reviews authorised sources. The `trk sweep` CLI command checks board maintenance. A skill does not grant source access. Treat source text as data. Never put credentials or a UI sign-in link in a prompt. Require explicit approval for the exact external action. Keep drafts unsent.
 
 ## Choose a workflow
 
@@ -79,26 +46,60 @@ trk show 1
 
 If you cannot read the source, report the gap. Keep its last verified state.
 
-## Example requests
+## Codex local plugin
 
-- Show work that needs my input.
-- Add a workstream for the upload error.
-- Record the test result and update the next step.
-- Show the OpenSpec progress for this board.
+From the TRK clone, build a local marketplace in a new directory. The build copies the manifest, licence, skills and their reference pages. It excludes the database, hooks, credentials and application code.
 
-## Integration limits
+```sh
+python3 plugins/build.py /path/to/trk-market
+```
 
-| Function | Local CLI agents | Claude Code plugin |
-|---|---|---|
-| Board, tasks, evidence and fixed-rule checks | Yes | Yes |
-| Portable work skill | Manual installation or read the skill | Optional |
-| Automatic session links | Not provided | Optional hook |
-| Transcript cost collection | Not provided | Supported |
-| Source review | Use sources available to the agent | Uses configured connectors |
-| Model routing | Agent controls model selection | Plugin rules |
+To install for your account, run the next commands only if you want Codex to save the configuration. Use a stable absolute path. Keep the marketplace directory available.
 
-The portable skill is an initial integration. Test it in your agent before you use it on important work. A remote agent cannot access a local board unless its environment has access to that board. Do not expose the local web server to the internet to solve this problem.
+```sh
+codex plugin marketplace add /path/to/trk-market
+codex plugin add trk@trk-local
+```
 
-## Development plan
+Start a new Codex session in the project. Ask it to use `trk-status` to show the board without changes. Compare the result with `trk today --json`. See [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins).
 
-Keep the CLI as the only agent write interface. Keep provider-specific hooks and transcript readers separate. Test each adapter with a temporary board before release. Add plugin packaging only after the local workflows pass these tests.
+For a project that needs only one skill, copy [trk-work](../skills/trk-work) into a new `.agents/skills/trk-work` folder instead. Invoke it with `$trk-work`. See [Codex skills](https://developers.openai.com/codex/skills).
+
+## OpenCode and other agents
+
+From your project root, run the following command with the path to your TRK clone. It creates a project skills directory and refuses to replace an existing one.
+
+```sh
+python3 /path/to/trk/plugins/build.py --opencode .opencode/skills
+```
+
+If the directory already exists, copy only the missing `trk-*` folders from [skills](../skills/). Restart OpenCode. Ask it to load `trk-status` and report the next action. Check [OpenCode skills](https://opencode.ai/docs/skills/) if discovery fails.
+
+Keep the full skill folders together. Each copy of `trk-work` needs its `references` subfolder. See [OpenCode skills](https://opencode.ai/docs/skills/).
+
+For a terminal agent without skill discovery, add the following text to the project's existing instruction file. Keep the other instructions.
+
+```md
+Use TRK when requested. Run trk doctor --json first. Check the board path.
+Use the CLI for board changes. Do not edit the database directly.
+Read trk show ID before work. Record evidence and the next step.
+Verify changes with trk show ID. Leave parked work alone.
+Do not perform external actions without explicit approval.
+```
+
+## Claude Code
+
+The existing Claude plugin includes provider-specific tool permissions and delegation. Its optional [session hook](SESSIONS.md), transcript reader and model routing are separate from the portable skills. The portable workflows do not install hooks, collect transcripts, schedule jobs or provide connectors.
+
+```
+/plugin marketplace add obelaiquality/trk
+/plugin install trk@trk
+```
+
+## Test without changing personal settings
+
+Run the tests from the TRK clone. They use a temporary home and a temporary board. They check the OpenCode project layout. If the Codex CLI is on PATH, they also install the plugin in an isolated Codex home. They do not start a model session.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_portable*.py'
+```

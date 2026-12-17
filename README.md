@@ -119,8 +119,8 @@ Use the same local board with Codex, OpenCode, Claude Code or another agent that
 
 | Agent | Integration |
 |---|---|
-| OpenAI Codex | CLI and portable TRK skill |
-| OpenCode | CLI and project instructions |
+| OpenAI Codex | CLI and local Codex plugin |
+| OpenCode | CLI and project skills |
 | Claude Code | CLI and existing plugin |
 | Other local agents | CLI and portable instructions |
 
@@ -128,11 +128,14 @@ Follow the [agent integration guide](docs/AGENT-INTEGRATIONS.md) to set up your 
 
 The [portable skill](skills/trk-work/SKILL.md) includes [eight workflows](docs/AGENT-INTEGRATIONS.md#choose-a-workflow) for setup, source connections, status, sweeps, maintenance, specifications, drafts and messages. Copy the full skill folder so the agent can open each reference.
 
+See the [compatibility matrix](docs/COMPATIBILITY.md) for test coverage. Import [session totals](docs/SESSION-USAGE.md) from different providers or [route work by capability](docs/ROUTING.md).
+
 ## Additional functions
 
 | Function | Use |
 |---|---|
 | Needs me | Find work that waits for your input. |
+| [Board maintenance](docs/BOARD-SWEEP.md) | Preview stale statuses with `trk sweep`. Use `trk sweep --enable` to check this board during normal work. |
 | Autopilot | Use `trk tick` to find stale work, due dates and approvals. Review the suggestions. |
 | Drafts | Prepare messages for human review. |
 | OpenSpec | Show progress for workstreams with a local specification folder. |

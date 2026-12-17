@@ -6,6 +6,7 @@ VPY = $(VENV)/bin/python
 .PHONY: test fuzz mutate ui-check ci demo run venv coverage badges
 
 test:
+	$(PY) -m unittest tests.test_agent_matrix tests.test_portable_workflows tests.test_session_usage tests.test_routing tests.test_sweep
 	$(PY) -m unittest discover -s tests -p 'test_trk.py'
 	$(PY) -m unittest discover -s tests -p 'test_mutation_kills.py'
 	$(PY) -m unittest discover -s tests -p 'test_security.py'

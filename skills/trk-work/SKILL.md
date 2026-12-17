@@ -5,7 +5,7 @@ description: Use the local TRK issue tracker to set up a board, review status an
 
 # Use TRK
 
-Run `trk doctor --json` on the machine with the board. From a clone, use `./bin/trk` instead of `trk`. Check the selected database and configuration. Read individual checks even on a nonzero exit. If only the optional session hook fails and `trk`, `tracker` and `schema` pass, continue with the CLI. Do not install a hook. Resolve an ambiguous path before writing. If the terminal cannot reach the requested board, report the limitation. Do not create a substitute.
+Run `trk doctor --json` on the machine with the board. Use the installed TRK CLI. Check the selected database and configuration. Read individual checks even on a nonzero exit. If only the optional session hook fails and `trk`, `tracker` and `schema` pass, continue with the CLI. Do not install a hook. Resolve an ambiguous path before writing. If the terminal cannot reach the requested board, report the limitation. Do not create a substitute.
 
 Read only the reference needed for this request.
 
