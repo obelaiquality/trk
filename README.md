@@ -126,7 +126,7 @@ Use the same local board with Codex, OpenCode, Claude Code or another agent that
 
 Follow the [agent integration guide](docs/AGENT-INTEGRATIONS.md) to set up your agent. The guide explains which functions are specific to Claude Code.
 
-The [portable skill](skills/trk-work/SKILL.md) gives agents a common workflow for status, work and evidence. It does not require a specific model.
+The [portable skill](skills/trk-work/SKILL.md) includes [eight workflows](docs/AGENT-INTEGRATIONS.md#choose-a-workflow) for setup, source connections, status, sweeps, maintenance, specifications, drafts and messages. Copy the full skill folder so the agent can open each reference.
 
 ## Additional functions
 

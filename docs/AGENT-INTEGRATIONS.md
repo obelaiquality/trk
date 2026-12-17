@@ -39,7 +39,7 @@ See [Codex skills](https://developers.openai.com/codex/skills).
 
 ## OpenCode and other agents
 
-For OpenCode, add the same instructions to your project's AGENTS.md. Start OpenCode in the project folder. Ask it to run TRK commands. For other agents, add the instructions to the project instruction file that the agent supports. Give the agent the portable SKILL.md if it can read skills.
+For OpenCode, add the same instructions to your project's AGENTS.md. Start OpenCode in the project folder. Ask it to run TRK commands. For other agents, add the instructions to the project instruction file that the agent supports. If the agent can read skills, copy the full `skills/trk-work` folder. Keep the `references` folder beside `SKILL.md`.
 
 See [OpenCode instructions](https://opencode.ai/docs/instructions/).
 
@@ -53,6 +53,31 @@ Use the existing plugin:
 ```
 
 Ask Claude Code to run the setup skill. See [sessions](SESSIONS.md) for the optional hook.
+
+## Choose a workflow
+
+Open the [portable skill](../skills/trk-work/SKILL.md). Load only the page you need.
+
+| Task | Reference |
+|---|---|
+| Select a board and check access to sources | [Setup and connections](../skills/trk-work/references/board.md) |
+| Report status or check rows against sources | [Status and sweeps](../skills/trk-work/references/review.md) |
+| Run a bounded maintenance pass | [Autopilot](../skills/trk-work/references/autopilot.md) |
+| Check local OpenSpec progress | [Specifications](../skills/trk-work/references/spec.md) |
+| Prepare a draft for review | [Drafts and messages](../skills/trk-work/references/correspondence.md) |
+
+A source check needs direct evidence. For example, suppose you read PR-17 on a test code host. It still says `draft`. The test board has a source named `code_host` that maps `draft` to `in_review`. The implementation stays open.
+
+These example commands change a test board. Use its actual workstream ID and configured source. Never copy the sample evidence to a live board.
+
+<!-- portable-review -->
+```sh
+trk check 1 PR-17 source=code_host kind=change state=draft via="Read the PR-17 review page"
+trk set 1 status=in_progress "next_step=Resolve the review comments on PR-17"
+trk show 1
+```
+
+If you cannot read the source, report the gap. Keep its last verified state.
 
 ## Example requests
 
@@ -69,10 +94,11 @@ Ask Claude Code to run the setup skill. See [sessions](SESSIONS.md) for the opti
 | Portable work skill | Manual installation or read the skill | Optional |
 | Automatic session links | Not provided | Optional hook |
 | Transcript cost collection | Not provided | Supported |
-| Connector sweep and model routing skills | Not provided as portable skills | Supported |
+| Source review | Use sources available to the agent | Uses configured connectors |
+| Model routing | Agent controls model selection | Plugin rules |
 
 The portable skill is an initial integration. Test it in your agent before you use it on important work. A remote agent cannot access a local board unless its environment has access to that board. Do not expose the local web server to the internet to solve this problem.
 
 ## Development plan
 
-Keep the CLI as the only agent write interface. Add portable skills for source checks, drafts and specification review. Keep provider-specific hooks and transcript readers separate. Test each adapter with a temporary board before release. Add plugin packaging only after the local workflows pass these tests.
+Keep the CLI as the only agent write interface. Keep provider-specific hooks and transcript readers separate. Test each adapter with a temporary board before release. Add plugin packaging only after the local workflows pass these tests.
