@@ -47,7 +47,7 @@ trk link usage:codex:dev:run-1 --clear
 
 ## Check the totals
 
-Send cumulative snapshots. Repeating a snapshot adds no tokens, cost or events. Older dates, smaller token counts and decreases in known cumulative cost are stale. TRK compares prices at SQLite REAL precision. Use a new session ID when the provider resets counters. For equal counts on the same date, import metadata in order. An omitted token count retains the previous count. A missing cost retains the previous cost only when the token count stays the same. If the count grows without a price, the session cost becomes unknown until a matching cumulative price arrives.
+Send cumulative snapshots. Repeating a snapshot adds no tokens, cost or events. Older dates, smaller token counts and decreases in known cumulative cost are stale. TRK compares prices at SQLite REAL precision. Use a new session ID when the provider resets counters. For equal counts on the same date, import metadata in order. An omitted token count retains the previous count. A missing cost retains the previous cost only when the token count stays the same. If the count grows without a price, the session cost becomes unknown until a matching cumulative price arrives. TRK keeps the last known price as a minimum for the next import. It excludes that minimum from totals while the current cost is unknown. If a previous version already cleared the price, TRK cannot recover that minimum from the session row.
 
 Run `trk session-usage --json` for all imported sessions, grouped by provider and workstream. The example has 230 tokens. The known cost is USD 0.003. The full cost is unknown because the second session has no price. The report shows `null` for incomplete totals and includes known subtotals and missing counts.
 

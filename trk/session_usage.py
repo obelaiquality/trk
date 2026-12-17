@@ -79,6 +79,24 @@ def _link(db, row):
     return {}
 
 
+def _cost_floor(db, sid):
+    """An older board may never have seen an unpriced token increase."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_cost_floors'").fetchone():
+        return None
+    row = db.execute('SELECT usd FROM usage_cost_floors WHERE session_id=?', (sid,)).fetchone()
+    return row[0] if row else None
+
+
+def _remember_cost(db, sid, cost):
+    # Auxiliary import state only. Keep sessions.cost_usd NULL until we have
+    # a price for the full token count. Like event_values this is lazy and
+    # transactional, so previews, failed batches and older boards stay intact.
+    db.execute('CREATE TABLE IF NOT EXISTS usage_cost_floors('
+               'session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE, usd REAL NOT NULL)')
+    db.execute('INSERT INTO usage_cost_floors(session_id, usd) VALUES (?, ?) '
+               'ON CONFLICT(session_id) DO UPDATE SET usd=max(usd, excluded.usd)', (sid, cost))
+
+
 def import_usage(db, records, dry=False):
     """Snapshot rows are unique within a batch. Apply all or none, preserving existing links."""
     result = dict(created=0, updated=0, unchanged=0, stale=0, dry_run=dry)
@@ -102,9 +120,12 @@ def import_usage(db, records, dry=False):
                 if sid not in imported or old['uuid'] is not None or old['account'] != fields['account']:
                     raise cli.TrkError('session ID already in use')
                 # TRK stores calendar dates. Reject older counters within a day, too.
+                minimum = old['cost_usd']
+                if minimum is None and fields['cost_usd'] is not None:
+                    minimum = _cost_floor(db, sid)
                 if ((old['last_active'] and old['last_active'] > fields['last_active']) or
-                        any(old[k] is not None and fields[k] is not None and old[k] > fields[k]
-                            for k in ('tokens', 'cost_usd'))):
+                        (old['tokens'] is not None and fields['tokens'] is not None and old['tokens'] > fields['tokens']) or
+                        (minimum is not None and fields['cost_usd'] is not None and minimum > fields['cost_usd'])):
                     result['stale'] += 1
                     continue
                 if fields['tokens'] is None and old['tokens'] is not None:
@@ -115,6 +136,8 @@ def import_usage(db, records, dry=False):
                     fields.update(link)
                 changes = {k: v for k, v in fields.items() if old[k] != v}
                 if changes and not dry:
+                    if old['cost_usd'] is not None and fields['cost_usd'] is None:
+                        _remember_cost(db, sid, old['cost_usd'])
                     cli.update_row(db, 'sessions', sid, changes, 'session-usage', sid)
                 result['updated' if changes else 'unchanged'] += 1
             except cli.TrkError as exc:

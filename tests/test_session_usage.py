@@ -116,3 +116,41 @@ class SessionUsage(Base):
         snapshot = dict(self.row, cost_usd=2**53 + 1)
         self.load(snapshot)
         self.assertEqual(self.load(snapshot)['unchanged'], 1)
+
+    def test_unpriced_growth_preserves_previous_cumulative_minimum(self):
+        self.load(self.row)
+        for count in (30, 40):
+            self.assertEqual(self.load(dict(self.row, input_tokens=count, cost_usd=None))['updated'], 1)
+        events = self.d.execute('SELECT count(*) FROM events').fetchone()[0]
+        for args in (('--dry-run',), ()):
+            for price in (0, .001):
+                stale = dict(self.row, input_tokens=50, cost_usd=price)
+                self.assertEqual(self.load(stale, *args)['stale'], 1)
+        self.assertEqual(self.d.execute('SELECT count(*) FROM events').fetchone()[0], events)
+        report = json.loads(self.ok('session-usage', '--json'))
+        self.assertEqual(report['tokens'], 43)
+        self.assertIsNone(report['cost_usd'])
+        self.assertEqual(report['known_cost_usd'], 0)
+        self.assertEqual(self.load(dict(self.row, input_tokens=40))['updated'], 1)
+        self.assertEqual(self.load(dict(self.row, input_tokens=45, cost_usd=.05))['updated'], 1)
+        self.load(dict(self.row, input_tokens=50, cost_usd=None))
+        self.assertEqual(self.load(dict(self.row, input_tokens=50))['stale'], 1)
+        self.assertEqual(self.load(dict(self.row, input_tokens=50, cost_usd=.06))['updated'], 1)
+
+    def test_unpriced_minimum_is_scoped_and_atomic(self):
+        self.load(self.row)
+        grown = dict(self.row, input_tokens=30, cost_usd=None)
+        before = list(self.d.execute('SELECT name FROM sqlite_master ORDER BY name'))
+        self.assertEqual(self.load(grown, '--dry-run')['updated'], 1)
+        self.path.write_text(json.dumps([grown, dict(grown, session_id='bad', tokens=-1)]))
+        self.assertNotEqual(self.cli('session-usage', str(self.path))[0], 0)
+        self.assertEqual(list(self.d.execute('SELECT name FROM sqlite_master ORDER BY name')), before)
+        self.assertEqual(self.load(self.row)['unchanged'], 1)
+        self.load(grown)
+        for scope in ({'provider':'local'}, {'account':'other'}, {'session_id':'s2'}):
+            row = dict(grown, **scope)
+            self.assertEqual(self.load(row)['created'], 1)
+            self.assertEqual(self.load(dict(row, cost_usd=0))['updated'], 1)
+        totals = json.loads(self.ok('session-usage', '--json'))
+        self.assertEqual(totals['unknown_cost_sessions'], 1)
+        self.assertEqual(totals['known_cost_usd'], 0)
