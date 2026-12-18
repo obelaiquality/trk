@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import re, sqlite3, sys, json, os, time, contextlib
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -24,7 +24,11 @@ class CheckFailed(Exception):
 
 # ---------------------------------------------------------------- enums, tables
 
+STAGE_STATUS = {'ready': 'in_progress', 'developing': 'in_progress', 'integration': 'waiting',
+                'playtest': 'waiting', 'decision': 'waiting', 'verified': 'done'}
+
 ENUMS = {
+    ('workstreams', 'stage'): list(STAGE_STATUS),
     ('workstreams', 'status'): ['in_progress', 'blocked', 'waiting', 'stale', 'parked', 'done', 'closed'],
     ('workstreams', 'health'): ['green', 'amber', 'red'],
     ('workstreams', 'confidence'): ['high', 'medium', 'low'],
@@ -249,6 +253,31 @@ HIDE_NAMES = ('my backlog', 'due soon', 'stale', 'waiting on others', 'drafts pe
               'all workstreams', 'items', 'drafts', 'people', 'approvals', 'decisions', 'risks', 'deploys', 'timeline', 'log', 'cost')
 
 
+def stage_key(value):
+    # Keep existing SQLite constraints, historical events and API receipts stable.
+    return 'playtest' if value == 'validation' else value
+
+
+def stage_labels(data):
+    profile = data.get('stage_profile', 'software')
+    if profile not in ('software', 'game'):
+        raise TrkError('config: stage_profile must be software or game')
+    labels = dict(ready='Ready', developing='Developing', integration='Awaiting integration',
+                  playtest='Awaiting playtest' if profile == 'game' else 'Awaiting validation',
+                  decision='Awaiting decision', verified='Verified')
+    custom = data.get('stage_labels', {})
+    if not isinstance(custom, dict) or ('validation' in custom and 'playtest' in custom):
+        raise TrkError('config: stage_labels must map each stage to one label')
+    for key, label in custom.items():
+        if (stage_key(key) not in labels or not isinstance(label, str) or not label.isprintable()
+                or not 1 <= len(label.strip()) <= 40):
+            raise TrkError('config: stage_labels needs known stages and printable labels of 1 to 40 characters')
+        labels[stage_key(key)] = label.strip()
+    if len({v.casefold() for v in labels.values()} | {'no stage'}) != len(labels) + 1:
+        raise TrkError('config: stage_labels must be distinct from each other and No stage')
+    return labels
+
+
 def config():
     """Merged config: defaults, then the optional JSON file. Cached per (path, mtime)."""
     path = config_path()
@@ -268,20 +297,22 @@ def config():
             raise TrkError('config: cannot read %s: %s' % (path, e))
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
-    known = {'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
+    known = {'stage_profile', 'stage_labels', 'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'done_needs_approvals', 'due_group_min',
              'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
-    cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
+    cfg = {'stage_labels': stage_labels(data), 'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'done_needs_approvals': [], 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
+        if k in ('stage_profile', 'stage_labels'):
+            continue
         if k == 'check_days':
             kinds = ['default'] + ENUMS[('refs', 'kind')]
             if not isinstance(v, dict) or any(x not in kinds for x in v) or not all(
@@ -341,6 +372,10 @@ def config():
         elif k == 'capability_profiles':
             from trk.routing import validate_profiles
             cfg[k] = validate_profiles(v)
+        elif k == 'done_needs_approvals':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+                raise TrkError('config: done_needs_approvals must be a list of approval types')
+            cfg[k] = [x.strip() for x in v]
         elif k == 'sources_enabled':
             if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: sources_enabled must be a list of strings')
@@ -359,6 +394,8 @@ def config():
             if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: %s must be a non-empty list of strings' % k)
             cfg[k] = [x.strip() for x in v]
+    if set(cfg['done_needs_approvals']) - set(cfg['approval_types']):
+        raise TrkError('config: done_needs_approvals must use names from approval_types')
     if os.environ.get('TRK_ME'):  # precedence for "me": $TRK_ME, config "me", notes key 'me' (see me()), OS user
         cfg['me'] = os.environ['TRK_ME']
     _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
@@ -960,8 +997,15 @@ def ddl_v12(db):
         db.execute('ALTER TABLE workstreams ADD COLUMN queue_rank INTEGER CHECK(queue_rank BETWEEN 1 AND 999999999)')
 
 
+def ddl_v13(db):
+    """Leave existing tickets unstaged. A legacy client must not create a contradictory status."""
+    if not any(r[1] == 'stage' for r in db.execute('PRAGMA table_info(workstreams)')):
+        pairs = ' OR '.join("(stage='%s' AND status='%s')" % pair for pair in STAGE_STATUS.items())
+        db.execute('ALTER TABLE workstreams ADD COLUMN stage TEXT CHECK(stage IS NULL OR %s)' % pairs)
+
+
 MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
-              11: ddl_v11, 12: ddl_v12}
+              11: ddl_v11, 12: ddl_v12, 13: ddl_v13}
 
 
 def migrate(db):
@@ -981,13 +1025,17 @@ def migrate(db):
     return cur
 
 
-def connect(create=False):
+def connect(create=False, *, readonly=False):
     if not create and not os.path.exists(db_path()):
         raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
-    db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+    if readonly:
+        import urllib.parse
+        db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=3)
+    else:
+        db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+        db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
+                         'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
     db.row_factory = sqlite3.Row
-    db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
-                     'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
     if not create:
         if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
             raise TrkError('schema is old; run: trk init')
@@ -1139,6 +1187,8 @@ def clean_fields(db, table, fields, allow=()):
             raise TrkError(unknown_field_msg(k, table, cs))
         if k in READONLY or (k in ('id',) and k not in allow):
             raise TrkError('field %r cannot be set' % k)
+        if table == 'workstreams' and k == 'stage':
+            v = stage_key(v)
         out[k] = coerce(table, k, cs[k], v)
     return out
 
@@ -1263,6 +1313,17 @@ def signed_completion(db, ws_id):
                   "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone()
 
 
+def require_approvals(db, ws_id, types):
+    """Only actual review requests of configured types on this workstream gate delivery."""
+    if not types:
+        return
+    for row in db.execute("SELECT id,type,status FROM approvals WHERE ws_id=? AND status<>'approved' ORDER BY id",
+                          (ws_id,)):
+        if row['type'] in types:
+            raise TrkError("done_needs_approvals: workstream %d needs %s approval #%d (currently %s)"
+                           % (ws_id, row['type'], row['id'], row['status']))
+
+
 def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
@@ -1288,6 +1349,38 @@ def require_proof(db, ws_id, proposed=None):
                    % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
 
 
+def apply_stage(fields, old=None):
+    """Resolve the optional stage before the shared status, proof and event logic."""
+    previous = dict(old) if old is not None else {}
+    active = previous.get('stage')
+    if active and 'stage' not in fields and fields.get('status', previous['status']) != previous['status']:
+        # Existing status controls may block, park or reopen a staged ticket.
+        fields['stage'] = {'done': 'verified', 'in_progress': 'developing'}.get(fields['status'])
+    stage = fields.get('stage', active)
+    if not stage:
+        if active and fields.get('status') == 'done':
+            raise TrkError('use stage=verified to complete staged work')
+        return
+    status = STAGE_STATUS[stage]
+    if 'stage' in fields and fields.setdefault('status', status) != status:
+        raise TrkError('stage=%s requires status=%s' % (stage, status))
+    if status == 'waiting':
+        if not str(fields.get('waiting_on', previous.get('waiting_on')) or '').strip():
+            raise TrkError('stage=%s needs waiting_on' % stage)
+    elif 'stage' in fields:
+        if fields.get('waiting_on'):
+            raise TrkError('clear waiting_on before setting stage=%s' % stage)
+        fields.update(waiting_on=None, waiting_reason=None)
+    if stage == 'verified':
+        if not str(fields.get('outcome', previous.get('outcome')) or '').strip():
+            raise TrkError('define the acceptance criteria in outcome before marking verified')
+        receipt = previous.get('status_reason') if active == 'verified' else None
+        if not str(fields.get('status_reason', receipt) or '').strip():
+            raise TrkError('supply verification evidence in status_reason with stage=verified')
+    elif previous.get('status') in ('closed', 'done'):
+        fields['closed_on'] = None
+
+
 def create_row(db, table, fields, actor=None, session=None, event=True, proof=True):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
@@ -1295,6 +1388,7 @@ def create_row(db, table, fields, actor=None, session=None, event=True, proof=Tr
     fields = clean_fields(db, table, fields, allow=('id',) if table == 'workstreams' else ())
     pk = TABLES_PK.get(table) or LOG_PK[table]
     if table == 'workstreams':
+        apply_stage(fields)
         if not fields.get('title'):
             raise TrkError('title is required')
         fields.setdefault('last_activity', today())
@@ -1366,12 +1460,16 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     ev_kind = kind or 'field'
     sent_now = False
     if table == 'workstreams':
+        apply_stage(fields, old)
         if set(fields) != {'queue_rank'}:
             fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
-            if fields['status'] == 'done' and config()['done_needs_proof']:
-                require_proof(db, rid, {**dict(old), **fields})
+            if fields['status'] == 'done':
+                policy = config()
+                if policy['done_needs_proof']:
+                    require_proof(db, rid, {**dict(old), **fields})
+                require_approvals(db, rid, policy['done_needs_approvals'])
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
     elif table == 'refs' and fields.get('state'):
@@ -1472,6 +1570,20 @@ def recheck_approvals(db):
 # ---------------------------------------------------------------- views
 
 REVIEW_DAYS = 7  # review_rows: a row idle, or with the same next_step, for longer than this needs a row check
+
+
+# Share hold eligibility and ordering between the backlog, ready queue and overdue sweep. Holds keep their rank.
+BACKLOG_SQL = """
+SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
+ w.target_date, w.next_step, w.next_review, w.category, w.owner,
+ COALESCE(NULLIF(trim(w.waiting_on),''), (
+   SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
+          d.blocked_by_person, 'dependency'), ', ')
+   FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+   WHERE d.ws_id=w.id AND %s),
+   CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
+FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
+BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
 
 
 def views(db=None):
@@ -1586,21 +1698,9 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
-    # One ordering for builders, the board and printed copies. Holds keep their rank.
-    backlog = """
-SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
- w.target_date, w.next_step, w.next_review, w.category, w.owner,
- COALESCE(NULLIF(trim(w.waiting_on),''), (
-   SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
-          d.blocked_by_person, 'dependency'), ', ')
-   FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
-   WHERE d.ws_id=w.id AND %s),
-   CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
-FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
-    order = QUEUE_ORDER_SQL
-    V['backlog'] = ("SELECT * FROM (" + backlog + ") ORDER BY hold IS NOT NULL, " + order, {})
+    V['backlog'] = ("SELECT * FROM (" + BACKLOG_SQL + ") ORDER BY " + BACKLOG_ORDER_SQL, {})
     V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
-FROM (""" + backlog + ") WHERE hold IS NULL ORDER BY " + order, {})
+FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL ORDER BY " + QUEUE_ORDER_SQL, {})
     # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
     V['unclear'] = ("""
 SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
@@ -2977,8 +3077,12 @@ def work_context(db, wid):
                 paths.append(path)
                 if len(paths) == 2:
                     break
-    if paths:
-        data['recent_media'] = paths[::-1]
+    # Check only the latest pair. Never silently substitute an older comparison.
+    verified = [p for p in reversed(paths) if media.matches_attachment(os.path.join(base, p))]
+    if len(verified) != len(paths):
+        data['media_warning'] = 'Attachment integrity check failed. Verify the sources before review.'
+    if verified:
+        data['recent_media'] = verified
     reviews = db.execute("SELECT DISTINCT status FROM approvals WHERE ws_id=? AND status IS NOT NULL ORDER BY status",
                          (wid,)).fetchall()
     if not data and not reviews:
@@ -2991,23 +3095,23 @@ def work_context(db, wid):
 
 def work_prompt(item_id, title, sid, context=''):
     run = trk_cmd()
-    return ('Work on trk item %d: %s. %sLog progress with: %s event item:%d "<what changed>" --session %s. '
+    return ('Work on trk item %d: %s. %sLog progress with: %s event item:%d "<what changed>"%s. '
             'Mark it done with: %s done item:%d "<reason>" when the acceptance check passes.'
-            % (item_id, trunc(title, 200), context, run, item_id, sid, run, item_id))
+            % (item_id, trunc(title, 200), context, run, item_id, ' --session ' + sid if sid else '', run, item_id))
 
 
 def cmd_work(args):
-    pos, opts = parse(args, vals=('actor',), bools=('print',))
-    if len(pos) != 1:
-        raise UsageError('usage: trk work <item:N|N> [--print]')
+    pos, opts = parse(args, vals=('actor',), bools=('print', 'brief'))
+    preview = opts.get('brief', False)
+    if len(pos) != 1 or (preview and opts.get('print')):
+        raise UsageError('usage: trk work <item:N|N> [--print|--brief]')
     raw = pos[0][5:] if pos[0].startswith('item:') else pos[0]
     if not is_id(raw):
         raise UsageError('bad item id %r (use N or item:N)' % pos[0])
     import shlex, shutil, uuid
     item_id = int(raw)
     actor = opts.get('actor') or default_actor()
-    sid = str(uuid.uuid4())
-    db = connect()
+    db = connect(readonly=preview)
     try:
         it = db.execute('SELECT i.title, i.status, i.ws_id, w.repo FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id WHERE i.id=?',
                         (item_id,)).fetchone()
@@ -3015,13 +3119,17 @@ def cmd_work(args):
             raise TrkError('item %d not found' % item_id)
         if it['status'] in ('done', 'dropped'):
             raise TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (item_id, it['status'], item_id))
+        context = work_context(db, it['ws_id'])
+        if preview:
+            print(work_prompt(item_id, it['title'], None, context))
+            return
+        sid = str(uuid.uuid4())
         folder = os.getcwd()
         repo = (it['repo'] or '').strip()
         if repo[:1] == '/' or repo[:2] == '~/':
             r = os.path.expanduser(repo)
             if os.path.isdir(r):
                 folder = os.path.realpath(r)
-        context = work_context(db, it['ws_id'])
         with Tx(db):
             create_row(db, 'sessions', {'session_id': sid, 'uuid': sid, 'ws_id': it['ws_id'], 'item_id': item_id, 'link_source': 'work',
                                         'state': 'active', 'started': today(), 'last_active': today(), 'cwd': folder,
@@ -3951,7 +4059,7 @@ def blocker_text(dep):
 
 
 def cmd_ls(args):
-    pos, opts = parse(args, vals=('cat', 'status', 'pri'), bools=('all', 'json'))
+    pos, opts = parse(args, vals=('cat', 'status', 'pri', 'stage'), bools=('all', 'json'))
     db = connect()
     where, p = [], []
     if not opts.get('all'):
@@ -3965,20 +4073,25 @@ def cmd_ls(args):
     if 'pri' in opts:
         where.append('w.priority=?')
         p.append(opts['pri'])
-    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
+    if 'stage' in opts:
+        where.append('w.stage=?')
+        p.append(stage_key(opts['stage']))
+    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.stage,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
                       'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
     deps = open_dependencies(db)
     if opts.get('json'):
         return jprint([dict(r, blocked_by=deps.get(r['id'], [])) for r in rows])
     tty = sys.stdout.isatty()
-    print('%3s %-2s   %-52s %-11s %-18s %s' % ('id', 'pr', 'title', 'status', 'waiting on', 'last'))
+    labels = config()['stage_labels']
+    width = max([11] + [len(labels[r['stage']]) for r in rows if r['stage']])
+    print('%3s %-2s   %-52s %-*s %-18s %s' % ('id', 'pr', 'title', width, 'status', 'waiting on', 'last'))
     for r in rows:
         dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
         title = trunc(r['title'], 52)
         if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
             tag = ' [dep %d]' % len(deps[r['id']])
             title = trunc(r['title'], 52 - len(tag)) + tag
-        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['status']),
+        print('%3d %-2s %s %-52s %-*s %-18s %s' % (r['id'], plain(r['priority']), dot, title, width, plain(labels.get(r['stage'], r['status'])),
                                                   trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
 
 
@@ -4007,6 +4120,8 @@ def cmd_show(args):
     w = d['workstream']
     print('#%d %s' % (w['id'], plain(w['title'])))
     for k, v in w.items():
+        if k == 'stage' and v:
+            v = config()['stage_labels'][v]
         if v not in (None, '') and k not in ('id', 'title', 'details'):
             print('  %-14s %s' % (k, trunc(v, 220)))
     if w.get('details'):
@@ -4105,7 +4220,6 @@ def sweep_report(db):
     """P648. Only ids, no event text, file reads or global backlog mutations."""
     live = "coalesce(parked,0)=0 and status not in ('done','closed','parked')"
     rules = {
-        'overdue_review': ("next_review < ? and next_review <> ''", (today(),)),
         'missing_next_step': ("status='in_progress' and trim(coalesce(next_step,''))=''", ()),
         'missing_wait': ("status='waiting' and trim(coalesce(waiting_on,''))=''", ()),
         'inactive_dependency': ("""id in (select d.ws_id from dependencies d join workstreams b
@@ -4115,6 +4229,11 @@ def sweep_report(db):
                 group by status_text having count(*)>=3)""", ()),
     }
     review = {}
+    overdue = db.execute("SELECT id FROM (" + BACKLOG_SQL + ") WHERE next_review < ? AND next_review <> '' "
+                         "ORDER BY " + BACKLOG_ORDER_SQL + " LIMIT 20", (today(),))
+    ids = [r[0] for r in overdue]
+    if ids:
+        review['overdue_review'] = ids
     order = " ORDER BY " + QUEUE_ORDER_SQL + " LIMIT 20"
     for kind, (test, args) in rules.items():
         rows = db.execute('select id from workstreams where ' + live + ' and ' + test + order, args)
@@ -4769,6 +4888,7 @@ def api_board(db):
             'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(), 'needs_cut': add_workdays(2),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
             'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
+                           **({'stage_labels': cfg['stage_labels']} if cfg['stage_labels'] != stage_labels({}) else {}),
                            **({'hide': cfg['hide']} if cfg['hide'] else {}))}
 
 
@@ -5801,14 +5921,14 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--stage S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--profiles FILE] [--requires TAG,...] [--json]
   session-usage [FILE|-] [--dry-run] [--json] | usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
-  work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  work <item:N|N> [--print|--brief] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   history <ws-id> [field] [--json] (the whole old and new value of a change the event text cut short; undo an overwrite)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>

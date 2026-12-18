@@ -101,3 +101,14 @@ def digest(path):
         for block in iter(lambda: f.read(CHUNK), b''):
             h.update(block)
     return h.hexdigest()
+
+
+def matches_attachment(path):
+    """Verify store()'s digest suffix when present. Legacy names have no checksum."""
+    suffix = re.search(r'-([0-9a-f]{8}|[0-9a-f]{64})$', os.path.splitext(path)[0])
+    if not suffix:
+        return True
+    try:
+        return os.path.getsize(path) <= MAX_BYTES and digest(path).startswith(suffix[1])
+    except OSError:
+        return False

@@ -846,7 +846,7 @@ class TestViews(Base):
         self.ok('set', str(self.w_blocked), 'category=Admin')
         js = json.loads(self.ok('ls', '--json', '--cat', 'Admin'))
         self.assertEqual([r['id'] for r in js], [self.w_blocked])
-        self.assertEqual(sorted(js[0]), ['blocked_by', 'category', 'health', 'id', 'last_activity', 'priority', 'status', 'title', 'waiting_on'])
+        self.assertEqual(sorted(js[0]), ['blocked_by', 'category', 'health', 'id', 'last_activity', 'priority', 'stage', 'status', 'title', 'waiting_on'])
         js = json.loads(self.ok('ls', '--json', '--all', '--cat', 'Admin', '--status', 'blocked', '--pri', 'P3'))
         self.assertEqual(len(js), 1)
         ql = self.ok('q', 'waiting_on_others').splitlines()

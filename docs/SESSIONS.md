@@ -18,10 +18,13 @@ The `link_source` column says how a link was made: `work`, `key`, `repo` or `man
 
 ```
 trk work item:12            # runs: claude --session-id <uuid> "<prompt>"
-trk work 12 --print         # prints the command instead of running it
+trk work 12 --print         # creates a session and prints the launch command
+trk work item:12 --brief    # prints the worker prompt without starting a session
 ```
 
-It makes a session row (linked, source `work`), logs an event on the item, changes to the workstream's repo folder (or stays in the current one), and starts `claude` with a prompt that names the item and the `trk event` and `trk done` commands. It sets `TRK_DB` and `TRK_SESSION` for the session. If `claude` is not on the PATH it prints the command, and the row is still created. A done or dropped item is refused.
+Use `--brief` for review and portable handoffs. It reads the board in read-only mode, prints the prompt without a session identifier and exits. It creates no session or event. Choose either `--brief` or `--print`.
+
+The normal launch makes a session row (linked, source `work`), logs an event on the item, changes to the workstream's repo folder (or stays in the current one), and starts `claude` with a prompt that names the item and the `trk event` and `trk done` commands. It sets `TRK_DB` and `TRK_SESSION` for the session. If `claude` is not on the PATH it prints the command, and the row is still created. A done or dropped item is refused.
 
 The prompt can include the parent workstream problem, outcome and next step. TRK limits each field to 140 characters. It can also list up to two recent files in the board media folder and summarize review history. Verify the current decision and scope before you use the evidence. A passing check does not grant approval.
 

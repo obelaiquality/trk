@@ -44,6 +44,25 @@ class Sweep(Ready):
                 self.assertEqual(report['overdue_review'], expected)
                 self.assertEqual(report['missing_next_step'], expected)
 
+    def test_overdue_reviews_put_ready_work_ahead_of_shared_waits(self):
+        overdue = '2000-01-01'
+        held = self.ws('Dependency hold', priority='P1', next_review=overdue)
+        self.dep(held, blocked_by_text='Upstream approval')
+        for _ in range(21):
+            self.ws('Waiting', status='waiting', stage='playtest', waiting_on='Shared QA',
+                    priority='P1', next_review=overdue)
+        self.ws('Fresh', priority='P1', next_review='2099-01-01')
+        first = self.ws('First', priority='P2', next_review=overdue)
+        second = self.ws('Second', priority='P3', next_review=overdue)
+        before = self.ready_ids()
+        expected = [r['id'] for r in json.loads(self.ok('q', 'backlog', '--json'))
+                    if r['next_review'] == overdue][:20]
+        self.assertEqual(expected[:3], [first, second, held])
+        for args in [(), ('--enable',), ('--last',)]:
+            report = json.loads(self.ok('sweep', *args, '--json'))
+            self.assertEqual(report['review']['overdue_review'], expected)
+            self.assertEqual(self.ready_ids(), before)
+
     def test_periodic_failure_never_breaks_writer(self):
         ws = self.ws('Active')
         self.ok('sweep', '--enable')

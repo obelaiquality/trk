@@ -156,7 +156,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
 | `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. With `--kind reply` on a workstream (or one of its items), a message sent on that row whose recipient the text names is closed as replied: see [Replies and nudges](#replies-and-nudges). |
-| `trk attach <ws-id> <file> "<caption>" [--as NAME]` | Copy a picture or video into `media/<ws-id>/` next to the database and add a note that shows it. `--as` gives the copy a name. It never overwrites a file. |
+| `trk attach <ws-id> <file> "<caption>" [--as NAME]` | Copy a picture or video into `media/<ws-id>/` next to the database and add a note that shows it. `--as` gives the copy a name. It never overwrites a file. When preparing a worker prompt, TRK checks the digest suffix of each selected copy. A mismatch omits that path and adds a warning. Older names without a digest have no content check. Matching bytes do not establish design currency or human approval. |
 | `trk nudge msg:<id> [--date YYYY-MM-DD] [--json]` | Record that you nudged a sent message. It sends nothing. It adds 1 to `nudge_count`, sets `last_nudge_at` and moves `next_chase` to `nudge_gap_days` working days after the date (default today). Prints `ok msg:7 nudge 2, next chase Fri 11 Dec`. It refuses a message that is not sent, one that has a reply, and one that expects no reply. |
 | `trk timeline <ws-id> [--all] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
@@ -168,7 +168,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
 | `trk stats [--json]` | Row count per table and the database size. |
 | `trk spec [<ws-id>] [--json] [--validate]` | OpenSpec progress for workstreams with a local repo. Read only (see [OPENSPEC.md](OPENSPEC.md)). |
-| `trk work <item:N\|N> [--print]` | Start a Claude Code session on an item, linked by evidence. `--print` shows the command instead of running it (see [SESSIONS.md](SESSIONS.md)). |
+| `trk work <item:N\|N> [--print\|--brief]` | Start a Claude Code session on an item, linked by evidence. `--brief` prints only the worker prompt without writing to the board. `--print` creates a session and prints the launch command (see [SESSIONS.md](SESSIONS.md)). |
 | `trk sessions [--unlinked] [--limit N] [--json]` | Sessions, newest first, all of them unless `--limit` is set. `--unlinked` shows sessions with no item and no workstream, each with suggestions. The last line is `showing N of M sessions`. `--json` is a plain list. |
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
@@ -283,6 +283,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
+| `done_needs_approvals` | List the approval types that gate completion when attached to a ticket. Use names from `approval_types`. | `[]` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
 | `part_groups` | Groups for the Notes sidebar and overview: an ordered object of group name to part names, for example `{"Money": ["Checkout", "Billing"]}`. A part is in at most one group; a part in no group is under Other. See [FACTS.md](FACTS.md). | `{}` |
@@ -329,6 +330,10 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 Text output is a table of rule, ref and detail with a count line, or `(none)` when the board is clean. `--json` prints a list of `{rule, ref, ws_id, detail}`.
 
 ## Proof before done
+
+To require a decision on existing review requests, add `"done_needs_approvals": ["security", "owner"]` to the board configuration. Every attached request of a listed type must be `approved` before the workstream can enter `done` or `verified`. Pending, declined and withdrawn requests block that transition. A separate approved request cannot cancel an unresolved one. Record the actual reviewer’s decision on the original request.
+
+The setting defaults to an empty list. It creates no requests. Tickets with no matching requests keep their usual completion rules. Adding a request later does not reopen delivered work. This check reads the recorded state. It does not authenticate reviewers or check whether their evidence still matches the latest change.
 
 With `"done_needs_proof": true` in the config, a workstream can become `done` only when one of these holds:
 
@@ -530,7 +535,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts`, `part_words` and `part_groups`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `done_needs_approvals`, `due_group_min`, `parts`, `part_words` and `part_groups`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 
