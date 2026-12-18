@@ -41,7 +41,7 @@ Labels affect the board and text output of `trk ls` and `trk show`. Both `valida
 4. Verify the result where the user experiences it. Record the route, inputs, expected and observed result. For feel, comprehension, sound or art, include the required human response. A technical pass alone cannot approve those decisions.
 5. Link evidence, resolve required dependencies and record any separate follow-ups. If an acceptance condition is outstanding, keep the ticket open at the relevant stage.
 
-TRK requires a populated outcome and fresh verification evidence on entry to Verified. It also enforces configured proof rules. The reviewer checks the substance of the evidence. Closed means withdrawn or superseded. Existing tickets without a stage retain their legacy workflow.
+TRK requires a populated outcome and fresh verification evidence on entry to Verified. It also enforces [configured proof and approval rules](USER-GUIDE.md#proof-before-done). The reviewer checks the substance of the evidence. Closed means withdrawn or superseded. Existing tickets without a stage retain their legacy workflow.
 
 ## CLI example
 

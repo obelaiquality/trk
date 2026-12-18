@@ -298,7 +298,7 @@ def config():
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'stage_profile', 'stage_labels', 'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
-             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
+             'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'done_needs_approvals', 'due_group_min',
              'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
     if bad:
@@ -308,7 +308,7 @@ def config():
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
-           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
+           'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'done_needs_approvals': [], 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k in ('stage_profile', 'stage_labels'):
@@ -372,6 +372,10 @@ def config():
         elif k == 'capability_profiles':
             from trk.routing import validate_profiles
             cfg[k] = validate_profiles(v)
+        elif k == 'done_needs_approvals':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+                raise TrkError('config: done_needs_approvals must be a list of approval types')
+            cfg[k] = [x.strip() for x in v]
         elif k == 'sources_enabled':
             if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: sources_enabled must be a list of strings')
@@ -390,6 +394,8 @@ def config():
             if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
                 raise TrkError('config: %s must be a non-empty list of strings' % k)
             cfg[k] = [x.strip() for x in v]
+    if set(cfg['done_needs_approvals']) - set(cfg['approval_types']):
+        raise TrkError('config: done_needs_approvals must use names from approval_types')
     if os.environ.get('TRK_ME'):  # precedence for "me": $TRK_ME, config "me", notes key 'me' (see me()), OS user
         cfg['me'] = os.environ['TRK_ME']
     _config_cache.update(key=key, env=os.environ.get('TRK_ME'), cfg=cfg)
@@ -1303,6 +1309,17 @@ def signed_completion(db, ws_id):
                   "AND lower(ltrim(question)) LIKE 'done:%'", (ws_id,)).fetchone()
 
 
+def require_approvals(db, ws_id, types):
+    """Only actual review requests of configured types on this workstream gate delivery."""
+    if not types:
+        return
+    for row in db.execute("SELECT id,type,status FROM approvals WHERE ws_id=? AND status<>'approved' ORDER BY id",
+                          (ws_id,)):
+        if row['type'] in types:
+            raise TrkError("done_needs_approvals: workstream %d needs %s approval #%d (currently %s)"
+                           % (ws_id, row['type'], row['id'], row['status']))
+
+
 def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
@@ -1444,8 +1461,11 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
             fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
             ev_kind = kind or 'status'
-            if fields['status'] == 'done' and config()['done_needs_proof']:
-                require_proof(db, rid, {**dict(old), **fields})
+            if fields['status'] == 'done':
+                policy = config()
+                if policy['done_needs_proof']:
+                    require_proof(db, rid, {**dict(old), **fields})
+                require_approvals(db, rid, policy['done_needs_approvals'])
             if fields['status'] in ('done', 'closed'):
                 fields.setdefault('closed_on', today())
     elif table == 'refs' and fields.get('state'):

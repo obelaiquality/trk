@@ -283,6 +283,7 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `check_days` | How old a ref's last saved check may get before `trk q checks_due` lists it. An object of days (1 to 365) per ref kind, with `default` for the rest, for example `{"default": 7, "change": 2}`. | 7 for every kind |
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
+| `done_needs_approvals` | List the approval types that gate completion when attached to a ticket. Use names from `approval_types`. | `[]` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
 | `part_groups` | Groups for the Notes sidebar and overview: an ordered object of group name to part names, for example `{"Money": ["Checkout", "Billing"]}`. A part is in at most one group; a part in no group is under Other. See [FACTS.md](FACTS.md). | `{}` |
@@ -329,6 +330,10 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 Text output is a table of rule, ref and detail with a count line, or `(none)` when the board is clean. `--json` prints a list of `{rule, ref, ws_id, detail}`.
 
 ## Proof before done
+
+To require a decision on existing review requests, add `"done_needs_approvals": ["security", "owner"]` to the board configuration. Every attached request of a listed type must be `approved` before the workstream can enter `done` or `verified`. Pending, declined and withdrawn requests block that transition. A separate approved request cannot cancel an unresolved one. Record the actual reviewer’s decision on the original request.
+
+The setting defaults to an empty list. It creates no requests. Tickets with no matching requests keep their usual completion rules. Adding a request later does not reopen delivered work. This check reads the recorded state. It does not authenticate reviewers or check whether their evidence still matches the latest change.
 
 With `"done_needs_proof": true` in the config, a workstream can become `done` only when one of these holds:
 
@@ -530,7 +535,7 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **`category: 'X' is not one of ...`.** Use one of the configured categories, or add `X` to `categories` in `trk.config.json`.
 
-**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `due_group_min`, `parts`, `part_words` and `part_groups`.
+**`config: unknown key(s): ...`.** The config file allows only `me`, `product_name`, `categories`, `sources`, `approval_types`, `channels`, `deploy_methods`, `broadcast_channels`, `work_classes`, `sources_enabled` (a list of source names the autopilot reads), `roa_hour_value`, `roa_budget_hours`, `roa_hurdle`, `check_days`, `done_needs_proof`, `done_needs_approvals`, `due_group_min`, `parts`, `part_words` and `part_groups`.
 
 **My config is ignored.** It is read from `$TRK_CONFIG`, else `trk.config.json` next to the database (not from the folder you run `trk` in). `trk doctor` shows which database trk found.
 

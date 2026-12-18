@@ -80,3 +80,42 @@ class StageTests(Base):
             self.refuse('stage_labels', 'ls')
         self.config(stage_profile='other')
         self.refuse('stage_profile', 'ls')
+
+    def test_proof_cannot_override_a_required_review(self):
+        from trk import cli
+        self.config(done_needs_proof=True)
+        self.ok('add', 'approval', '1', 'type=owner', 'approver=Alex', 'item=Acceptance')
+        self.ok('check', '1', 'PR-1', 'state=merged', 'via=read changes', 'source=code_host', 'kind=change')
+        # Inject the parsed policy to isolate enforcement from config parsing on older clients.
+        cli.config()['done_needs_approvals'] = ['owner']
+        self.refuse('done_needs_approvals', 'set', '1', 'status=done')
+        self.assertEqual('in_progress', self.row()['status'])
+
+    def test_scoped_required_reviews(self):
+        self.config(done_needs_approvals=['owner'], done_needs_proof=True)
+        self.ok('set', '1', 'stage=validation', 'waiting_on=QA', 'outcome=Retry works')
+        self.ok('add', 'approval', '1', 'type=owner', 'approver=Alex', 'status=approved')
+        self.ok('add', 'approval', '1', 'type=owner', 'approver=Sam')
+        self.ok('add', 'approval', '1', 'type=finance', 'approver=Lee')
+        finish = ('set', '1', 'stage=verified', 'status_reason=Test report 42')
+        self.ok('check', '1', 'PR-1', 'state=merged', 'via=read changes', 'source=code_host', 'kind=change')
+        for review in ('pending', 'declined', 'withdrawn'):
+            self.ok('set', 'approval:2', 'status=' + review)
+            self.refuse('done_needs_approvals', *finish)
+            self.assertEqual('playtest', self.row()['stage'])
+            self.assertEqual('QA', self.row()['waiting_on'])
+        self.ok('set', 'approval:2', 'status=approved')
+        self.ok(*finish)
+        self.assertEqual('done', self.row()['status'])
+        self.refuse('done_needs_proof', 'set', '2', 'status=done')
+        self.ok('check', '2', 'PR-2', 'state=merged', 'via=read changes', 'source=code_host', 'kind=change')
+        self.ok('set', '2', 'status=done')
+
+    def test_approval_gate_optional_and_validated(self):
+        self.config(done_needs_approvals=['unknown'])
+        self.refuse('done_needs_approvals', 'ls')
+        self.config(done_needs_approvals=['visual'], approval_types=['visual'])
+        self.ok('add', 'approval', '1', 'type=visual', 'approver=Alex')
+        self.refuse('done_needs_approvals', 'set', '1', 'status=done')
+        self.config(approval_types=['visual'])
+        self.ok('set', '1', 'status=done')
