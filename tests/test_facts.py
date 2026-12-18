@@ -216,25 +216,25 @@ class Migration(Base):
     def test_v10_migrates_without_loss(self):
         self.v10_board()
         before = self.snapshot()
-        before["workstreams"] = [row + (None,) for row in before["workstreams"]]  # new queue_rank starts unset
+        before["workstreams"] = [row + (None, None) for row in before["workstreams"]]  # queue_rank and stage start unset
         search_before = self.d.execute('SELECT count(*) FROM search').fetchone()[0]
         out = self.ok('init')
-        self.assertIn('schema v12', out)
+        self.assertIn('schema v13', out)
         self.assertIn('was v10', out)
-        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], 12)
+        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], 13)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.n('facts'), 0)
         self.assertEqual(self.d.execute('SELECT count(*) FROM search').fetchone()[0], search_before)
         self.assertEqual(self.save('Money is held in cents'), 1)
-        self.assertIn('schema v12', self.ok('init'))  # idempotent
+        self.assertIn('schema v13', self.ok('init'))  # idempotent
         self.assertEqual(self.n('facts'), 1)
 
-    def test_old_code_opens_a_v12_file(self):
+    def test_old_code_opens_a_v13_file(self):
         self.save('Money is held in cents')
         with mock.patch.object(cli, 'SCHEMA_VERSION', 10):
             self.ws('Old row')
             db = cli.connect()  # refuses only user_version < SCHEMA_VERSION
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 13)
             db.close()
             self.assertEqual(self.cli('q', 'needs_me')[0], 0)
             self.assertIn('Old row', self.ok('ls', '--all'))

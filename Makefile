@@ -12,7 +12,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_security.py'
 	$(PY) -m unittest discover -s tests -p 'test_openspec.py'
 	$(PY) -m unittest discover -s tests -p 'test_links.py'
-	$(PY) -m unittest tests.test_work_brief
+	$(PY) -m unittest tests.test_work_brief tests.test_stages
 	$(PY) -m unittest discover -s tests -p 'test_roa.py'
 	$(PY) -m unittest discover -s tests -p 'test_setup.py'
 	$(PY) -m unittest discover -s tests -p 'test_timeline.py'

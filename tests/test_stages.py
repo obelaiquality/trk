@@ -1,0 +1,52 @@
+"""Opt-in stages refine the existing queue. Only synthetic rows are used."""
+import json
+from tests.test_checks import Base
+
+
+class StageTests(Base):
+    def row(self):
+        return json.loads(self.ok('show', '1', '--json'))['workstream']
+
+    def test_ready_and_holds(self):
+        self.assertIsNone(self.row()['stage'])
+        for stage in ('ready', 'developing'):
+            self.ok('set', '1', 'stage=' + stage)
+            self.assertIn(1, [r['id'] for r in self.view('ready')])
+            self.assertEqual(self.row()['status'], 'in_progress')
+            for hold in ('integration', 'playtest', 'decision'):
+                self.refuse('waiting_on', 'set', '1', 'stage=' + hold)
+                self.ok('set', '1', 'stage=' + hold, 'waiting_on=QA')
+                self.assertNotIn(1, [r['id'] for r in self.view('ready')])
+                self.assertEqual(self.row()['status'], 'waiting')
+                self.assertEqual([1], [r['id'] for r in json.loads(self.ok('ls', '--stage', hold, '--json'))])
+                self.refuse('waiting_on', 'set', '1', 'waiting_on=')
+                self.ok('set', '1', 'stage=' + stage)
+                self.assertIsNone(self.row()['waiting_on'])
+
+    def test_legacy_and_conflicts(self):
+        self.ok('add', 'ws', 'New', 'stage=decision', 'waiting_on=Reviewer')
+        self.assertIn('decision', self.ok('ls'))
+        self.refuse('stage', 'set', '1', 'stage=bad')
+        self.refuse('status', 'set', '1', 'stage=ready', 'status=waiting')
+        self.ok('set', '1', 'stage=developing')
+        self.ok('set', '1', 'status=blocked')
+        self.assertIsNone(self.row()['stage'])
+        self.ok('set', '2', 'status=done')
+
+    def test_done_needs_criteria_and_receipt(self):
+        self.refuse('outcome', 'add', 'ws', 'No proof', 'stage=verified')
+        self.ok('set', '1', 'stage=ready', 'outcome=Replay restores progress')
+        self.refuse('status_reason', 'set', '1', 'status=done')
+        self.refuse('status_reason', 'set', '1', 'stage=verified', 'status_reason= ')
+        self.assertEqual('ready', self.row()['stage'])
+        self.ok('set', '1', 'stage=verified', 'status_reason=Passed on candidate 4')
+        self.assertEqual('done', self.row()['status'])
+        self.assertTrue(self.row()['closed_on'])
+        self.refuse('outcome', 'set', '1', 'outcome=')
+        self.ok('set', '1', 'stage=developing')
+        self.assertIsNone(self.row()['closed_on'])
+        self.refuse('status_reason', 'set', '1', 'stage=verified')
+
+    def test_configured_proof_still_required(self):
+        self.config(done_needs_proof=True)
+        self.refuse('done_needs_proof', 'set', '1', 'stage=verified', 'outcome=Test', 'status_reason=claim')

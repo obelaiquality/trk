@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import re, sqlite3, sys, json, os, time, contextlib
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -24,7 +24,11 @@ class CheckFailed(Exception):
 
 # ---------------------------------------------------------------- enums, tables
 
+STAGE_STATUS = {'ready': 'in_progress', 'developing': 'in_progress', 'integration': 'waiting',
+                'playtest': 'waiting', 'decision': 'waiting', 'verified': 'done'}
+
 ENUMS = {
+    ('workstreams', 'stage'): list(STAGE_STATUS),
     ('workstreams', 'status'): ['in_progress', 'blocked', 'waiting', 'stale', 'parked', 'done', 'closed'],
     ('workstreams', 'health'): ['green', 'amber', 'red'],
     ('workstreams', 'confidence'): ['high', 'medium', 'low'],
@@ -960,8 +964,15 @@ def ddl_v12(db):
         db.execute('ALTER TABLE workstreams ADD COLUMN queue_rank INTEGER CHECK(queue_rank BETWEEN 1 AND 999999999)')
 
 
+def ddl_v13(db):
+    """Leave existing tickets unstaged. A legacy client must not create a contradictory status."""
+    if not any(r[1] == 'stage' for r in db.execute('PRAGMA table_info(workstreams)')):
+        pairs = ' OR '.join("(stage='%s' AND status='%s')" % pair for pair in STAGE_STATUS.items())
+        db.execute('ALTER TABLE workstreams ADD COLUMN stage TEXT CHECK(stage IS NULL OR %s)' % pairs)
+
+
 MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
-              11: ddl_v11, 12: ddl_v12}
+              11: ddl_v11, 12: ddl_v12, 13: ddl_v13}
 
 
 def migrate(db):
@@ -1288,6 +1299,38 @@ def require_proof(db, ws_id, proposed=None):
                    % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
 
 
+def apply_stage(fields, old=None):
+    """Resolve the optional stage before the shared status, proof and event logic."""
+    previous = dict(old) if old is not None else {}
+    active = previous.get('stage')
+    if active and 'stage' not in fields and fields.get('status', previous['status']) != previous['status']:
+        # Existing status controls may block, park or reopen a staged ticket.
+        fields['stage'] = {'done': 'verified', 'in_progress': 'developing'}.get(fields['status'])
+    stage = fields.get('stage', active)
+    if not stage:
+        if active and fields.get('status') == 'done':
+            raise TrkError('use stage=verified to complete staged work')
+        return
+    status = STAGE_STATUS[stage]
+    if 'stage' in fields and fields.setdefault('status', status) != status:
+        raise TrkError('stage=%s requires status=%s' % (stage, status))
+    if status == 'waiting':
+        if not str(fields.get('waiting_on', previous.get('waiting_on')) or '').strip():
+            raise TrkError('stage=%s needs waiting_on' % stage)
+    elif 'stage' in fields:
+        if fields.get('waiting_on'):
+            raise TrkError('clear waiting_on before setting stage=%s' % stage)
+        fields.update(waiting_on=None, waiting_reason=None)
+    if stage == 'verified':
+        if not str(fields.get('outcome', previous.get('outcome')) or '').strip():
+            raise TrkError('define the acceptance criteria in outcome before marking verified')
+        receipt = previous.get('status_reason') if active == 'verified' else None
+        if not str(fields.get('status_reason', receipt) or '').strip():
+            raise TrkError('supply verification evidence in status_reason with stage=verified')
+    elif previous.get('status') in ('closed', 'done'):
+        fields['closed_on'] = None
+
+
 def create_row(db, table, fields, actor=None, session=None, event=True, proof=True):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
@@ -1295,6 +1338,7 @@ def create_row(db, table, fields, actor=None, session=None, event=True, proof=Tr
     fields = clean_fields(db, table, fields, allow=('id',) if table == 'workstreams' else ())
     pk = TABLES_PK.get(table) or LOG_PK[table]
     if table == 'workstreams':
+        apply_stage(fields)
         if not fields.get('title'):
             raise TrkError('title is required')
         fields.setdefault('last_activity', today())
@@ -1366,6 +1410,7 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     ev_kind = kind or 'field'
     sent_now = False
     if table == 'workstreams':
+        apply_stage(fields, old)
         if set(fields) != {'queue_rank'}:
             fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
@@ -1588,7 +1633,7 @@ SELECT * FROM (
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
     # One ordering for builders, the board and printed copies. Holds keep their rank.
     backlog = """
-SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
+SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
  w.target_date, w.next_step, w.next_review, w.category, w.owner,
  COALESCE(NULLIF(trim(w.waiting_on),''), (
    SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
@@ -3951,7 +3996,7 @@ def blocker_text(dep):
 
 
 def cmd_ls(args):
-    pos, opts = parse(args, vals=('cat', 'status', 'pri'), bools=('all', 'json'))
+    pos, opts = parse(args, vals=('cat', 'status', 'pri', 'stage'), bools=('all', 'json'))
     db = connect()
     where, p = [], []
     if not opts.get('all'):
@@ -3965,7 +4010,10 @@ def cmd_ls(args):
     if 'pri' in opts:
         where.append('w.priority=?')
         p.append(opts['pri'])
-    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
+    if 'stage' in opts:
+        where.append('w.stage=?')
+        p.append(opts['stage'])
+    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.stage,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
                       'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
     deps = open_dependencies(db)
     if opts.get('json'):
@@ -3978,7 +4026,7 @@ def cmd_ls(args):
         if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
             tag = ' [dep %d]' % len(deps[r['id']])
             title = trunc(r['title'], 52 - len(tag)) + tag
-        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['status']),
+        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['stage'] or r['status']),
                                                   trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
 
 
@@ -5801,7 +5849,7 @@ def cmd_demo(args):
 # ---------------------------------------------------------------- dispatch
 
 USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
+  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--stage S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
   add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
   attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
   nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
