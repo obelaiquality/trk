@@ -23,6 +23,10 @@ trk work 12 --print         # prints the command instead of running it
 
 It makes a session row (linked, source `work`), logs an event on the item, changes to the workstream's repo folder (or stays in the current one), and starts `claude` with a prompt that names the item and the `trk event` and `trk done` commands. It sets `TRK_DB` and `TRK_SESSION` for the session. If `claude` is not on the PATH it prints the command, and the row is still created. A done or dropped item is refused.
 
+The prompt can include the parent workstream problem, outcome and next step. TRK limits each field to 140 characters. It can also list up to two recent files in the board media folder and summarize review history. Verify the current decision and scope before you use the evidence. A passing check does not grant approval.
+
+TRK omits private details and skips the summary for parked, done or closed workstreams and those with communication rules. Keep sensitive text out of the summary fields. Use `--print` to inspect the command before you run it. This option still creates a session and an event.
+
 ## The hook (optional)
 
 The hook links sessions you did not start with `trk work`. It is off until you add it. Two ways, plugin first.
