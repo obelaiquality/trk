@@ -1,3 +1,4 @@
+import { STAGES } from './state.js';
 // Sidebar, list header, list body (keyed rows) and the non-list pages.
 import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
@@ -57,21 +58,21 @@ function matchQ(e) {
 // done and closed work, no longer live: it steps back to the closed Earlier part of a list
 export const isEarlier = (w) => !w.parked && (w.status === 'done' || w.status === 'closed');
 const NO_SECTION = 'No section';
-export const groupings = () => [['category', 'Category'], ['status', 'Status'], ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
+export const groupings = () => [['category', 'Category'], ['status', 'Status'], ...([...S.ws.values()].some((w) => w.stage) ? [['stage', 'Stage']] : []), ['priority', 'Priority'], ...([...S.ws.values()].some((w) => w.section) ? [['section', 'Section']] : []), ['none', 'None']];
 function bucket(rows, g, cmp) {
   const buckets = new Map();
   for (const e of rows) {
-    const k = g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : g === 'section' ? (e.w.section || NO_SECTION) : 'all';
+    const k = g === 'stage' ? (e.w.stage || 'none') : g === 'category' ? (e.w.category || 'Uncategorised') : g === 'status' ? (e.w.parked ? 'parked' : e.w.status) : g === 'priority' ? (e.w.priority || 'P3') : g === 'section' ? (e.w.section || NO_SECTION) : 'all';
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k).push(e);
   }
-  const order = g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : g === 'section' ? [...buckets.keys()].sort((a, b) => (a === NO_SECTION) - (b === NO_SECTION) || a.localeCompare(b, undefined, { numeric: true })) : ['all'];
+  const order = g === 'stage' ? [...Object.keys(STAGES), 'none'] : g === 'category' ? [...CATS, 'Uncategorised'] : g === 'status' ? STATUSES : g === 'priority' ? ['P1', 'P2', 'P3'] : g === 'section' ? [...buckets.keys()].sort((a, b) => (a === NO_SECTION) - (b === NO_SECTION) || a.localeCompare(b, undefined, { numeric: true })) : ['all'];
   const groups = [];
   for (const k of [...buckets.keys()].sort((a, b) => ((order.indexOf(a) + 1) || 998) - ((order.indexOf(b) + 1) || 998))) {
     let list = buckets.get(k);
     if (cmp) list = list.slice().sort(cmp);
     else { const seen = new Set(); list = sortWs(list.map((e) => e.w)).map((w) => list.find((x) => x.w === w)).filter((e) => !seen.has(e.w.id) && seen.add(e.w.id)); }
-    groups.push({ id: g + ':' + k, label: g === 'status' ? STATUS_LABEL[k] : g === 'none' || (k === 'all' && g !== 'section') ? '' : k, cat: g === 'category' ? k : null, rows: list });
+    groups.push({ id: g + ':' + k, label: g === 'stage' ? (STAGES[k] || 'No stage') : g === 'status' ? STATUS_LABEL[k] : g === 'none' || (k === 'all' && g !== 'section') ? '' : k, cat: g === 'category' ? k : null, rows: list });
   }
   return groups;
 }
@@ -327,7 +328,7 @@ export function toggleBoardFold(st, sec) {
   if (sec) sec.dataset.fold = f.has(st) ? '1' : '0';
 }
 // the kind of the board's columns: the status, or what the header's group buttons say
-export const BOARD_GROUPS = ['status', 'category', 'priority', 'section'];
+export const BOARD_GROUPS = ['status', 'stage', 'category', 'priority', 'section'];
 export const boardGroup = () => (BOARD_GROUPS.includes(S.group) ? S.group : 'status');
 export function boardCols(model) {
   const by = boardGroup();

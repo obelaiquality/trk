@@ -21,3 +21,14 @@ test('queue position is global and held tasks follow ready ones', () => {
   const rows = [{id:1, priority:'P1',queue_rank:10},{id:2,queue_position:2},{id:3,queue_position:1}];
   assert.deepEqual(state.sortWs(rows).map(w=>w.id),[3,2,1]);
 });
+
+test('Stage groups separate ready, active and held work without dropping legacy rows', () => {
+  const {S} = state;
+  S.ws.clear(); S.mode = 'board'; S.q = ''; S.group = 'stage'; S.route = {name:'view', arg:'all'};
+  for (const [i,stage] of [null,'playtest','ready','integration','decision','developing'].entries()) {
+    S.ws.set(i+1,{id:i+1,title:'Example',category:'now',stage,status: i===1 || i===3 || i===4 ? 'waiting':'in_progress'});
+  }
+  const cols = list.boardCols(list.viewModel('all'));
+  assert.deepEqual(cols.map(c=>c.label),['Ready','Developing','Awaiting integration','Awaiting playtest','Awaiting decision','No stage']);
+  assert.deepEqual(cols.map(c=>c.list[0].id),[3,6,4,2,5,1]);
+});

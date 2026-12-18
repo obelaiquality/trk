@@ -14,6 +14,8 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/obelaiquality/trk/badge)](https://securityscorecards.dev/viewer/?uri=github.com/obelaiquality/trk)
 <!-- badges:end -->
 
+[Delivery stages and definition of done](docs/STAGES.md) · Group the board by stage and record acceptance evidence before verification.
+
 TRK helps developers keep track of work across projects. Use it to manage bugs, features, tasks, reviews and follow-ups. Keep the next action and the evidence for each decision in the same place.
 
 Use the command-line interface (CLI) or the local web app. You can also use TRK with a coding agent. You do not need an AI model, an account or a hosted service to use the core functions.

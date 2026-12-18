@@ -1,3 +1,4 @@
+import { STAGES } from './state.js';
 // Detail panel and full workstream page. Pure HTML builders plus render glue.
 import { md, mdInline, embeds, withoutEmbeds } from './md.js';
 import { playing } from './media.js';
@@ -49,6 +50,7 @@ export function propsHtml(w, d, fold) {
   const cost = `${fmtTok(w.tokens ?? w.tokens_used)} tokens, ${fmtUsd(w.cost_usd ?? w.ai_cost_usd)}${w.actual_days != null ? ', ' + w.actual_days + 'd' : ''}`;
   const rows = [
     [1, prop('Status', 'status', pill(w.parked ? 'parked' : w.status))],
+    [1, prop('Stage', 'stage', `<span class="t">${esc(STAGES[w.stage] || 'Choose stage')}</span>`)],
     [w.health, prop('Health', 'health', `${healthGlyph(w.health)}<span class="t">${esc(HEALTH_LABEL[w.health] || 'Not set')}</span>`)],
     [1, prop('Priority', 'priority', `${prioGlyph(w.priority)}<span class="t">${esc(w.priority || 'P3')}</span>`)],
     [w.queue_rank || w.queue_position, prop('Queue rank', 'queue_rank', `<span class="t">${esc(w.queue_rank ?? 'Auto')}${w.queue_position ? ' · Ready #' + esc(w.queue_position) : ''}</span>`)],
@@ -154,7 +156,7 @@ function tabBody(w, d, tab, mode) {
       const sp = d.spec ? `<div class="sect"><h3>Spec</h3>${(d.spec.changes || []).length ? d.spec.changes.map((c) => li('', esc(c.name), `${esc(c.title)} · ${esc(c.tasks_done)}/${esc(c.tasks_total)} tasks · ${esc(c.status)}`)).join('') : quiet('No open changes.')}${quiet(`${esc(d.spec.specs)} specs · ${esc(d.spec.archived)} archived`)}</div>` : '';
       // the story first: an open question, what it is about, its pictures, the long text, what done looks like; then the rest
       const details = 'details' in w ? w.details : d.workstream?.details;
-      return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block('Outcome', w.outcome, 'outcome')
+      return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block(w.stage ? 'Definition of done' : 'Outcome', w.outcome, 'outcome') + block('Verification', w.stage === 'verified' ? w.status_reason : null)
         + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
         + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
     }

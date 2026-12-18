@@ -290,3 +290,8 @@ export function refreshFiles() {
     get('/api/file?path=' + encodeURIComponent(path)).then((r) => { if (e.st !== 'ok' || e.text !== r.text) { e.st = 'ok'; e.text = r.text; S.fn.render?.(); } }, (x) => { if (e.st !== 'err') { e.st = 'err'; e.code = x.status; S.fn.render?.(); } });
   }
 }
+
+export const STAGES = {
+  ready: 'Ready', developing: 'Developing', integration: 'Awaiting integration',
+  playtest: 'Awaiting playtest', decision: 'Awaiting decision', verified: 'Verified'
+};

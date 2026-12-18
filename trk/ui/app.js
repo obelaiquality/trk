@@ -1,3 +1,4 @@
+import { STAGES } from './js/state.js';
 // Orchestrator app: boot, routing, data, actions, keyboard. One ES module plus helpers in ./js/.
 import { CFG, isHidden, applyConfig, S, $, $$, esc, icon, get, send, slug, AP_KINDS, refreshViews, OTHER, AUTOPILOT, CATS, STATUSES, STATUS_LABEL, HEALTH_LABEL, PRIORITIES, wsById, isLive, isOverdue, onMe, waitPeople, wsOfKey, addDays, nextMonday, distinct, loadAggregate, isAggregate, loadEvents, refreshFiles, trySet, relDue, ApiError } from './js/state.js';
 import { autoGrow, growAll, openIconGrid, toast, pushUndo, openPicker, openPalette, openMenu, closeLayer } from './js/ui.js';
@@ -204,10 +205,26 @@ const FIELDS = {
   next_step: { title: 'Edit next step', label: 'next step', text: true, multiline: true, confirmLabel: 'Save next step', placeholder: 'What happens next', patch: (v) => ({ next_step: v }), show: (v) => v },
   title: { title: 'Edit title', label: 'title', text: true, confirmLabel: 'Save title', patch: (v) => ({ title: v }), show: (v) => v },
 };
+function editStage(w, anchor) {
+  const options = Object.entries(STAGES).map(([value, label]) => ({value, label}));
+  openPicker({ anchor, title: 'Set stage', options, current: w.stage, onPick: (stage) => {
+    const save = (status, waiting_on, extra = {}) => applyPatches(
+      [[w.id, { stage, status, waiting_on, ...extra }]], 'Set stage to ' + STAGES[stage]);
+    if (stage === 'verified') {
+      if (!w.outcome?.trim()) return toast('Add a definition of done in the ticket first.', {error: true});
+      return openPicker({ anchor, text: true, title: 'Verification evidence', placeholder: 'Revision, checks and acceptance evidence',
+        confirmLabel: 'Mark verified', onPick: (status_reason) => save('done', null, {status_reason}) });
+    }
+    if (stage === 'ready' || stage === 'developing') return save('in_progress', null);
+    openPicker({ anchor, text: true, title: STAGES[stage], placeholder: 'What or who is needed next?',
+      confirmLabel: 'Save dependency', value: w.waiting_on || '', onPick: (value) => save('waiting', value) });
+  }});
+}
 function editField(field, anchor, idsIn) {
   const ids = idsIn || targets(); if (!ids.length) { toast('Select a workstream first'); return; }
   const F = FIELDS[field]; const first = wsById(ids[0]);
   const a = anchor || ($('.row[data-cursor="1"] .c-title') ?? $('#list'));
+  if (field === 'stage') return editStage(first, a);
   openPicker({ anchor: a, title: F.title, options: F.options ? F.options() : [], free: F.free, text: F.text, multiline: F.multiline, confirmLabel: F.confirmLabel, placeholder: F.placeholder, value: F.text ? first[field] || '' : undefined, current: first[field] ?? '',
     onPick: (v) => applyPatches(ids.map((id) => [id, F.patch(v, wsById(id))]), `Set ${F.label} of ${plural(ids.length, titleOf(ids))} to ${F.show(v)}`) });
 }
