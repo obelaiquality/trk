@@ -99,3 +99,26 @@ class WorkBrief(Base):
         self.assertIn("second.png", prompt)
         self.assertIn("done item:", prompt)
         self.assertLess(len(prompt), 1300)
+
+    def test_changed_bytes_drop_only_the_affected_attachment(self):
+        import hashlib
+        w = self.ws("Review export")
+        self.ok("add", "approval", str(w), "type=owner", "approver=Reviewer", "item=Replay", "status=pending")
+        source = Path(self.db_file).parent / 'sample.png'
+        source.write_bytes(b'original')
+        ref = self.ok("attach", str(w), str(source), "Original").split()[-1]
+        copied = source.parent / ref
+        self.assertIn(ref, self.prompt(w))
+        copied.write_bytes(b'replaced')
+        # TRK handles a filename collision by using all 64 digest characters.
+        full = self.ok("attach", str(w), str(source), "Replacement").split()[-1]
+        self.assertIn(hashlib.sha256(b'original').hexdigest(), full)
+        prompt = self.prompt(w)
+        self.assertNotIn(ref, prompt)
+        self.assertIn(full, prompt)
+        self.assertIn('media_warning', prompt)
+        self.assertIn('pending', prompt)
+        (source.parent / full).write_bytes(b'changed again')
+        self.assertNotIn('recent_media', self.prompt(w))
+        copied.write_bytes(b'original')
+        self.assertIn(ref, self.prompt(w))

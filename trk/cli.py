@@ -3053,8 +3053,12 @@ def work_context(db, wid):
                 paths.append(path)
                 if len(paths) == 2:
                     break
-    if paths:
-        data['recent_media'] = paths[::-1]
+    # Check only the latest pair. Never silently substitute an older comparison.
+    verified = [p for p in reversed(paths) if media.matches_attachment(os.path.join(base, p))]
+    if len(verified) != len(paths):
+        data['media_warning'] = 'Attachment integrity check failed. Verify the sources before review.'
+    if verified:
+        data['recent_media'] = verified
     reviews = db.execute("SELECT DISTINCT status FROM approvals WHERE ws_id=? AND status IS NOT NULL ORDER BY status",
                          (wid,)).fetchall()
     if not data and not reviews:
