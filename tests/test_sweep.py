@@ -25,6 +25,25 @@ class Sweep(Ready):
             self.ok('sweep','--disable')
             self.ok('event', str(live), 'later result')
 
+    def test_review_priority_and_rank_before_limit(self):
+        # Low IDs must not crowd a later urgent review off a full report.
+        def overdue(priority, rank=None):
+            return self.ws('Review', priority=priority, queue_rank=rank, next_review='2000-01-01')
+
+        older = [overdue('P3', 1) for _ in range(22)]
+        middle = overdue('P2', 1)
+        unranked = overdue('P1')
+        later = overdue('P1', 10)
+        first = overdue('P1', 2)
+        tied = overdue('P1', 2)
+        dated = self.ws('Dated', priority='P1', queue_rank=2, target_date='2030-01-01', next_review='2000-01-01')
+        expected = [dated, first, tied, later, unranked, middle] + older[:14]
+        for args in [(), ('--enable',), ('--last',)]:
+            with self.subTest(args=args):
+                report = json.loads(self.ok('sweep', *args, '--json'))['review']
+                self.assertEqual(report['overdue_review'], expected)
+                self.assertEqual(report['missing_next_step'], expected)
+
     def test_periodic_failure_never_breaks_writer(self):
         ws = self.ws('Active')
         self.ok('sweep', '--enable')

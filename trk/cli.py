@@ -112,6 +112,7 @@ SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category
 HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 # An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
 # Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+QUEUE_ORDER_SQL = "COALESCE(priority,'P3'), queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
 OPEN_DEP_SQL = "(COALESCE(d.resolved_on,'')='' AND (d.blocked_by_ws IS NULL OR COALESCE(bw.status,'') NOT IN ('done','closed')))"
 
 
@@ -1596,7 +1597,7 @@ SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, COALESCE(w.priority
    WHERE d.ws_id=w.id AND %s),
    CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
 FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
-    order = "priority, queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
+    order = QUEUE_ORDER_SQL
     V['backlog'] = ("SELECT * FROM (" + backlog + ") ORDER BY hold IS NOT NULL, " + order, {})
     V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
 FROM (""" + backlog + ") WHERE hold IS NULL ORDER BY " + order, {})
@@ -4070,8 +4071,9 @@ def sweep_report(db):
                 group by status_text having count(*)>=3)""", ()),
     }
     review = {}
+    order = " ORDER BY " + QUEUE_ORDER_SQL + " LIMIT 20"
     for kind, (test, args) in rules.items():
-        rows = db.execute('select id from workstreams where ' + live + ' and ' + test + ' order by id limit 20', args)
+        rows = db.execute('select id from workstreams where ' + live + ' and ' + test + order, args)
         ids = [r[0] for r in rows]
         if ids:
             review[kind] = ids
