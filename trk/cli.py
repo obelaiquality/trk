@@ -1025,13 +1025,17 @@ def migrate(db):
     return cur
 
 
-def connect(create=False):
+def connect(create=False, *, readonly=False):
     if not create and not os.path.exists(db_path()):
         raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
-    db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+    if readonly:
+        import urllib.parse
+        db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=3)
+    else:
+        db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
+        db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
+                         'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
     db.row_factory = sqlite3.Row
-    db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
-                     'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
     if not create:
         if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
             raise TrkError('schema is old; run: trk init')
@@ -3091,23 +3095,23 @@ def work_context(db, wid):
 
 def work_prompt(item_id, title, sid, context=''):
     run = trk_cmd()
-    return ('Work on trk item %d: %s. %sLog progress with: %s event item:%d "<what changed>" --session %s. '
+    return ('Work on trk item %d: %s. %sLog progress with: %s event item:%d "<what changed>"%s. '
             'Mark it done with: %s done item:%d "<reason>" when the acceptance check passes.'
-            % (item_id, trunc(title, 200), context, run, item_id, sid, run, item_id))
+            % (item_id, trunc(title, 200), context, run, item_id, ' --session ' + sid if sid else '', run, item_id))
 
 
 def cmd_work(args):
-    pos, opts = parse(args, vals=('actor',), bools=('print',))
-    if len(pos) != 1:
-        raise UsageError('usage: trk work <item:N|N> [--print]')
+    pos, opts = parse(args, vals=('actor',), bools=('print', 'brief'))
+    preview = opts.get('brief', False)
+    if len(pos) != 1 or (preview and opts.get('print')):
+        raise UsageError('usage: trk work <item:N|N> [--print|--brief]')
     raw = pos[0][5:] if pos[0].startswith('item:') else pos[0]
     if not is_id(raw):
         raise UsageError('bad item id %r (use N or item:N)' % pos[0])
     import shlex, shutil, uuid
     item_id = int(raw)
     actor = opts.get('actor') or default_actor()
-    sid = str(uuid.uuid4())
-    db = connect()
+    db = connect(readonly=preview)
     try:
         it = db.execute('SELECT i.title, i.status, i.ws_id, w.repo FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id WHERE i.id=?',
                         (item_id,)).fetchone()
@@ -3115,13 +3119,17 @@ def cmd_work(args):
             raise TrkError('item %d not found' % item_id)
         if it['status'] in ('done', 'dropped'):
             raise TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (item_id, it['status'], item_id))
+        context = work_context(db, it['ws_id'])
+        if preview:
+            print(work_prompt(item_id, it['title'], None, context))
+            return
+        sid = str(uuid.uuid4())
         folder = os.getcwd()
         repo = (it['repo'] or '').strip()
         if repo[:1] == '/' or repo[:2] == '~/':
             r = os.path.expanduser(repo)
             if os.path.isdir(r):
                 folder = os.path.realpath(r)
-        context = work_context(db, it['ws_id'])
         with Tx(db):
             create_row(db, 'sessions', {'session_id': sid, 'uuid': sid, 'ws_id': it['ws_id'], 'item_id': item_id, 'link_source': 'work',
                                         'state': 'active', 'started': today(), 'last_active': today(), 'cwd': folder,
@@ -5920,7 +5928,7 @@ USAGE = """usage: trk <command> [args]
   event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
   spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--profiles FILE] [--requires TAG,...] [--json]
   session-usage [FILE|-] [--dry-run] [--json] | usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
-  work <item:N|N> [--print] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
+  work <item:N|N> [--print|--brief] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
   roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
   history <ws-id> [field] [--json] (the whole old and new value of a change the event text cut short; undo an overwrite)
   add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>

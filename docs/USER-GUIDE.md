@@ -168,7 +168,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk usage-sync [--since YYYY-MM-DD] [--dry-run] [--json]` | Read Claude Code transcripts and record tokens and cost on sessions and workstreams. |
 | `trk stats [--json]` | Row count per table and the database size. |
 | `trk spec [<ws-id>] [--json] [--validate]` | OpenSpec progress for workstreams with a local repo. Read only (see [OPENSPEC.md](OPENSPEC.md)). |
-| `trk work <item:N\|N> [--print]` | Start a Claude Code session on an item, linked by evidence. `--print` shows the command instead of running it (see [SESSIONS.md](SESSIONS.md)). |
+| `trk work <item:N\|N> [--print\|--brief]` | Start a Claude Code session on an item, linked by evidence. `--brief` prints only the worker prompt without writing to the board. `--print` creates a session and prints the launch command (see [SESSIONS.md](SESSIONS.md)). |
 | `trk sessions [--unlinked] [--limit N] [--json]` | Sessions, newest first, all of them unless `--limit` is set. `--unlinked` shows sessions with no item and no workstream, each with suggestions. The last line is `showing N of M sessions`. `--json` is a plain list. |
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |

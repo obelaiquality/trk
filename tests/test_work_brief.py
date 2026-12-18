@@ -122,3 +122,22 @@ class WorkBrief(Base):
         self.assertNotIn('recent_media', self.prompt(w))
         copied.write_bytes(b'original')
         self.assertIn(ref, self.prompt(w))
+
+    def test_brief_previews_the_prompt_without_a_session_or_event(self):
+        w = self.ws("Review export", outcome="No duplicate rows", details="Private note")
+        self.frame(w, "reference")
+        item = self.item(w, "Check the retry")
+        counts = lambda: tuple(self.q("SELECT count(*) AS n FROM " + table)[0]['n']
+                               for table in ('sessions', 'events'))
+        before = counts()
+        brief = self.ok('work', 'item:%d' % item, '--brief').strip()
+        self.assertEqual(brief, self.ok('work', str(item), '--brief').strip())
+        self.assertIn("No duplicate rows", brief)
+        self.assertIn("reference.png", brief)
+        self.assertNotIn("Private note", brief)
+        self.assertNotIn("--session", brief)
+        self.assertNotEqual(0, self.cli('work', str(item), '--brief', '--print')[0])
+        self.assertEqual(before, counts())
+        argv = shlex.split(self.ok('work', str(item), '--print'))
+        self.assertEqual(brief, argv[-1].replace(' --session ' + argv[-2], ''))
+        self.assertEqual(tuple(n + 1 for n in before), counts())
