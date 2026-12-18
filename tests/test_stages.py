@@ -50,3 +50,33 @@ class StageTests(Base):
     def test_configured_proof_still_required(self):
         self.config(done_needs_proof=True)
         self.refuse('done_needs_proof', 'set', '1', 'stage=verified', 'outcome=Test', 'status_reason=claim')
+
+    def test_validation_alias_and_board_profiles(self):
+        from trk import cli
+        self.ok('set', '1', 'stage=validation', 'waiting_on=QA')
+        before = self.row()
+        self.assertEqual('playtest', before['stage'])
+        self.assertIn('Awaiting validation', self.ok('ls', '--stage', 'validation'))
+        self.assertIn('Awaiting validation', self.ok('show', '1'))
+        self.config(stage_profile='game')
+        self.assertIn('Awaiting playtest', self.ok('ls', '--stage', 'playtest'))
+        self.config(stage_labels={'validation': 'QA sign-off', 'integration': 'PR review'})
+        self.assertIn('QA sign-off', self.ok('show', '1'))
+        db = cli.connect()
+        try:
+            labels = cli.api_board(db)['config']['stage_labels']
+            self.assertEqual('QA sign-off', labels['playtest'])
+            self.assertEqual('PR review', labels['integration'])
+        finally:
+            db.close()
+        self.assertEqual(before, self.row())
+        self.assertNotIn(1, [r['id'] for r in self.view('ready')])
+        self.refuse('outcome', 'set', '1', 'stage=verified')
+
+    def test_invalid_stage_labels(self):
+        for bad in ([], {'invalid':'QA'}, {'decision':'  '}, {'ready':'verified'},
+                    {'ready':False}, {'decision':'A\nB'}, {'validation':'QA', 'playtest':'Test'}):
+            self.config(stage_labels=bad)
+            self.refuse('stage_labels', 'ls')
+        self.config(stage_profile='other')
+        self.refuse('stage_profile', 'ls')

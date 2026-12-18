@@ -253,6 +253,31 @@ HIDE_NAMES = ('my backlog', 'due soon', 'stale', 'waiting on others', 'drafts pe
               'all workstreams', 'items', 'drafts', 'people', 'approvals', 'decisions', 'risks', 'deploys', 'timeline', 'log', 'cost')
 
 
+def stage_key(value):
+    # Keep existing SQLite constraints, historical events and API receipts stable.
+    return 'playtest' if value == 'validation' else value
+
+
+def stage_labels(data):
+    profile = data.get('stage_profile', 'software')
+    if profile not in ('software', 'game'):
+        raise TrkError('config: stage_profile must be software or game')
+    labels = dict(ready='Ready', developing='Developing', integration='Awaiting integration',
+                  playtest='Awaiting playtest' if profile == 'game' else 'Awaiting validation',
+                  decision='Awaiting decision', verified='Verified')
+    custom = data.get('stage_labels', {})
+    if not isinstance(custom, dict) or ('validation' in custom and 'playtest' in custom):
+        raise TrkError('config: stage_labels must map each stage to one label')
+    for key, label in custom.items():
+        if (stage_key(key) not in labels or not isinstance(label, str) or not label.isprintable()
+                or not 1 <= len(label.strip()) <= 40):
+            raise TrkError('config: stage_labels needs known stages and printable labels of 1 to 40 characters')
+        labels[stage_key(key)] = label.strip()
+    if len({v.casefold() for v in labels.values()} | {'no stage'}) != len(labels) + 1:
+        raise TrkError('config: stage_labels must be distinct from each other and No stage')
+    return labels
+
+
 def config():
     """Merged config: defaults, then the optional JSON file. Cached per (path, mtime)."""
     path = config_path()
@@ -272,13 +297,13 @@ def config():
             raise TrkError('config: cannot read %s: %s' % (path, e))
         if not isinstance(data, dict):
             raise TrkError('config: %s must hold a JSON object' % path)
-    known = {'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
+    known = {'stage_profile', 'stage_labels', 'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'due_group_min',
              'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
-    cfg = {'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
+    cfg = {'stage_labels': stage_labels(data), 'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
@@ -286,6 +311,8 @@ def config():
            'roa_hour_value': 100.0, 'roa_budget_hours': 20.0, 'roa_hurdle': 1.0, 'source_defs': [], 'done_needs_proof': False, 'due_group_min': 0, 'media_dirs': {}, 'hide': [], 'story_required': False, 'parts': [], 'part_words': {}, 'part_groups': {},
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
+        if k in ('stage_profile', 'stage_labels'):
+            continue
         if k == 'check_days':
             kinds = ['default'] + ENUMS[('refs', 'kind')]
             if not isinstance(v, dict) or any(x not in kinds for x in v) or not all(
@@ -1150,6 +1177,8 @@ def clean_fields(db, table, fields, allow=()):
             raise TrkError(unknown_field_msg(k, table, cs))
         if k in READONLY or (k in ('id',) and k not in allow):
             raise TrkError('field %r cannot be set' % k)
+        if table == 'workstreams' and k == 'stage':
+            v = stage_key(v)
         out[k] = coerce(table, k, cs[k], v)
     return out
 
@@ -4012,21 +4041,23 @@ def cmd_ls(args):
         p.append(opts['pri'])
     if 'stage' in opts:
         where.append('w.stage=?')
-        p.append(opts['stage'])
+        p.append(stage_key(opts['stage']))
     rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.stage,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
                       'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
     deps = open_dependencies(db)
     if opts.get('json'):
         return jprint([dict(r, blocked_by=deps.get(r['id'], [])) for r in rows])
     tty = sys.stdout.isatty()
-    print('%3s %-2s   %-52s %-11s %-18s %s' % ('id', 'pr', 'title', 'status', 'waiting on', 'last'))
+    labels = config()['stage_labels']
+    width = max([11] + [len(labels[r['stage']]) for r in rows if r['stage']])
+    print('%3s %-2s   %-52s %-*s %-18s %s' % ('id', 'pr', 'title', width, 'status', 'waiting on', 'last'))
     for r in rows:
         dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
         title = trunc(r['title'], 52)
         if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
             tag = ' [dep %d]' % len(deps[r['id']])
             title = trunc(r['title'], 52 - len(tag)) + tag
-        print('%3d %-2s %s %-52s %-11s %-18s %s' % (r['id'], plain(r['priority']), dot, title, plain(r['stage'] or r['status']),
+        print('%3d %-2s %s %-52s %-*s %-18s %s' % (r['id'], plain(r['priority']), dot, title, width, plain(labels.get(r['stage'], r['status'])),
                                                   trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
 
 
@@ -4055,6 +4086,8 @@ def cmd_show(args):
     w = d['workstream']
     print('#%d %s' % (w['id'], plain(w['title'])))
     for k, v in w.items():
+        if k == 'stage' and v:
+            v = config()['stage_labels'][v]
         if v not in (None, '') and k not in ('id', 'title', 'details'):
             print('  %-14s %s' % (k, trunc(v, 220)))
     if w.get('details'):
@@ -4817,6 +4850,7 @@ def api_board(db):
             'views': {v: len(run_view(db, v)) for v in vnames}, 'generated_at': now_ts(), 'needs_cut': add_workdays(2),
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
             'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
+                           **({'stage_labels': cfg['stage_labels']} if cfg['stage_labels'] != stage_labels({}) else {}),
                            **({'hide': cfg['hide']} if cfg['hide'] else {}))}
 
 

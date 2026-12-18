@@ -29,6 +29,11 @@ test('Stage groups separate ready, active and held work without dropping legacy 
     S.ws.set(i+1,{id:i+1,title:'Example',category:'now',stage,status: i===1 || i===3 || i===4 ? 'waiting':'in_progress'});
   }
   const cols = list.boardCols(list.viewModel('all'));
-  assert.deepEqual(cols.map(c=>c.label),['Ready','Developing','Awaiting integration','Awaiting playtest','Awaiting decision','No stage']);
+  assert.deepEqual(cols.map(c=>c.label),['Ready','Developing','Awaiting integration','Awaiting validation','Awaiting decision','No stage']);
   assert.deepEqual(cols.map(c=>c.list[0].id),[3,6,4,2,5,1]);
+  state.applyConfig({stage_labels:{playtest:'Awaiting playtest',integration:'Code review'}});
+  const labels = () => list.boardCols(list.viewModel('all')).map(c=>c.label);
+  assert.deepEqual(labels().slice(2,4),['Code review','Awaiting playtest']);
+  state.applyConfig({});
+  assert.deepEqual(labels().slice(2,4),['Awaiting integration','Awaiting validation']);
 });

@@ -17,6 +17,9 @@ export function applyConfig(c) {
   c = c || {};
   CFG.me = (c.me && String(c.me)) || 'me';
   CFG.product_name = (c.product_name && String(c.product_name)) || 'Orchestrator';
+  for (const [key, label] of Object.entries(DEFAULT_STAGES)) {
+    STAGES[key] = c.stage_labels?.[key] || label;
+  }
   CFG.hide = new Set(Array.isArray(c.hide) ? c.hide.map(String) : []);
   CATS.splice(0, CATS.length, ...(Array.isArray(c.categories) && c.categories.length ? c.categories.map(String) : DEFAULT_CATS));
 }
@@ -291,7 +294,8 @@ export function refreshFiles() {
   }
 }
 
-export const STAGES = {
+const DEFAULT_STAGES = {
   ready: 'Ready', developing: 'Developing', integration: 'Awaiting integration',
-  playtest: 'Awaiting playtest', decision: 'Awaiting decision', verified: 'Verified'
+  playtest: 'Awaiting validation', decision: 'Awaiting decision', verified: 'Verified'
 };
+export const STAGES = { ...DEFAULT_STAGES };
