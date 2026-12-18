@@ -1,6 +1,6 @@
 # Board maintenance
 
-Run `trk sweep` for a read-only review. Each group shows up to 20 workstream IDs in priority order, with P1 first. Within a priority, ranked work comes first in queue order. Earlier target dates break ties, followed by undated work. Lower IDs break remaining ties. Use `trk show ID` to check the current evidence. A review date means the work needs a check. It does not grant approval.
+Run `trk sweep` for a read-only review. Each group shows up to 20 workstream IDs. Overdue reviews follow the backlog order. Ready work comes before holds, including dependencies and shared waits. Each set follows priority order, with P1 first. Within a priority, ranked work comes first in queue order. Earlier target dates break ties, followed by undated work. Lower IDs break remaining ties. Use `trk show ID` to check the current evidence. A review date means the work needs a check. It does not grant approval.
 
 | Command | Effect |
 |---|---|

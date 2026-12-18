@@ -1548,6 +1548,20 @@ def recheck_approvals(db):
 REVIEW_DAYS = 7  # review_rows: a row idle, or with the same next_step, for longer than this needs a row check
 
 
+# Share hold eligibility and ordering between the backlog, ready queue and overdue sweep. Holds keep their rank.
+BACKLOG_SQL = """
+SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
+ w.target_date, w.next_step, w.next_review, w.category, w.owner,
+ COALESCE(NULLIF(trim(w.waiting_on),''), (
+   SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
+          d.blocked_by_person, 'dependency'), ', ')
+   FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
+   WHERE d.ws_id=w.id AND %s),
+   CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
+FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
+BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
+
+
 def views(db=None):
     cut = add_workdays(2)
     stale_cut = add_days(-3)
@@ -1660,21 +1674,9 @@ SELECT * FROM (
  LEFT JOIN (SELECT ref_id, max(ts) AS last_checked FROM checks GROUP BY ref_id) x ON x.ref_id=r.id
  WHERE NOT %s AND r.state NOT IN ('done','cancelled') AND (x.last_checked IS NULL OR x.last_checked < %s)
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
-    # One ordering for builders, the board and printed copies. Holds keep their rank.
-    backlog = """
-SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w.priority,'P3') AS priority, w.queue_rank,
- w.target_date, w.next_step, w.next_review, w.category, w.owner,
- COALESCE(NULLIF(trim(w.waiting_on),''), (
-   SELECT group_concat(COALESCE('#' || d.blocked_by_ws, NULLIF(d.blocked_by_text,''),
-          d.blocked_by_person, 'dependency'), ', ')
-   FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
-   WHERE d.ws_id=w.id AND %s),
-   CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
-FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
-    order = QUEUE_ORDER_SQL
-    V['backlog'] = ("SELECT * FROM (" + backlog + ") ORDER BY hold IS NOT NULL, " + order, {})
+    V['backlog'] = ("SELECT * FROM (" + BACKLOG_SQL + ") ORDER BY " + BACKLOG_ORDER_SQL, {})
     V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
-FROM (""" + backlog + ") WHERE hold IS NULL ORDER BY " + order, {})
+FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL ORDER BY " + QUEUE_ORDER_SQL, {})
     # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
     V['unclear'] = ("""
 SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
@@ -4186,7 +4188,6 @@ def sweep_report(db):
     """P648. Only ids, no event text, file reads or global backlog mutations."""
     live = "coalesce(parked,0)=0 and status not in ('done','closed','parked')"
     rules = {
-        'overdue_review': ("next_review < ? and next_review <> ''", (today(),)),
         'missing_next_step': ("status='in_progress' and trim(coalesce(next_step,''))=''", ()),
         'missing_wait': ("status='waiting' and trim(coalesce(waiting_on,''))=''", ()),
         'inactive_dependency': ("""id in (select d.ws_id from dependencies d join workstreams b
@@ -4196,6 +4197,11 @@ def sweep_report(db):
                 group by status_text having count(*)>=3)""", ()),
     }
     review = {}
+    overdue = db.execute("SELECT id FROM (" + BACKLOG_SQL + ") WHERE next_review < ? AND next_review <> '' "
+                         "ORDER BY " + BACKLOG_ORDER_SQL + " LIMIT 20", (today(),))
+    ids = [r[0] for r in overdue]
+    if ids:
+        review['overdue_review'] = ids
     order = " ORDER BY " + QUEUE_ORDER_SQL + " LIMIT 20"
     for kind, (test, args) in rules.items():
         rows = db.execute('select id from workstreams where ' + live + ' and ' + test + order, args)
