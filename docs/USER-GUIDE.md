@@ -186,6 +186,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk fact show <id> [--json]` | One fact with the chain of facts it replaced. |
 | `trk facts ["<part>"] [--all] [--json]` | The current facts by part, newest first. `--all` adds the replaced and retired facts, marked. |
 | `trk search "<text>" [--limit N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
+| `trk play [<id>] [--all] [--json]` | The playtest cards, or one card. `play new "<build>" [start=..] [intro=..]`, `play ask <id> "<question>?" rows=ID,ID [place=..] [look=..] [picture=..] [options=A\|B\|C] [want=..] [at=N]`, `play drop <question>`, `play ready <id>`, `play answer <question> <option> words=".." [player=P1]`, `play finish <id>`, `play reopen <id>`, `play gaps`. See `docs/PLAYTESTS.md`. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
@@ -296,6 +297,10 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
 
 Values are checked when you write, so a typo in `category=` fails with the list of allowed values. Existing rows are not rewritten if you change the lists. An unknown key, a wrong type or an unreadable file stops the command with a clear error.
+
+## Playtest card
+
+A playtest card is a short list of questions about one build, for a game ("Playtest") or for software ("Acceptance check", set `stage_profile` to `software`). Rows that wait at the stage `playtest` are the ones it moves. Write the card with `trk play new` and `trk play ask`, mark it `ready`, and the player answers on the page `#/play` (the sidebar shows it when a card exists). Press `Finish`, or run `trk play finish <id>`: each answered row gets one event, and rows at `playtest` move to `ready`. The answer you hope for (`want`) stays hidden until the card is done. The row panel shows a row's questions and answers. Read `docs/PLAYTESTS.md` for the flow, how to write a good question and how several players are shown.
 
 ## Today
 

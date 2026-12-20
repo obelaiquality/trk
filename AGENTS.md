@@ -33,7 +33,7 @@ If you use TRK to manage work, run `trk doctor` first. Use `./bin/trk` if you wo
 - Record direct source checks with `trk check`. Record user corrections with `trk miss`.
 - Update the status and next step when you record a result. Do not mark incomplete work as done.
 - Do not resume parked work without user approval.
-- Read [facts](docs/FACTS.md) and [OpenSpec](docs/OPENSPEC.md) for the related procedures.
+- Read [facts](docs/FACTS.md), [OpenSpec](docs/OPENSPEC.md) and [playtest cards](docs/PLAYTESTS.md) for the related procedures.
 
 ## Approval and safety
 

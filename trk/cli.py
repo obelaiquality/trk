@@ -4858,7 +4858,7 @@ PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 @media(prefers-color-scheme:dark){body{background:#111;color:#ddd}code{background:#333}}</style></head><body>
 <h1>trk</h1><p>The UI (trk/ui/index.html) was not found. The API is live:</p><ul>
 <li><code>GET /api/board</code></li><li><code>GET /api/ws/&lt;id&gt;</code></li><li><code>GET /api/views/&lt;name&gt;</code></li>
-<li><code>GET /api/search?q=</code></li><li><code>GET /api/facts[?part=]</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
+<li><code>GET /api/search?q=</code></li><li><code>GET /api/facts[?part=]</code></li><li><code>GET /api/play[/ID]</code>, <code>POST /api/play/answers</code>, <code>PATCH /api/play/ID</code></li><li><code>GET /api/stream</code> (server-sent events)</li>
 <li><code>PATCH /api/ws/&lt;id&gt;</code>, <code>POST /api/ws</code></li><li><code>POST /api/items</code>, <code>PATCH /api/items/&lt;id&gt;</code></li>
 <li><code>POST /api/events</code></li><li><code>GET /api/suggestions</code>, <code>PATCH /api/suggestions/&lt;id&gt;</code>, <code>POST /api/tick</code></li>
 <li><code>GET /api/roa</code>, <code>POST /api/roa/learn</code></li><li><code>GET /api/sessions?unlinked=1</code>, <code>PATCH /api/sessions/&lt;id&gt;</code></li><li><code>PATCH /api/category-icons</code></li><li><code>POST /api/messages</code>, <code>PATCH /api/messages/&lt;id&gt;</code></li></ul>
