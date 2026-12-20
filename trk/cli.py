@@ -2,7 +2,7 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import re, sqlite3, sys, json, os, time, contextlib
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -62,6 +62,8 @@ ENUMS = {
     ('misses', 'type'): ['already_done', 'missed_reply', 'stale_state', 'wrong_person', 'wrong_fact', 'other'],
     ('misses', 'caught_by'): ['user', 'check'],
     ('facts', 'kind'): ['decided', 'learned', 'dropped'],
+    ('playtests', 'status'): ['draft', 'ready', 'done'],
+    ('play_answers', 'via'): ['ui', 'relay'],
 }
 # Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
 # a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
@@ -303,7 +305,7 @@ def config():
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
-    cfg = {'stage_labels': stage_labels(data), 'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
+    cfg = {'stage_labels': stage_labels(data), 'stage_profile': data.get('stage_profile', 'software'), 'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
            'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
@@ -1004,8 +1006,29 @@ def ddl_v13(db):
         db.execute('ALTER TABLE workstreams ADD COLUMN stage TEXT CHECK(stage IS NULL OR %s)' % pairs)
 
 
+def ddl_v14(db):
+    """v14: playtests (docs/PLAYTESTS.md): one card of at most 7 questions about one build, the rows that wait for each answer,
+    and the answers. `report` holds what finish did, as JSON. Written only by trk/play.py. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    db.execute("""CREATE TABLE IF NOT EXISTS playtests(
+ id INTEGER PRIMARY KEY, ts %s, build TEXT NOT NULL, start TEXT, intro TEXT,
+ status TEXT NOT NULL DEFAULT 'draft' %s, ready_at TEXT, done_at TEXT, report TEXT, actor TEXT)""" % (ts, chk('playtests', 'status')))
+    db.execute("""CREATE TABLE IF NOT EXISTS play_questions(
+ id INTEGER PRIMARY KEY, play_id INTEGER NOT NULL REFERENCES playtests(id), pos INTEGER NOT NULL, place TEXT,
+ ask TEXT NOT NULL, look TEXT, picture TEXT, options TEXT NOT NULL DEFAULT '["Yes","No"]', want TEXT)""")
+    db.execute('CREATE INDEX IF NOT EXISTS ix_play_q_play ON play_questions(play_id, pos)')
+    db.execute("""CREATE TABLE IF NOT EXISTS play_question_rows(
+ question_id INTEGER NOT NULL REFERENCES play_questions(id), ws_id INTEGER NOT NULL REFERENCES workstreams(id),
+ PRIMARY KEY(question_id, ws_id))""")
+    db.execute('CREATE INDEX IF NOT EXISTS ix_play_qr_ws ON play_question_rows(ws_id)')
+    db.execute("""CREATE TABLE IF NOT EXISTS play_answers(
+ id INTEGER PRIMARY KEY, ts %s, question_id INTEGER NOT NULL REFERENCES play_questions(id), player TEXT NOT NULL DEFAULT 'me',
+ answer TEXT NOT NULL, words TEXT, actor TEXT, via TEXT NOT NULL DEFAULT 'ui' %s)""" % (ts, chk('play_answers', 'via')))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_play_a_q ON play_answers(question_id, id)')
+
+
 MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
-              11: ddl_v11, 12: ddl_v12, 13: ddl_v13}
+              11: ddl_v11, 12: ddl_v12, 13: ddl_v13, 14: ddl_v14}
 
 
 def migrate(db):
@@ -1441,8 +1464,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True, proof=Tr
 TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders': 'id', 'approvals': 'id', 'refs': 'id',
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
-# written only by trk check, ingest evidence with via and trk miss: not in TABLES, so trk add and trk set cannot reach them
-LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id'}
+# written only by trk check, ingest evidence with via, trk miss, trk fact and trk play (never TABLES, so trk set and trk add cannot reach them): not in TABLES, so trk add and trk set cannot reach them
+LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'play_questions': 'id', 'play_answers': 'id'}
 
 
 def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
@@ -2735,7 +2758,7 @@ def cmd_doctor(args):
 
 
 WDAY = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
-TODAY_TIERS = ('overdue', 'due today', 'blocked on me', 'ready draft', 'reply owed')
+TODAY_TIERS = ('overdue', 'due today', 'blocked on me', 'ready draft', 'reply owed', 'ready card')
 
 
 def long_date(d):
@@ -2804,6 +2827,15 @@ def today_actions(db, today_s, limit=7):
                      dict(ref='msg:%d' % m['id'], ws_id=m['ws_id'], title=(m['subject'] or '').strip() or 'to %s' % who,
                           verb='Send' if sent else 'Review',
                           why='approved, not sent, to %s' % who if sent else 'draft, not reviewed, to %s' % who)))
+    from trk import play
+    verb = 'Play' if config().get('stage_profile') == 'game' else 'Check'
+    for c in play.today_cards(db):
+        if c['questions']:
+            cand.append((5, 0, 'P3', '', c['id'], ('play', c['id']), dict(ref='play:%d' % c['id'], ws_id=None, title=c['build'], verb=verb,
+                         why='%d question%s (%d row%s wait)' % (c['questions'], '' if c['questions'] == 1 else 's', c['rows'], '' if c['rows'] == 1 else 's'))))
+        else:
+            cand.append((5, 1, 'P3', '', c['id'], ('play', c['id']), dict(ref='play:%d' % c['id'], ws_id=None, title=c['build'], verb='Finish',
+                         why='every question has an answer')))
     cand.sort(key=lambda c: (c[0], c[1], c[2], c[3] == '', c[3], c[4]))
     seen, actions = set(), []
     for c in cand:
@@ -2975,6 +3007,10 @@ def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
     if len(rows) > MAX_LIVE and busy * 2 > len(rows):
         add('too_many_in_progress', 'board', None, '%d of %d live workstreams are in progress: which really move this week? Set the others to waiting or park them'
             % (busy, len(rows)))
+    from trk import play
+    gap = play.gaps(db)
+    if gap:
+        add('play_gap', 'board', None, '%d row%s wait for play and no open card asks about %s: trk play gaps' % (len(gap), '' if len(gap) == 1 else 's', 'it' if len(gap) == 1 else 'them'))
     from trk import facts
     for part, n in facts.crowded_parts(db):
         add('crowded_part', 'part %s' % part, None, 'part %s has %d current facts: merge some, or split the part' % (part, n))
@@ -4889,7 +4925,8 @@ def api_board(db):
             'category_icons': cat_icons, 'last_tick': notes.get('last_tick'), 'tick_schedule': notes.get('tick_schedule'),
             'config': dict({'me': who, 'product_name': cfg['product_name'], 'categories': cfg['categories']},
                            **({'stage_labels': cfg['stage_labels']} if cfg['stage_labels'] != stage_labels({}) else {}),
-                           **({'hide': cfg['hide']} if cfg['hide'] else {}))}
+                           **({'hide': cfg['hide']} if cfg['hide'] else {}),
+                           **({'play_word': 'Playtest'} if cfg['stage_profile'] == 'game' else {}))}
 
 
 def api_ws(db, wid):
@@ -4916,7 +4953,8 @@ def api_ws(db, wid):
             'risks': q('SELECT * FROM risks WHERE ws_id=? ORDER BY id'),
             'commitments': q('SELECT * FROM commitments WHERE ws_id=? ORDER BY id'),
             'sessions': q('SELECT * FROM sessions WHERE ws_id=? ORDER BY last_active DESC'),
-            'events': q('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 50')}
+            'events': q('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 50'),
+            'play': __import__('trk.play', fromlist=['x']).for_ws(db, wid)}
 
 
 LIST_TABLES = {
@@ -5336,6 +5374,13 @@ def serve(port, open_browser=False):
                         if code != 200:
                             return self.err(code, txt)
                         return self.jsend(200, {'path': urllib.parse.parse_qs(u.query)['path'][0], 'text': txt})
+                    if path == '/api/play' or path.startswith('/api/play/'):
+                        from trk import play
+                        rid = path[10:]
+                        if not rid:
+                            return self.jsend(200, play.api_list(db))
+                        d = play.api_card(db, int(rid)) if is_id(rid) else None
+                        return self.jsend(200, d) if d else self.err(404, 'card not found')
                     if path == '/api/facts':
                         from trk import facts
                         return self.jsend(200, facts.api_facts(db, urllib.parse.parse_qs(u.query)))
@@ -5506,6 +5551,14 @@ def serve(port, open_browser=False):
                 with Tx(db):
                     update_row(db, t, int(rid), data, A)
                 return self.jsend(200, dict(db.execute('SELECT * FROM %s WHERE id=?' % t, (int(rid),)).fetchone()))
+            if res == 'play' and m == 'POST' and rid == 'answers' and len(parts) == 3:
+                from trk import play
+                return self.jsend(201, play.api_answer(db, data, A))
+            if res == 'play' and m == 'PATCH' and rid and is_id(rid) and len(parts) == 3:
+                from trk import play
+                if not db.execute('SELECT 1 FROM playtests WHERE id=?', (int(rid),)).fetchone():
+                    return self.err(404, 'card not found')
+                return self.jsend(200, play.api_patch(db, int(rid), data, A))
             if res == 'roa' and m == 'POST' and rid == 'learn':
                 return self.jsend(200, post_roa_learn(db, data, A))
             if res == 'tick' and m == 'POST' and rid is None:
@@ -5545,7 +5598,7 @@ def serve(port, open_browser=False):
                     if data.get('ws_id'):
                         db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), data['ws_id']))
                 return self.jsend(201, dict(db.execute('SELECT * FROM events WHERE id=?', (eid,)).fetchone()))
-            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'decisions', 'sessions', 'category-icons', 'tick', 'roa') else 404,
+            self.err(405 if res in ('ws', 'items', 'messages', 'events', 'suggestions', 'decisions', 'sessions', 'category-icons', 'tick', 'roa', 'play') else 404,
                      'no such write endpoint')
 
         do_POST = write
@@ -5936,6 +5989,8 @@ USAGE = """usage: trk <command> [args]
   miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
   fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]
   fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
+  play [<id> [--all] [--json]] | play new "<build>" [start=..] [intro=..] | play ask <id> "<question>" rows=12,15 [place=..] [look=..] [picture=FILE] [options="A|B"] [want=..] [at=N]
+  play drop <question> | play ready|finish|reopen <id> | play answer <question> "<option>" words="<exact words>" [player=P1] | play gaps [--json] (one card of up to 7 questions about one build: docs/PLAYTESTS.md)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
@@ -5951,7 +6006,8 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'today': cmd_today, 'lint': cmd_lint, 'nudge': cmd_nudge, 'attach': cmd_attach, 'check': cmd_check, 'miss': cmd_miss, 'misses': cmd_misses,
             'dupes': lambda a: __import__('trk.facts', fromlist=['x']).cmd_dupes(a),
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
-            'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a)}
+            'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
+            'play': lambda a: __import__('trk.play', fromlist=['x']).cmd_play(a)}
 
 
 def main(argv=None):

@@ -1582,7 +1582,7 @@ class TestHttp(Base):
         s, _, b = self.get('/api/ws/1')
         self.assertEqual(s, 200)
         self.assertEqual(b['workstream']['id'], 1)
-        self.assertEqual(sorted(b), ['approvals', 'commitments', 'decisions', 'dependencies', 'deploys', 'events', 'items', 'messages', 'risks',
+        self.assertEqual(sorted(b), ['approvals', 'commitments', 'decisions', 'dependencies', 'deploys', 'events', 'items', 'messages', 'play', 'risks',
                                      'sessions', 'spec', 'stakeholders', 'workstream'])
         self.assertEqual(len(b['deploys']), 1)
         self.assertEqual(b['items'][0]['title'], 'An item')
