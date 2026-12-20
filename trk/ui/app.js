@@ -10,6 +10,7 @@ import { answerText, splitOptions } from './js/story.js';
 import { initMedia, openPicture } from './js/media.js';
 import { noteHref, overviewResultsHtml } from './js/notes.js';
 const notesResults = () => overviewResultsHtml(S.notes.parts, S.notes.groups, S.noteFilter);
+import { mine, finishLine } from './js/play.js';
 import { createRenew } from './js/renew.js';
 import { HIDDEN_KINDS, historySplit } from './js/timeline.js';
 
@@ -39,6 +40,7 @@ function parseHash() {
   let name = segs[0] || 'view', arg = segs[1] ?? null;
   if (name === 'view' && !arg) arg = 'needs_me';
   if (name === 'ws') arg = Number(arg);
+  if (name === 'play' && arg) arg = Number(arg) || null;
   if (name === 'notes' && arg) { try { arg = decodeURIComponent(arg); } catch { /* keep the raw text */ } }
   S.fact = Number(p.get('fact')) || null;
   S.route = { name, arg }; if (p.get('mode') === 'board' || p.get('mode') === 'list') S.mode = p.get('mode'); S.peek = Number(p.get('peek')) || null; S.q = p.get('q') || ''; S.group = p.get('group') || null;
@@ -66,6 +68,7 @@ async function afterRoute() {
   if (S.loaded && isAggregate(S.route.name)) { await loadAggregate(S.route.name); renderAll(); }
   if (S.loaded && S.route.name === 'cost') loadCost();
   if (S.loaded && S.route.name === 'notes') await loadNotes();
+  if (S.loaded && S.route.name === 'play') await loadPlay();
 }
 async function loadUnlinked() { try { S.unlinked = await get('/api/sessions?unlinked=1'); } catch { /* the note is optional */ } }
 async function loadTimeline(id) { try { S.tl.set(id, await get(`/api/events?ws=${Number(id)}&limit=1000`)); } catch { /* the timeline shows a skeleton until the next refresh */ } }
@@ -83,6 +86,14 @@ async function loadNotes() {
   try { N.data = await get('/api/facts?part=' + encodeURIComponent(part)); N.err = null; } catch (e) { N.data = null; N.err = e.message; }
   renderAll();
 }
+// the playtest card on the page. The open question and the typed words live in S.play, so a refresh never closes or empties them.
+async function loadPlay() {
+  const P = S.play; const id = S.route.name === 'play' ? S.route.arg : null;
+  if (!id) { renderAll(); return; }
+  try { P.card = await get('/api/play/' + id); P.err = null; } catch (e) { P.card = null; P.err = e.message; }
+  if (P.card && P.openFor !== P.card.id) { P.openFor = P.card.id; P.open = (P.card.questions.find((q) => !q.answers.length) || {}).id ?? null; P.draft.clear(); P.pending.clear(); P.saved = null; }
+  renderAll();
+}
 async function loadCost() { try { S.costRows = await get('/api/views/cost_by_ws'); renderAll(); } catch { S.costRows = null; } }
 
 // ------------------------------------------------------------------ data
@@ -92,7 +103,8 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [board, roa, notes] = await Promise.all([get('/api/board'), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null)]);
+    const [board, roa, notes, play] = await Promise.all([get('/api/board'), get('/api/roa').catch(() => null), get('/api/facts').catch(() => null), get('/api/play').catch(() => null)]);
+    if (play) S.play.list = play;
     applyConfig(board.config);
     const names = refreshViews(S.route);
     const rows = await Promise.all(names.map(n => get('/api/views/' + n).catch(() => S.viewRows[n] || [])));
@@ -105,6 +117,7 @@ async function refresh() {
     if (id && S.ws.has(id)) jobs.push(get('/api/ws/' + id).then((d) => S.details.set(id, d)).catch(() => {}), loadUnlinked(), loadTimeline(id));
     if (isAggregate(S.route.name)) jobs.push(loadAggregate(S.route.name));
     if (S.route.name === 'notes') jobs.push(loadNotes());
+    if (S.route.name === 'play') jobs.push(loadPlay());
     refreshFiles();
     if (S.route.name === 'cost') jobs.push(get('/api/views/cost_by_ws').then((r) => { S.costRows = r; }).catch(() => {}));
     await Promise.all(jobs);
@@ -315,6 +328,52 @@ async function linkSession(sid, itemId, wsId) {
   try { await write('PATCH', '/api/sessions/' + encodeURIComponent(sid), itemId != null ? { item_id: itemId } : { ws_id: wsId }); await loadUnlinked(); await afterWrite(wsId); toast(itemId != null ? `Linked the session to item ${itemId}` : 'Linked the session to this workstream'); }
   catch (e) { toast(`The session was not linked. ${e.message}.`, { error: true }); }
 }
+// ------------------------------------------------------------------ the playtest card
+// Writes run one after another, so words saved on blur and an option clicked at once cannot overtake each other.
+const playQueue = (fn) => { const P = S.play; P.chain = P.chain.then(fn, fn); return P.chain; };
+const playQ = (qid) => S.play.card && S.play.card.questions.find((q) => q.id === qid);
+function playAnswer(qid, value, wordsIn) {
+  const P = S.play; P.pending.set(qid, value); P.saved = null; renderAll();
+  return playQueue(async () => {
+    const words = wordsIn ?? (P.draft.has(qid) ? P.draft.get(qid) : (mine(playQ(qid) || { answers: [] }) || {}).words || '');
+    try {
+      P.card = await write('POST', '/api/play/answers', { question_id: qid, answer: value, words });
+      P.pending.delete(qid); if (P.draft.get(qid) === words) P.draft.delete(qid); P.saved = qid;
+      get('/api/play').then((l) => { S.play.list = l; renderSidebar(); }).catch(() => {});
+    } catch (e) {
+      P.pending.delete(qid); toast(`The answer did not save. ${e.message}. Your words are kept. Try again.`, { error: true });
+    }
+    renderAll();
+  });
+}
+function playWords(ta) {
+  const P = S.play; const qid = Number(ta.dataset.q); const q = playQ(qid); if (!q) return Promise.resolve();
+  P.draft.set(qid, ta.value);
+  const value = P.pending.get(qid) ?? (mine(q) || {}).answer;
+  if (!value) return Promise.resolve();  // no option yet: the words wait in the box until one is chosen
+  if (ta.value === ((mine(q) || {}).words || '')) { P.draft.delete(qid); return Promise.resolve(); }
+  return playAnswer(qid, value, ta.value);
+}
+async function playNext(qid) {
+  const P = S.play; const ta = document.getElementById('pc-w-' + qid);
+  if (ta) { if (ta.value.trim() && !P.pending.get(qid) && !(mine(playQ(qid)) || {}).answer) { toast('Choose an answer to save these words.', { error: true }); return; } await playWords(ta); }
+  await P.chain;
+  const qs = P.card.questions; const i = qs.findIndex((q) => q.id === qid);
+  P.open = i + 1 < qs.length ? qs[i + 1].id : null; P.saved = null; renderAll();
+  if (P.open == null) document.querySelector('.pc-fin')?.focus(); else document.getElementById('pc-w-' + P.open)?.closest('.pc-q')?.scrollIntoView({ block: 'nearest' });
+}
+async function playFinish() {
+  const P = S.play; const ta = document.activeElement; if (ta && ta.matches && ta.matches('textarea[data-play-words]')) await playWords(ta);
+  await P.chain;
+  try { const d = await write('PATCH', '/api/play/' + P.card.id, { status: 'done' }); P.card = d; P.open = null; const r = d.finished || {}; toast(`${r.moved.length} moved on, ${r.event_only.length} with a note only, ${r.unanswered} questions had no answer`); get('/api/play').then((l) => { S.play.list = l; }).catch(() => {}); refresh(); }
+  catch (e) { toast(`The card did not finish. ${e.message}.`, { error: true }); }
+  renderAll();
+}
+async function playReopen() {
+  const P = S.play;
+  try { P.card = await write('PATCH', '/api/play/' + P.card.id, { status: 'ready' }); P.openFor = null; await loadPlay(); toast('The card is open again'); refresh(); }
+  catch (e) { toast(`The card did not open. ${e.message}.`, { error: true }); }
+}
 const copyLink = () => { const id = ctxWs(); if (id) copyText(`${location.origin}/#/ws/${id}`, `Copied the link to #${id}`); };
 
 // ------------------------------------------------------------------ selection, panel, filter
@@ -461,6 +520,10 @@ function onKey(e) {
     return;
   }
   if (S.layer) { if (e.key === 'Escape') { e.preventDefault(); closeLayer(); } return; }
+  if (t && t.matches && t.matches('.pc-opt') && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const all = [...t.parentElement.querySelectorAll('.pc-opt')]; const at = all.indexOf(t);
+    e.preventDefault(); all[(at + (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1) + all.length) % all.length].focus(); return;
+  }
   if (isTyping(t)) { if (e.key === 'Escape' && t.matches('.ptitle')) { renderAll(); } return; }
   if (e.key === 'Escape') { if (!S.peek && !S.q && !S.filterOpen && !S.picked.size && isListRoute()) return; e.preventDefault(); escape(); }
   else if (e.key === 'Enter' && t && t.matches) {
@@ -549,6 +612,11 @@ function onClick(e) {
     case 'pick': S.zone = 'panel'; editField(a.dataset.field === 'last' ? 'status' : a.dataset.field, a); break;
     case 'title': startTitleEdit(a); break;
     case 'lightbox': openPicture(a); break;
+    case 'play-open': S.play.open = Number(a.dataset.q); S.play.saved = null; renderAll(); document.getElementById('pc-w-' + S.play.open)?.closest('.pc-q')?.scrollIntoView({ block: 'nearest' }); break;
+    case 'play-opt': playAnswer(Number(a.dataset.q), a.dataset.v); break;
+    case 'play-next': playNext(Number(a.dataset.q)); break;
+    case 'play-finish': playFinish(); break;
+    case 'play-reopen': playReopen(); break;
     case 'unclear': { const ws = ctxWs(); askText(a, 'Not clear', 'What do you not follow?', (v) => addNote(ws, 'Not clear: ' + v)); break; }
     case 'cleared': addNote(ctxWs(), 'cleared: ' + a.dataset.text); break;
     case 'answer': answer(id, a.dataset.i == null ? null : Number(a.dataset.i)); break;
@@ -717,6 +785,8 @@ function boot() {
   parseHash();
   document.addEventListener('keydown', onKey);
   document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea.grow')) autoGrow(e.target); if (e.target.dataset && e.target.dataset.enter === 'answer') S.answerText.set(Number(e.target.dataset.id), e.target.value); if (e.target.id === 'n-filter') { S.noteFilter = e.target.value; const r = $('#n-results'); if (r) r.innerHTML = notesResults(); } if (e.target.id === 'next-input') { const h = $('#next-hint'); if (h) h.innerHTML = nextHintHtml(e.target.value); } });
+  document.addEventListener('input', (e) => { const t = e.target; if (t && t.matches && t.matches('textarea[data-play-words]')) S.play.draft.set(Number(t.dataset.q), t.value); });
+  document.addEventListener('focusout', (e) => { const t = e.target; if (t && t.matches && t.matches('textarea[data-play-words]')) playWords(t); });
   document.addEventListener('change', (e) => { const f = e.target.dataset && e.target.dataset.tl; if (f === 'actor' || f === 'kind') { S[f === 'actor' ? 'tlActor' : 'tlKind'] = e.target.value; renderAll(); } });
   document.addEventListener('mousedown', (e) => { if (e.target.closest && e.target.closest('[data-keepfocus]')) e.preventDefault(); });
   new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches('textarea.grow')) autoGrow(n); else n.querySelectorAll?.('textarea.grow').forEach(autoGrow); } }).observe(document.body, { childList: true, subtree: true });

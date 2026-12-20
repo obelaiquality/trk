@@ -5,6 +5,7 @@ import { playing } from './media.js';
 import { detailsHtml, questionsHtml, unclearHtml, rowPictures, stripHtml } from './story.js';
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
+import { rowSectionHtml } from './play.js';
 import { fieldNames, foldText, decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
 import { findDates } from './dates.js';
 import { STATUS_LABEL, isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
@@ -158,7 +159,7 @@ function tabBody(w, d, tab, mode) {
       const details = 'details' in w ? w.details : d.workstream?.details;
       return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block(w.stage ? 'Definition of done' : 'Outcome', w.outcome, 'outcome') + block('Verification', w.stage === 'verified' ? w.status_reason : null)
         + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
-        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + apHtml + unHtml + sp;
+        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + rowSectionHtml(d.play, S.play.list && S.play.list.word) + apHtml + unHtml + sp;
     }
     case 2: {
       const closed = (i) => i.status === 'done' || i.status === 'dropped';

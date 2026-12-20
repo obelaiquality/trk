@@ -337,8 +337,8 @@ def tx(db, fn, *a, **k):
 # ---------------------------------------------------------------- the one serializer (CLI --json, the API, the row panel)
 
 def hoped(q, answer):
-    if not q['want']:
-        return None
+    if not q['want'] or answer['answer'] == NOT_SURE:
+        return None  # "Not sure" is neither as hoped nor not as hoped
     return answer['answer'] == q['want']
 
 
@@ -637,3 +637,73 @@ def sub_gaps(rest, f, opts, usage):
 
 COMMANDS = {'new': sub_new, 'ask': sub_ask, 'drop': sub_drop, 'ready': sub_ready, 'finish': sub_finish, 'reopen': sub_reopen,
             'answer': sub_answer, 'gaps': sub_gaps}
+
+
+# ---------------------------------------------------------------- demo data (invented: a small platform game)
+
+def demo_picture(folder):
+    """A flat 640 x 360 picture of an invented level, made with the standard library (no file ships with trk)."""
+    import struct
+    import tempfile
+    import zlib
+    w, h = 640, 360
+    sky, ground, plat, lava, hero, flag = (214, 226, 240), (70, 78, 92), (120, 132, 150), (222, 128, 70), (63, 91, 216), (76, 160, 110)
+    rows = [bytearray(sky * w) for _ in range(h)]
+
+    def box(x0, y0, x1, y1, c):
+        for y in range(max(0, y0), min(h, y1)):
+            rows[y][x0 * 3:x1 * 3] = bytes(c) * (x1 - x0)
+    box(0, 300, 640, 360, ground)
+    box(90, 300, 250, 340, lava)
+    for x0, y0, x1 in ((40, 240, 110), (230, 220, 320), (400, 180, 500), (520, 240, 600)):
+        box(x0, y0, x1, y0 + 14, plat)
+    box(52, 212, 68, 240, hero)
+    box(560, 190, 566, 240, plat)
+    box(566, 190, 590, 206, flag)
+    raw = b''.join(b'\x00' + bytes(r) for r in rows)
+
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b'')
+    from trk import media
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'lava-room.png')
+        with open(src, 'wb') as f:
+            f.write(png)
+        return 'media/play/' + media.store(src, folder)
+
+
+def demo_play(db):
+    """Two cards about an invented platform game: one ready with 4 questions and no answer, one done. Caller owns the transaction."""
+    A = 'demo'
+    mk = lambda title, step: C.create_row(db, 'workstreams', {'title': title, 'category': C.config()['categories'][0], 'priority': 'P2',
+                                                              'stage': 'playtest', 'status': 'waiting', 'waiting_on': 'Playtest',
+                                                              'next_step': step}, A, 'demo-session-1', proof=False)
+    jump = mk('Double jump feels floaty', 'Play the first gap and answer the card')
+    flag = mk('Checkpoint flags are easy to miss', 'Run the bridge and say if you saw the flag')
+    lava = mk('Lava room 3: the far ledge is hard to reach', 'Try the room three times')
+    wall = mk('Wall slide stops too soon', 'Play the lava room and say how the slide feels')
+    coin = mk('Coin counter is hard to read', 'Look at the counter while you play')
+    pause = mk('Pause button overlaps the coin counter', 'Check the top right corner')
+    slide = mk('Slide button is too sensitive', 'Done in build 0.3')
+    spike = mk('Spikes hurt before they touch you', 'Done in build 0.3')
+    music = mk('Title music loops with a gap', 'Done in build 0.3')
+    pic = demo_picture(os.path.join(C.media_dirs()['media'], 'play'))
+    old = do_new(db, 'Tumble Park build 0.3', './tumble --build 0.3', 'Five minutes in level 1.', A)
+    for ask, rows, want in (('Does the slide start when you press it once?', [slide], 'Yes'), ('Do the spikes hurt only when you touch them?', [spike], 'Yes'),
+                            ('Does the title music loop without a gap?', [music], 'Yes')):
+        do_ask(db, old, ask, ','.join(map(str, rows)), A, place='Level 1' if rows != [music] else 'Title screen', want=want)
+    do_ready(db, old, A)
+    qs = [r[0] for r in db.execute('SELECT id FROM play_questions WHERE play_id=? ORDER BY pos', (old,))]
+    for q, p, a, words in ((qs[0], 'P1', 'Yes', 'It starts at once.'), (qs[0], 'P2', 'No', 'I slid by accident twice.'), (qs[1], 'P1', 'Not sure', ''),
+                           (qs[2], 'P1', 'No', 'A short pause at the loop.')):
+        do_answer(db, q, a, words, p, 'ui', A)
+    do_finish(db, old, A)
+    new = do_new(db, 'Tumble Park build 0.4', './tumble --build 0.4', 'About ten minutes. Play levels 1 to 3, then answer four questions.', A)
+    do_ask(db, new, 'Does the double jump feel too floaty?', str(jump), A, place='Level 1, the first gap', look='Jump twice over the first gap, three times.', want='No')
+    do_ask(db, new, 'Did you see the checkpoint flag before you passed it?', str(flag), A, place='Level 2, the bridge',
+           look='Run over the bridge without stopping.', picture=pic, want='Yes')
+    do_ask(db, new, 'Can you reach the far ledge on your first try?', '%d,%d' % (lava, wall), A, place='Level 3, the lava room',
+           look='Cross the lava and reach the ledge on the right.', options='Yes|Almost|No', want='Yes')
+    do_ask(db, new, 'Is the coin counter easy to read while you play?', '%d,%d' % (coin, pause), A, place='Any level', want='Yes')
+    do_ready(db, new, A)

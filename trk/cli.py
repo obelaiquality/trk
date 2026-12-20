@@ -5940,6 +5940,8 @@ def fill_demo(db):
     db.execute("INSERT OR IGNORE INTO notes(key, body, ord) VALUES('tick_schedule', 'weekdays at 08:30', 95)")
     from trk import facts
     facts.demo_facts(db, [w(i) for i in range(1, 4)])
+    from trk import play
+    play.demo_play(db)
     return len(ws)
 
 

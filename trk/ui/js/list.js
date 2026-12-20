@@ -9,6 +9,7 @@ import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
 import { rowInner } from './rows.js';
 import { foldPlan, planHtml, groupHolding } from './fold.js';
+import { listHtml as playList, cardHtml as playCard, sidebarLine as playLine } from './play.js';
 import { sidebarHtml as notesSidebar, pageHtml as notesHtml, overviewHtml, groupOf, notesEmpty } from './notes.js';
 import { draftCard, approvalGroups, wsPageHtml, keepFocus, blockingEdit, tabFade, decorate } from './panel.js';
 
@@ -179,7 +180,9 @@ export function renderSidebar() {
   if (!isHidden(AUTOPILOT.title)) views.push({ key: 'autopilot', n: apCount(), html: link('#/autopilot', AUTOPILOT.icon, AUTOPILOT.title, apCount(), '', cur('autopilot', '')) });
   if (!isHidden(PORTFOLIO.title)) views.push({ key: 'view:portfolio', n: 0, html: link('#/view/portfolio', PORTFOLIO.icon, PORTFOLIO.title, null, '', cur('view', 'portfolio')) });
   if (!isHidden('All workstreams')) { const n = [...S.ws.values()].filter(isLive).length; views.push({ key: 'view:all', n, html: link('#/view/all', 'all', 'All workstreams', n, '', cur('view', 'all')) }); }
-  html += section('Views', views, ['view:needs_me', 'view:all', 'autopilot']);  // the lines people open first stay in view
+  const pl = playLine(S.play.list, r.name === 'play');
+  if (pl) views.push({ key: 'play', n: pl.n, html: link('#/play', 'check', pl.label, pl.n, '', pl.current ? ' aria-current="page"' : '') });
+  html += section('Views', views, ['view:needs_me', 'view:all', 'autopilot', 'play']);  // the lines people open first stay in view
   const cats = [...new Set([...CATS, ...[...S.ws.values()].map((w) => w.category).filter(Boolean)])].map((c) => {
     const list = [...S.ws.values()].filter((w) => w.category === c && isLive(w));
     return { key: 'cat:' + slug(c), n: list.length, html: link(`#/cat/${slug(c)}`, 'cat_' + catMarkId(c), c, list.length, `<span class="hd health ${worstHealth(list)}" role="img" aria-label="Worst health: ${worstHealth(list)}" title="Worst health: ${worstHealth(list)}">${icon('h_' + worstHealth(list))}</span>`, cur('cat', slug(c)), ` data-drop-cat="${esc(c)}" data-cat="${esc(c)}"`) };
@@ -221,6 +224,7 @@ export function pageTitle() {
   if (r.name === 'cat') return [...CATS, ...new Set([...S.ws.values()].map((w) => w.category))].find((c) => slug(c || '') === r.arg) || 'Category';
   if (r.name === 'ws') return wsById(r.arg)?.title || 'Workstream';
   if (r.name === 'notes') return r.arg ? `Notes: ${r.arg}` : 'Notes';
+  if (r.name === 'play') return (S.play.list && S.play.list.word) || 'Acceptance check';
   if (r.name === 'autopilot') return AUTOPILOT.title;
   return OTHER.find((o) => o.id === r.name)?.title || CFG.product_name;
 }
@@ -235,7 +239,7 @@ export function renderHeader(model) {
   const cap = lst && S.mode !== 'board' ? captionFor(r) : '';
   let html = S.collapsedSb ? `<button class="ibtn lh-showsb" data-act="sb" aria-label="Show sidebar" aria-expanded="false" title="Show sidebar">${icon('sidebar')}</button>` : '';
   const onWs = r.name === 'ws' && wsById(r.arg);  // the page itself shows the title, so the header says only where it is
-  html += `<h1 class="lh-title">${r.name === 'notes' ? 'Notes' : onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
+  html += `<h1 class="lh-title">${r.name === 'notes' ? 'Notes' : r.name === 'play' ? esc(pageTitle()) : onWs ? `<a class="crumb" href="#/view/all">All workstreams</a> / <span class="mono">#${onWs.id}</span>` : esc(pageTitle())}</h1><span class="lh-count num">${lst ? model.total : ''}</span>`;
   if (S.picked.size) html += `<span class="lh-count">${S.picked.size} selected</span>`;
   html += `<span class="lh-caption lh-gap">${esc(cap)}</span>`;
   if (lst) {
@@ -291,11 +295,12 @@ function reconcile(container, items) {
 export function renderBody(model) {
   const body = $('#list'); const r = S.route;
   const mode = isListRoute() ? (S.mode === 'board' ? 'board' : 'list') : (r.name === 'view' && r.arg === 'portfolio' ? 'portfolio' : r.name);
-  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' || mode === 'notes' ? 'group' : 'listbox'); body.setAttribute('aria-label', mode === 'notes' ? 'Notes' : 'Workstreams'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
+  if (body._mode !== mode) { body._mode = mode; body.dataset.mode = mode; body.setAttribute('role', mode === 'board' || mode === 'notes' || mode === 'play' ? 'group' : 'listbox'); body.setAttribute('aria-label', mode === 'notes' ? 'Notes' : 'Workstreams'); body.innerHTML = ''; body._dom = null; body._sig = null; body.onscroll = null; }
   if (mode === 'list') return renderRows(body, model);
   if (mode === 'board') return renderBoard(body, model);
   if (mode === 'log') return renderLog(body);
   if (mode === 'ws' && body._sig && (blockingEdit(body) || (body._ws === r.arg && playing(body)))) { S.panelDirty = true; return; }
+  if (mode === 'play' && body._sig && playEditing(body)) { S.panelDirty = true; return; }  // typed words are never replaced by a refresh
   const html = mode === 'ws' ? wsPageHtml(Number(r.arg)) + '|' + (S.draftEdit ? S.draftEdit.id : '') : pageHtml(mode);
   body._ws = r.arg;
   if (body._sig !== html) { body._sig = html; const st = body.scrollTop; keepFocus(body, () => { body.innerHTML = mode === 'ws' ? html.slice(0, html.lastIndexOf('|')) : `<div class="page">${html}</div>`; }); body.scrollTop = st; if (mode === 'ws') { tabFade(body); decorate(body); } }
@@ -426,6 +431,15 @@ export function applyCursorAttrs() {
 
 // ------------------------------------------------------------ other pages
 const wsLinkT = (id, title) => `<a class="lk" href="#/view/all?peek=${Number(id)}">${esc(title || (wsById(id)?.title) || '#' + id)}</a>`;
+const playEditing = (body) => { const ae = document.activeElement; return body.contains(ae) && ae.matches('textarea[data-play-words]'); };
+// the playtest page: the list of cards, or one card
+function playPage() {
+  const P = S.play; const arg = S.route.arg;
+  if (!arg) return P.list ? playList(P.list) : emptyState('Loading', 'Reading the tracker.', 'check');
+  if (P.card && P.card.id === Number(arg)) return playCard(P.card, { open: P.open, draft: P.draft, pending: P.pending, saved: P.saved, many: !!(P.list && P.list.playtests.length > 1) });
+  if (P.err) return emptyState('No such card', `There is no card ${esc(arg)}. Open the list under Views.`, 'check');
+  return emptyState('Loading', 'Reading the tracker.', 'check');
+}
 // the notes of one part: loading, a part that does not exist, or the page
 function notesPage() {
   const N = S.notes; const arg = S.route.arg;
@@ -446,6 +460,7 @@ function pageHtml(name) {
   if (name === 'autopilot') return autopilotHtml();
   if (name === 'portfolio') return portfolioHtml();
   if (name === 'notes') return notesPage();
+  if (name === 'play') return playPage();
   const tbl = { drafts: 'messages', approvals: 'approvals', decisions: 'decisions', risks: 'risks' }[name];
   const rows = tbl ? listRows(tbl) : null;
   const loading = (what, ic) => emptyState(`Loading ${what}`, 'Reading the tracker.', ic);

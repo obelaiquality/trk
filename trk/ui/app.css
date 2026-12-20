@@ -857,3 +857,70 @@ button.sb-item { background: none; border: 0; font: inherit; font-size: 13px; te
 .event-preview time { display: block; font-size: 12px; }
 .event-preview summary { cursor: pointer; }
 .event-preview details > div { margin-top: 6px; white-space: pre-wrap; color: var(--text-2); }
+
+/* the playtest card (js/play.js): one calm column, the same tokens, radii and focus rings as the rest */
+.pc { max-width: 640px; margin: 0 auto; padding: 40px 16px 80px; display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.pc-head { display: flex; flex-direction: column; gap: 8px; }
+.pc-back { font-size: 13px; color: var(--text-3); text-decoration: none; }
+.pc-back:hover { color: var(--text); }
+.pc-build { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.pc-intro { margin: 0; font-size: 14px; color: var(--text-2); }
+.pc-start { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px 8px 8px 12px; background: var(--surface-2); border-radius: 8px; min-width: 0; }
+.pc-k { flex: none; font-size: 12px; color: var(--text-3); }
+.pc-cmd { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+p.pc-cmd { margin: 4px 0 0; padding: 8px 12px; background: var(--surface-2); border-radius: 8px; color: var(--text-2); }
+.pc-progress { display: flex; align-items: center; gap: 12px; }
+.pc-bar { flex: 1; display: flex; gap: 4px; }
+.pc-seg { flex: 1; height: 4px; border-radius: 2px; background: var(--border-strong); transition: background-color var(--d-base) var(--ease); }
+.pc-seg.is-on { background: var(--accent); }
+.pc-count { flex: none; font-size: 13px; color: var(--text-2); }
+.pc-qs { display: flex; flex-direction: column; gap: 8px; }
+.pc-where { margin: 0; font-size: 12px; color: var(--text-3); }
+.pc-between { margin-top: 12px; }
+.pc-q.is-closed { display: flex; align-items: center; gap: 12px; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px; }
+button.pc-q.is-closed:hover { background: var(--surface-2); }
+.pc-mark { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--border-strong); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+.pc-mark.is-on { border-color: transparent; color: var(--ok); }
+.pc-mark svg { width: 16px; height: 16px; }
+.pc-qask { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-qans { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-2); }
+.pc-q.is-open { display: flex; flex-direction: column; gap: 12px; padding: 20px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); }
+.pc-ask { margin: 0; font-size: 16px; font-weight: 500; line-height: 1.4; }
+.pc-look { margin: 0; font-size: 14px; color: var(--text-2); }
+.pc-pic { display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px; background: var(--surface-2); }
+.pc-pic img, .pc-pic video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pc-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.pc-opt { flex: 1 1 84px; height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 8px; font-size: 14px; color: var(--text); background: transparent; transition: background-color var(--d-fast) var(--ease), color var(--d-fast) var(--ease); }
+.pc-opt:hover { background: var(--surface-2); }
+.pc-opt[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 500; }
+.pc-counts, .pc-relay { margin: 0; font-size: 12px; color: var(--text-3); }
+.pc-wl { font-size: 13px; color: var(--text-2); }
+.pc-words { min-height: 72px; }
+.pc-nav { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.pc-saved { font-size: 12px; color: var(--text-3); }
+.pc-finish { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.pc-fin { height: 36px; padding: 0 20px; font-size: 14px; }
+.pc-fin[disabled] { opacity: 0.5; cursor: default; }
+.pc-note { margin: 0; font-size: 13px; color: var(--text-2); }
+.pc-q.is-read { display: flex; flex-direction: column; gap: 8px; padding: 16px 0 20px; border-bottom: 1px solid var(--border); }
+.pc-answers { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.pc-answers li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.pc-who { color: var(--text-3); }
+.pc-hoped, .pc-via { font-size: 12px; color: var(--text-3); }
+.pc-hoped.is-ok { color: var(--ok); }
+.pc-said { flex-basis: 100%; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pc-moved { display: flex; flex-direction: column; gap: 8px; }
+.pc-moved h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.pc-moved ul, .pc-list, .pc-rowsect ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.pc-moved li, .pc-rowsect li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: 14px; }
+.pc-rowsect li { flex-direction: column; justify-content: flex-start; font-size: 13px; }
+.pc-lrow { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); text-decoration: none; font-size: 14px; }
+.pc-lrow:hover { background: var(--surface-2); }
+.pc-lbuild { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-lstat, .pc-lnum { flex: none; font-size: 13px; color: var(--text-2); }
+@media (prefers-reduced-motion: reduce) { .pc-seg, .pc-opt { transition: none; } }
+@container lp (max-width: 480px) {
+  .pc { padding: 24px 12px 64px; }
+  .pc-q.is-open { padding: 16px; }
+}
+.pc-nav .btn { height: 36px; padding: 0 16px; font-size: 13px; }
