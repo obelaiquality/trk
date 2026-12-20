@@ -39,6 +39,7 @@ trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approva
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts ["<part>"] reads them
+trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
 trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file

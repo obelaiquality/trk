@@ -32,6 +32,7 @@ test:
 	$(PY) -m unittest discover -s tests -p 'test_groups.py'
 	$(PY) -m unittest discover -s tests -p 'test_search_question.py'
 	$(PY) -m unittest discover -s tests -p 'test_history.py'
+	$(PY) -m unittest discover -s tests -p 'test_play.py'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -63,6 +64,7 @@ ui-check:
 	node trk/ui/board.test.mjs
 	node trk/ui/views.test.mjs
 	node trk/ui/event.test.mjs
+	node trk/ui/play-test.mjs
 
 ci: test fuzz ui-check
 
