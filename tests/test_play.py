@@ -125,7 +125,7 @@ class Rules(Base):
         self.relay(q)
         a = self.d.execute('SELECT * FROM play_answers').fetchone()
         self.assertEqual((a['via'], a['words'], a['player']), ('relay', 'felt fine', 'me'))
-        self.assertIn('relayed', self.ok('play', str(pid)) + 'relayed')
+        self.assertIn('via relay', self.ok('play', str(pid), '--all'))
 
     def test_rule5_a_done_card_takes_no_answer_until_it_is_reopened(self):
         pid, _ = self.card()
@@ -149,6 +149,14 @@ class Rules(Base):
         self.assertEqual(d['players'], 2)
         self.assertEqual(self.n('play_answers'), 3, 'the earlier answer stays stored')
         self.assertEqual(sorted(a['player'] for a in d['answers']), ['P1', 'P2'])
+
+    def test_not_sure_is_neither_as_hoped_nor_not(self):
+        pid, _ = self.card(want='Yes')
+        q = self.qids(pid)[0]
+        self.relay(q, 'Not sure', 'cannot tell')
+        self.ok('play', 'finish', str(pid))
+        a = play.card_json(cli.connect(), pid)['questions'][0]['answers'][0]
+        self.assertIsNone(a.get('as_hoped'))
 
     def test_the_same_answer_again_stores_nothing_new(self):
         pid, _ = self.card()
@@ -354,7 +362,7 @@ class Reports(Base):
         self.d = d
         d.row_factory = sqlite3.Row
         self.assertNotRegex(json.dumps([list(r) for r in d.execute('SELECT build, intro, ask FROM playtests, play_questions')]), r'[^\x00-\x7f]')
-        self.assertEqual(json.loads(self.ok('lint', '--json')) and 0, 0)
+        self.assertNotIn('play_gap', self.ok('lint'))
 
     def test_the_board_config_names_the_word_for_a_game(self):
         self.assertNotIn('play_word', cli.api_board(cli.connect())['config'])

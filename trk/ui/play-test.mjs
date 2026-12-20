@@ -90,6 +90,12 @@ t('options are buttons in a group with aria-pressed, and Not sure is always last
   assert.ok(/<label class="pc-wl" for="pc-w-1">What did you see\?<\/label>/.test(h));
 });
 
+t('a relayed answer says so on the done card; a page answer does not', () => {
+  const done = (via) => cardHtml(card({ status: 'done', plan: undefined, questions: [q(1, { options: ['Yes', 'No'], answers: [ans({ answer: 'Yes', words: 'ok', via })] })], total: 1, answered: 1 }));
+  assert.ok(done('relay').includes('<span class="pc-via">relayed</span>'));
+  assert.ok(!done('ui').includes('relayed'));
+});
+
 t('several players: the counts of each option show', () => {
   const h = cardHtml(card({ questions: [q(1, { options: ['Yes', 'No'], answers: [ans({ answer: 'Yes', words: '' }), ans({ id: 2, player: 'P2', answer: 'No', words: '' })], counts: { Yes: 1, No: 1 }, players: 2 }), q(2)] }), { open: 1 });
   assert.ok(h.includes('Yes 1 · No 1'));
