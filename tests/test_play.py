@@ -69,8 +69,8 @@ class Migration(Base):
         self.d = sqlite3.connect(self.db_file)
         self.d.row_factory = sqlite3.Row
         self.assertIn('was v13', self.ok('init'))
-        self.assertIn('schema v14', self.ok('init'))  # the second time changes nothing
-        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertIn('schema v%d' % cli.SCHEMA_VERSION, self.ok('init'))  # the second time changes nothing
+        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], cli.SCHEMA_VERSION)
         for t in ('playtests', 'play_questions', 'play_question_rows', 'play_answers'):
             self.assertEqual(self.n(t), 0)
         self.assertEqual(self.d.execute('SELECT title FROM workstreams').fetchone()[0], 'Old row')

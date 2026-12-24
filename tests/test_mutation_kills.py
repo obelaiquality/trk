@@ -592,9 +592,12 @@ class TestRows(Base):
             del os.environ['TRK_SESSION']
         self.assertEqual(self.q("SELECT session_id, actor FROM events WHERE text='with env session'")[0], {'session_id': 'env-sess', 'actor': 'tester'})
         del os.environ['TRK_ACTOR']
+        old = os.getcwd()
+        os.chdir(self.root)  # the folder of a git worktree would give the name
         try:
             self.ok('event', str(w), 'no actor env')
         finally:
+            os.chdir(old)
             os.environ['TRK_ACTOR'] = 'tester'
         self.assertEqual(self.q("SELECT actor, session_id FROM events WHERE text='no actor env'")[0], {'actor': 'orchestrator', 'session_id': None})
 

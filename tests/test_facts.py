@@ -219,22 +219,23 @@ class Migration(Base):
         before["workstreams"] = [row + (None, None) for row in before["workstreams"]]  # queue_rank and stage start unset
         search_before = self.d.execute('SELECT count(*) FROM search').fetchone()[0]
         out = self.ok('init')
-        self.assertIn('schema v14', out)
+        self.assertIn('schema v%d' % cli.SCHEMA_VERSION, out)
         self.assertIn('was v10', out)
-        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], 14)
+        self.assertEqual(self.d.execute('PRAGMA user_version').fetchone()[0], cli.SCHEMA_VERSION)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.n('facts'), 0)
         self.assertEqual(self.d.execute('SELECT count(*) FROM search').fetchone()[0], search_before)
         self.assertEqual(self.save('Money is held in cents'), 1)
-        self.assertIn('schema v14', self.ok('init'))  # idempotent
+        self.assertIn('schema v%d' % cli.SCHEMA_VERSION, self.ok('init'))  # idempotent
         self.assertEqual(self.n('facts'), 1)
 
-    def test_old_code_opens_a_v14_file(self):
+    def test_old_code_opens_a_newer_file(self):
         self.save('Money is held in cents')
+        now = cli.SCHEMA_VERSION
         with mock.patch.object(cli, 'SCHEMA_VERSION', 10):
             self.ws('Old row')
             db = cli.connect()  # refuses only user_version < SCHEMA_VERSION
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 14)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], now)
             db.close()
             self.assertEqual(self.cli('q', 'needs_me')[0], 0)
             self.assertIn('Old row', self.ok('ls', '--all'))
