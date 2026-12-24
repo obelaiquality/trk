@@ -2,7 +2,8 @@
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
 import re, sqlite3, sys, json, os, time, contextlib
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
+BUSY_S = 15  # how long a command waits for another write; with many agents on one board 3 s was too short
 DB = None  # tests may set this; otherwise $TRK_DB, else ./tracker.db
 CONFIG_FILE = None  # tests may set this; otherwise $TRK_CONFIG, else ./trk.config.json if present
 UI_PORT, UI_PORTS = 7317, 20  # where `trk ui` listens: the first free port of these
@@ -64,6 +65,8 @@ ENUMS = {
     ('facts', 'kind'): ['decided', 'learned', 'dropped'],
     ('playtests', 'status'): ['draft', 'ready', 'done'],
     ('play_answers', 'via'): ['ui', 'relay'],
+    ('worktrees', 'state'): ['open', 'kept', 'removed'],
+    ('worktrees', 'origin'): ['made', 'seen'],
 }
 # Row-check roles a configured source can fill, and the kind of ref each role produces. No tool is named in core:
 # a source (config key "sources") says which roles it fills and how its own states map to the normalised ref states.
@@ -1027,8 +1030,39 @@ def ddl_v14(db):
     db.execute('CREATE INDEX IF NOT EXISTS ix_play_a_q ON play_answers(question_id, id)')
 
 
+WT_GATE = 'worktree gate'  # the mark in the trigger's text: update_row then writes the line that names the folders
+# An open worktree (t) holds its ticket, unless another live ticket has the same folder: the last one is held.
+WT_HOLDS = ("t.state='open' AND NOT EXISTS (SELECT 1 FROM worktrees o JOIN workstreams w ON w.id=o.ws_id WHERE o.path=t.path "
+            "AND o.ws_id<>t.ws_id AND o.state<>'removed' AND w.status NOT IN ('done','closed'))")
+
+
+def ddl_v15(db):
+    """v15: the board for agents (docs/AGENT-BOARD.md). worktrees: the folders made for a ticket, and a trigger that refuses to end
+    the ticket while one is open. claims: who works on a ticket, and until when. cursors: the last event that a reader has seen.
+    Hand-backs and messages are events (kinds handback and tell), so events.kind loses its CHECK: the write path checks it.
+    The trigger holds for every client, so its text is a constant that says what to run. Idempotent."""
+    ts = "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+    drop_check(db, 'events', 'kind')  # first: it rebuilds the table
+    db.execute('CREATE INDEX IF NOT EXISTS ix_ev_kind ON events(kind)')
+    db.execute("""CREATE TABLE IF NOT EXISTS worktrees(
+ id INTEGER PRIMARY KEY, ws_id INTEGER NOT NULL REFERENCES workstreams(id), path TEXT NOT NULL, repo TEXT, branch TEXT, base TEXT, head TEXT,
+ state TEXT NOT NULL DEFAULT 'open' %s, reason TEXT, landed_into TEXT, landed_how TEXT, origin TEXT NOT NULL DEFAULT 'seen' %s, holder TEXT,
+ created_at %s, updated_at %s, removed_at TEXT, UNIQUE(ws_id, path))""" % (chk('worktrees', 'state'), chk('worktrees', 'origin'), ts, ts))
+    db.execute('CREATE INDEX IF NOT EXISTS ix_wt_path ON worktrees(path)')
+    db.execute("""CREATE TRIGGER IF NOT EXISTS tg_ws_worktree_gate BEFORE UPDATE OF status ON workstreams
+ WHEN new.status IN ('done','closed') AND old.status NOT IN ('done','closed') AND EXISTS (
+  SELECT 1 FROM worktrees t WHERE t.ws_id=new.id AND %s)
+ BEGIN SELECT RAISE(ABORT, '%s: this ticket has an open worktree. See it with: trk wt ID. Then: trk wt removed PATH, or trk wt keep PATH "why"'); END""" % (WT_HOLDS, WT_GATE))
+    db.execute("""CREATE TABLE IF NOT EXISTS claims(
+ ws_id INTEGER PRIMARY KEY REFERENCES workstreams(id), holder TEXT NOT NULL, claimed_at TEXT NOT NULL, until TEXT NOT NULL,
+ lease_min INTEGER NOT NULL, ended_at TEXT, mail_seen INTEGER NOT NULL DEFAULT 0)""")
+    db.execute('CREATE INDEX IF NOT EXISTS ix_claims_holder ON claims(holder)')
+    db.execute("""CREATE TABLE IF NOT EXISTS cursors(
+ name TEXT NOT NULL, box TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, at %s, PRIMARY KEY(name, box))""" % ts)
+
+
 MIGRATIONS = {1: lambda db: db.executescript(ddl_v1()), 2: ddl_v2, 3: ddl_v3, 4: ddl_v4, 5: ddl_v5, 6: ddl_v6, 7: ddl_v7, 8: ddl_v8, 9: ddl_v9, 10: ddl_v10,
-              11: ddl_v11, 12: ddl_v12, 13: ddl_v13, 14: ddl_v14}
+              11: ddl_v11, 12: ddl_v12, 13: ddl_v13, 14: ddl_v14, 15: ddl_v15}
 
 
 def migrate(db):
@@ -1048,16 +1082,28 @@ def migrate(db):
     return cur
 
 
+@contextlib.contextmanager
+def say_busy():
+    """Another process held the board for the whole wait: say that nothing is written and what to do."""
+    try:
+        yield
+    except sqlite3.OperationalError as e:
+        if 'locked' not in str(e) and 'busy' not in str(e):
+            raise
+        raise TrkError('the board is busy: another command held it for %g s. Nothing was written; run it again' % BUSY_S)
+
+
 def connect(create=False, *, readonly=False):
     if not create and not os.path.exists(db_path()):
         raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
     if readonly:
         import urllib.parse
-        db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=3)
+        db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=BUSY_S)
     else:
-        db = sqlite3.connect(db_path(), isolation_level=None, timeout=3)
-        db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
-                         'PRAGMA busy_timeout=3000;PRAGMA temp_store=MEMORY;')
+        db = sqlite3.connect(db_path(), isolation_level=None, timeout=BUSY_S)
+        with say_busy():
+            db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
+                             'PRAGMA busy_timeout=%d;PRAGMA temp_store=MEMORY;' % int(BUSY_S * 1000))
     db.row_factory = sqlite3.Row
     if not create:
         if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
@@ -1070,7 +1116,8 @@ class Tx:
         self.db = db
 
     def __enter__(self):
-        self.db.execute('BEGIN IMMEDIATE')
+        with say_busy():
+            self.db.execute('BEGIN IMMEDIATE')
         return self.db
 
     def __exit__(self, et, ev, tb):
@@ -1237,7 +1284,13 @@ def trunc(s, n=60):
 def add_event(db, ws_id, item_id, actor, session_id, kind, text):
     cur = db.execute('INSERT INTO events(ts,ws_id,item_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?,?)',
                      (now_ts(), ws_id, item_id, actor, session_id, kind, text))
+    renew(db, actor)
     return cur.lastrowid
+
+
+def renew(db, actor):
+    """Each write of an agent shows that it is alive: the claims that it holds get their whole lease again (trk/claims.py)."""
+    db.execute("UPDATE claims SET until=strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+'||lease_min||' minutes') WHERE holder=? AND ended_at IS NULL", (now_ts(), actor))
 
 
 def save_event_values(db, event_id, full):
@@ -1253,7 +1306,7 @@ def save_event_values(db, event_id, full):
 
 
 def default_actor():
-    return os.environ.get('TRK_ACTOR') or 'orchestrator'
+    return os.environ.get('TRK_ACTOR') or __import__('trk.who', fromlist=['x']).whoami()[0]
 
 
 def default_session():
@@ -1465,7 +1518,8 @@ TABLES_PK = {'workstreams': 'id', 'items': 'id', 'messages': 'id', 'stakeholders
              'decisions': 'id', 'dependencies': 'id', 'sessions': 'session_id', 'runs': 'run_id', 'deploys': 'id',
              'risks': 'id', 'commitments': 'id', 'suggestions': 'id'}
 # written only by trk check, ingest evidence with via, trk miss, trk fact and trk play (never TABLES, so trk set and trk add cannot reach them): not in TABLES, so trk add and trk set cannot reach them
-LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'play_questions': 'id', 'play_answers': 'id'}
+LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'play_questions': 'id', 'play_answers': 'id',
+          'worktrees': 'id', 'claims': 'ws_id'}
 
 
 def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
@@ -1527,6 +1581,9 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         db.execute('UPDATE %s SET %s WHERE %s=?' % (table, ','.join(n + '=?' for n in names), pk),
                    [fields[n] for n in names] + [rid])
     except sqlite3.IntegrityError as e:
+        if WT_GATE in str(e):
+            from trk import wt
+            raise TrkError(wt.refusal(db, rid))
         raise TrkError('%s: %s' % (table, e))
     if event:
         parts = []
@@ -1604,6 +1661,7 @@ SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w
           d.blocked_by_person, 'dependency'), ', ')
    FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
    WHERE d.ws_id=w.id AND %s),
+   (SELECT 'an answer to decision ' || q.id FROM decisions q WHERE q.ws_id=w.id AND q.status='open' ORDER BY q.id LIMIT 1),
    CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
 FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
 BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
@@ -1616,7 +1674,7 @@ def views(db=None):
     mine = like_escape(me(db) if db is not False else '')  # view_names() passes False: names only, no lookup
     review_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - REVIEW_DAYS * 86400))
     p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts, 'review': add_days(-REVIEW_DAYS), 'review_ts': review_ts,
-         'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
+         'me_like': '%' + mine + '%', 'me_prefix': mine + '%', 'now': now_ts(), 'who': default_actor() if db is not False else ''}
     kinds = ['default'] + ENUMS[('refs', 'kind')]
     limits = config()['check_days'] if db is not False else {k: REVIEW_DAYS for k in kinds}  # names only: no config lookup
     for k in kinds:
@@ -1723,7 +1781,8 @@ SELECT * FROM (
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
     V['backlog'] = ("SELECT * FROM (" + BACKLOG_SQL + ") ORDER BY " + BACKLOG_ORDER_SQL, {})
     V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
-FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL ORDER BY " + QUEUE_ORDER_SQL, {})
+FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL AND id NOT IN (SELECT ws_id FROM claims WHERE ended_at IS NULL AND until>:now AND holder<>:who) "
+                  "ORDER BY " + QUEUE_ORDER_SQL, {})
     # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
     V['unclear'] = ("""
 SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
@@ -4471,6 +4530,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
+        out['events'] = [r for r in out['events'] if r['kind'] not in ('handback', 'tell')]  # what agents write to each other names local paths
         out['facts'] = []  # facts are private prose (text, proof, words): the redacted export has none
         out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
         out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
@@ -5993,6 +6053,11 @@ USAGE = """usage: trk <command> [args]
   fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
   play [<id> [--all] [--json]] | play new "<build>" [start=..] [intro=..] | play ask <id> "<question>" rows=12,15 [place=..] [look=..] [picture=FILE] [options="A|B"] [want=..] [at=N]
   play drop <question> | play ready|finish|reopen <id> | play answer <question> "<option>" words="<exact words>" [player=P1] | play gaps [--json] (one card of up to 7 questions about one build: docs/PLAYTESTS.md)
+  wt [N] [--state open|kept|removed] [--json] | wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME] | wt keep PATH "why"
+  wt landed PATH into=REF how=".." | wt removed PATH | wt scan REPO [--json] (the worktrees of a ticket; an open one holds it: docs/AGENT-BOARD.md)
+  claim N|--next [--for 4h] [--take] [--as NAME] | release N | claims [--json] (who works on what; a lease that each write renews)
+  tell N|@NAME "text" [--as NAME] | inbox [--as NAME] [--peek] [--full] [--json] | inbox ID (messages between agents; only what is new since your last look)
+  handback N head=SHA proved=".." red=".." lead=".." [next=".."] [status=waiting|..] [to=NAME] [--as NAME] | handback show ID | handbacks [--new] (give a ticket back to its lead)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
@@ -6009,6 +6074,14 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'dupes': lambda a: __import__('trk.facts', fromlist=['x']).cmd_dupes(a),
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
             'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
+            'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
+            'tell': lambda a: __import__('trk.mail', fromlist=['x']).cmd_tell(a),
+            'inbox': lambda a: __import__('trk.mail', fromlist=['x']).cmd_inbox(a),
+            'claim': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claim(a),
+            'release': lambda a: __import__('trk.claims', fromlist=['x']).cmd_release(a),
+            'claims': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claims(a),
+            'handback': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handback(a),
+            'handbacks': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handbacks(a),
             'play': lambda a: __import__('trk.play', fromlist=['x']).cmd_play(a)}
 
 
