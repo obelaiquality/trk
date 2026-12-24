@@ -133,7 +133,11 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 ## Command reference
 
-Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
+Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. An error is one line on stderr. It shows the right form of the command and the nearest name of a command, field or value. When stdout is a pipe or a file, the same line goes to stdout too, because a pipe hides the exit code; with `--json` that is one object, `{"error": ".."}`. With `2>&1` the error is written once.
+
+Run `trk help` for the short list, `trk help <command>` (or `trk <command> --help`) for one command, and `trk help --all` for every command.
+
+Some other names work: `note` is `event`, `list` is `ls`, `update` is `set`, `events` is `timeline` (or `log` with no id), `event add 5 ".."` is `event 5 ".."`, and the fields `cat=` and `pri=` are `category=` and `priority=`. `close` is `done`, with the same gates; use `trk set <id> status=closed status_reason=".."` for dropped work.
 
 Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `approval:2`, `decision:1`, `risk:4`, `commitment:2`, `deploy:1`, `dep:1`, `stakeholder:1`, `session:<id>`, `run:<id>`.
 

@@ -150,5 +150,98 @@ class Show(Base):
         self.assertIn('trk brief item:4', self.bad('show', 'item:4', code=64))
 
 
+class Errors(Base):
+    """A pipe hides the exit code and an agent often drops stderr, so the error must be in stdout too."""
+    def run_trk(self, *args, **kw):
+        env = dict(os.environ, TRK_DB=self.db_file, TRK_CONFIG=os.path.join(self.tmp, 'c.json'))
+        kw = kw or {'stderr': subprocess.PIPE}
+        r = subprocess.run([sys.executable, os.path.join(REAL, 'bin', 'trk')] + list(args), env=env, stdout=subprocess.PIPE, text=True, timeout=30, **kw)
+        return r.returncode, r.stdout, r.stderr
+
+    def test_a_pipe_carries_the_error_once(self):
+        line = 'trk: workstream 99 not found\n'
+        self.assertEqual(self.run_trk('show', '99'), (1, line, line))
+        self.assertEqual(self.run_trk('show', '99', stderr=subprocess.DEVNULL)[:2], (1, line))
+        self.assertEqual(self.run_trk('show', '99', stderr=subprocess.STDOUT)[:2], (1, line))  # 2>&1: one stream, one line
+
+    def test_json_errors_are_json(self):
+        code, out, err = self.run_trk('show', '99', '--json')
+        self.assertEqual((code, json.loads(out), err), (1, {'error': 'workstream 99 not found'}, 'trk: workstream 99 not found\n'))
+        code, out, _ = self.run_trk('q', 'bakclog', '--json', stderr=subprocess.STDOUT)
+        self.assertEqual(code, 64)
+        self.assertIn("did you mean 'backlog'", json.loads(out)['error'])
+
+    def test_a_call_inside_a_program_writes_to_stderr_only(self):
+        self.assertEqual(self.cli('show', '99'), (1, '', 'trk: workstream 99 not found\n'))
+
+    def test_an_error_is_one_line_with_the_right_form(self):
+        w = str(self.ws('Import'))
+        for args, words in ((('next',), 'use: trk q ready --limit 5'), (('decisions',), 'use: trk q decisions_open'), (('needs_me',), 'use: trk q needs_me'),
+                            ((w,), 'use: trk show %s --brief' % w), (('timelin', w), "did you mean 'timeline'? form: trk timeline <ws-id>"),
+                            (('done', 'msg:1'), '(form: trk done <id|item:id>'), (('add', 'item', w, 'x', '--sesion', 'y'), 'did you mean --session? (form: trk add item <ws>'),
+                            (('facts', '--n', '3'), 'usage: trk facts')):
+            code, out, err = self.cli(*args)
+            self.assertEqual((code, out, len(err.splitlines())), (64, '', 1), args)
+            self.assertIn(words, err)
+
+    def test_a_wrong_value_gets_the_right_one(self):
+        w = str(self.ws('Import'))
+        for args, right in ((('set', w, 'status=merged'), 'done'), (('add', 'item', w, 'x', 'kind=task'), 'todo'), (('set', w, 'status=in-progress'), 'in_progress'),
+                            (('add', 'ref', w, 'ref=PR-1', 'state=merged'), 'done'), (('event', w, 'x', '--kind', 'comment'), 'note'), (('set', w, 'priority=high'), 'P1')):
+            self.assertIn('did you mean %r?' % right, self.bad(*args), args)
+        self.assertNotIn('did you mean', self.bad('set', w, 'status=qqq'))
+
+    def test_other_names_that_can_only_mean_one_command(self):
+        w = str(self.ws('Import', category='Admin'))
+        self.ok('note', w, 'first')
+        self.ok('event', 'add', w, 'second')
+        self.ok('update', w, 'next_step=Call Sam', 'cat=Admin', 'pri=P1')
+        self.assertEqual([r['text'] for r in self.js('events', w)], ['second', 'first'])
+        self.assertIn('second', self.ok('events'))
+        self.assertEqual(self.ok('list'), self.ok('ls'))
+        r = self.js('show', w)['workstream']
+        self.assertEqual((r['next_step'], r['category'], r['priority']), ('Call Sam', 'Admin', 'P1'))
+        out = self.ok('close', w, 'shipped')
+        self.assertIn('status=closed status_reason=', out)
+        r = self.js('show', w)['workstream']
+        self.assertEqual((r['status'], r['status_reason']), ('done', 'shipped'))
+
+    def test_close_meets_the_same_gate_as_done(self):
+        self.config(done_needs_proof=True)
+        w = str(self.ws('Import'))
+        self.assertEqual(self.bad('close', w), self.bad('done', w))
+        self.assertEqual(self.js('show', w)['workstream']['status'], 'in_progress')
+
+
+class Help(Base):
+    def test_every_command_has_short_help(self):
+        from trk import helptext
+        for name in cli.COMMANDS:
+            self.assertIn(name, helptext.HELP, 'write the help of trk %s in trk/helptext.py' % name)
+            out = self.ok('help', name)
+            self.assertLessEqual(len(out.splitlines()), 12, name)
+            self.assertLess(tokens(out), 260, name)
+            self.assertEqual(out, self.ok(name, '--help'))
+            self.assertIn('  trk %s' % name, out)
+            for form in helptext.HELP[name][1]:
+                self.assertTrue(form.startswith('trk ' + name), form)
+        self.assertIn('note is another name for it', self.ok('note', '--help'))
+
+    def test_the_main_help_is_short_and_help_all_has_every_command(self):
+        lines = self.ok('help').splitlines()
+        self.assertLessEqual(len(lines), 40)
+        self.assertLessEqual(max(map(len, lines)), 120)
+        self.assertLess(tokens('\n'.join(lines)), 840)  # it was 960 for the same commands
+        full, main = self.ok('help', '--all'), ' '.join(lines)
+        for name in cli.COMMANDS:
+            self.assertIn('trk ' + name, full)
+            self.assertRegex(main, r'\b%s\b' % name)
+
+    def test_help_needs_no_board_and_names_a_near_command(self):
+        cli.DB = os.path.join(self.tmp, 'none', 'x.db')
+        self.assertIn('trk add item <ws>', self.ok('add', '--help'))
+        self.assertIn("did you mean 'timeline'", self.bad('help', 'timelines', code=64))
+
+
 if __name__ == '__main__':
     unittest.main()

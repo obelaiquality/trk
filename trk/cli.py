@@ -1225,7 +1225,8 @@ def coerce(table, col, typ, val):
         raise TrkError('%s: %r must be %s %s' % (col, val, 'at least' if rm[1] else 'above', rm[0]))
     en = enum_values(table, col)
     if en and val not in en:
-        raise TrkError('%s: %r is not one of %s' % (col, val, ', '.join(en)))
+        from trk import helptext
+        raise TrkError('%s: %r is not one of %s%s' % (col, val, ', '.join(en), helptext.value_hint(table, col, val, en)))
     return val
 
 
@@ -1851,7 +1852,9 @@ FROM workstreams w ORDER BY cost_usd DESC, tokens DESC, w.id""", {})
 def run_view(db, name):
     V, p = views(db)
     if name not in V:
-        raise UsageError('unknown view %r; views: %s' % (name, ' '.join(sorted(V))))
+        from trk import helptext
+        hit = helptext.near(name, V)
+        raise UsageError('unknown view %r%s; views: %s' % (name, '; did you mean %r?' % hit if hit else '', ' '.join(sorted(V))))
     sql, _ = V[name]
     params = {k: v for k, v in p.items() if (':' + k) in sql}
     return [dict(r) for r in db.execute(sql, params)]
@@ -3494,7 +3497,9 @@ def parse(args, vals=(), bools=()):
                     raise UsageError('--%s needs a value' % k)
                 opts[k] = args[i]
             else:
-                raise UsageError('unknown option --%s' % k)
+                from trk import helptext
+                hit = helptext.near(k.split('=', 1)[0], list(vals) + list(bools))
+                raise UsageError('unknown option --%s%s' % (k, '; did you mean --%s?' % hit if hit else ''))
         else:
             pos.append(a)
         i += 1
@@ -3566,12 +3571,20 @@ def get_actor(opts):
     return opts.get('actor') or default_actor(), opts.get('session') or default_session()
 
 
+def short_names(t, f):
+    """cat= and pri= are the names of the options of `trk ls`, so they work as fields too. Any other wrong name is refused."""
+    for k, right in (('cat', 'category'), ('pri', 'priority')):
+        if k in f and right not in f and right in FIELD_ALIASES.get(t, {}).values():
+            f[right] = f.pop(k)
+    return f
+
+
 def cmd_set(args):
     pos, opts = parse(args, vals=('actor', 'session'))
     if len(pos) < 2:
         raise UsageError('usage: trk set <id|table:id> field=value ...')
     t, rid = target(pos[0])
-    f = kv(pos[1:])
+    f = short_names(t, kv(pos[1:]))
     if t == 'messages' and 'to' in f:
         f['to_person'] = f.pop('to')
     actor, session = get_actor(opts)
@@ -3618,6 +3631,7 @@ def cmd_add(args):
         f.update(kv(rest))
         if t == 'messages' and 'to' in f:
             f['to_person'] = f.pop('to')
+    short_names(t, f)
     db = connect()
     with Tx(db):
         new = create_row(db, t, f, actor, session)
@@ -3681,6 +3695,8 @@ def cmd_unpark(args):
 
 def cmd_event(args):
     pos, opts = parse(args, vals=('actor', 'session', 'kind'))
+    if pos[:1] == ['add']:  # `trk event add 5 "x"` can only mean `trk event 5 "x"`
+        pos = pos[1:]
     if len(pos) < 2:
         raise UsageError('usage: trk event <id|item:id> "<text>" [--actor X] [--session ID] [--kind note]')
     t, rid = target(pos[0])
@@ -3688,7 +3704,9 @@ def cmd_event(args):
         raise UsageError('events attach to workstreams or items')
     kind = opts.get('kind', 'note')
     if kind not in ENUMS[('events', 'kind')]:
-        raise TrkError('kind: %r is not one of %s' % (kind, ', '.join(ENUMS[('events', 'kind')])))
+        from trk import helptext
+        en = ENUMS[('events', 'kind')]
+        raise TrkError('kind: %r is not one of %s%s' % (kind, ', '.join(en), helptext.value_hint('events', 'kind', kind, en)))
     actor, session = get_actor(opts)
     db = connect()
     with Tx(db):
@@ -6086,34 +6104,44 @@ def cmd_demo(args):
 
 # ---------------------------------------------------------------- dispatch
 
-USAGE = """usage: trk <command> [args]
-  init [--default] | doctor [--json] | demo [--force] | ls [--cat X] [--status S] [--stage S] [--pri P1] [--all] [--json] | show <id> | groom ID [ID ...] | sweep [--enable | --disable | --due | --last] [--json] | q <view> | q brief --json | search "<text>" [--limit N]
-  add ws|item|msg|<table> ... | set <id|table:id> f=v ... | done item:<id> [reason] | park <id> "<why>" | unpark <id>
-  attach <id> <file> "<caption>" [--as NAME] (copy a picture or video to the row's history)
-  nudge msg:<id> [--date YYYY-MM-DD] [--json] (record that you nudged; sends nothing)
-  event <id> "<text>" [--actor X] [--session S] [--kind K] | ingest <file.json> | render [--out F] | export --json [--redact]
-  spec [<ws-id>] [--json] [--validate] | tick [--dry-run] [--json] [--record] | route <class|text> [--pri P1] [--attempt N] [--profiles FILE] [--requires TAG,...] [--json]
-  session-usage [FILE|-] [--dry-run] [--json] | usage-sync [--since YYYY-MM-DD] [--dry-run] [--json] | ui [--port N] [--open] [--url] | stats
-  work <item:N|N> [--print|--brief] | sessions [--unlinked] [--limit N] [--json] | link <session_id> <item:N|ws id> | link <session_id> --clear
-  roa [--json] | learn [--json] | timeline <ws-id> [--all] [--json] (events newest first, each with its reference e<id>)
-  history <ws-id> [field] [--json] (the whole old and new value of a change the event text cut short; undo an overwrite)
-  add ref <ws> ref=<id> kind=<k> state=<s> [source=..] [url=..] | set ref:<id> state=<s>
-  check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..] (save one direct read of a ref)
-  miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check] | misses [--json]
-  fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]
-  fact retire <id> why=".." | fact show <id> | facts ["<part>"] [--all] [--json] (small clean notes that outlive tasks: docs/FACTS.md)
-  play [<id> [--all] [--json]] | play new "<build>" [start=..] [intro=..] | play ask <id> "<question>" rows=12,15 [place=..] [look=..] [picture=FILE] [options="A|B"] [want=..] [at=N]
-  play drop <question> | play ready|finish|reopen <id> | play answer <question> "<option>" words="<exact words>" [player=P1] | play gaps [--json] (one card of up to 7 questions about one build: docs/PLAYTESTS.md)
-  wt [N] [--state open|kept|removed] [--json] | wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME] | wt keep PATH "why"
-  wt landed PATH into=REF how=".." | wt removed PATH | wt scan REPO [--json] (the worktrees of a ticket; an open one holds it: docs/AGENT-BOARD.md)
-  claim N|--next [--for 4h] [--take] [--as NAME] | release N | claims [--json] (who works on what; a lease that each write renews)
-  tell N|@NAME "text" [--as NAME] | inbox [--as NAME] [--peek] [--full] [--json] | inbox ID (messages between agents; only what is new since your last look)
-  handback N head=SHA proved=".." red=".." lead=".." [next=".."] [status=waiting|..] [to=NAME] [--as NAME] | handback show ID | handbacks [--new] (give a ticket back to its lead)
-  log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
-  dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
-  today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
-  hook (Claude Code hook, reads stdin) | hook --install (prints the settings.json snippet)
-views: needs_me due_soon stale waiting_on_others drafts_pending sent_no_reply parked approvals_pending commitments_open decisions_open cost_by_ws my_backlog autopilot review_rows checks_due ready backlog unclear"""
+USAGE = """trk: a board for people and coding agents. usage: trk <command> [args]
+help <command>: its options and values | help --all: every command | exit codes: 0 ok, 1 error, 64 wrong use
+read
+  ls [--cat X] [--status S] [--pri P1] [--all]       live workstreams, one line each
+  show <id> [<id> ...] [--brief | --full]            one or more workstreams; --brief: six short lines each
+  q <view>                                           ready backlog needs_me due_soon waiting_on_others stale parked
+                                                     unclear drafts_pending sent_no_reply approvals_pending
+                                                     decisions_open commitments_open my_backlog review_rows
+                                                     checks_due cost_by_ws autopilot
+  search "<text>"                                    rows, facts and events with these words
+  facts ["<part>" | <word> ...]                      the parts, the facts of one part, or the facts with a word
+  timeline <ws-id> | log [--ws ID]                   events, newest first, of one workstream or of the board
+  today | lint                                       your top actions for today | warnings about the board
+write
+  add ws "<title>" [f=v ...]                         a new workstream
+  add item <ws> "<title>" [f=v ...]                  a to-do, ask or follow-up on a workstream
+  add msg|ref|decision|approval|dep|risk <ws> f=v    other rows (trk help add)
+  set <id|item:id|table:id> f=v ...                  change fields: status next_step waiting_on priority ...
+  done <id|item:id> ["<reason>"]                     delivered; dropped: status=closed status_reason="<why>"
+  event <id|item:id> "<text>" [--kind K]             a dated note
+  park <id> "<why>" | unpark <id>                    put away, take back
+  attach <id> <file> "<caption>"                     a picture or video on the history of a row
+  check <ws> <ref> state=".." via=".."               save one direct read of a ref
+  miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> | misses [--json]
+  fact add "<text>" part=.. kind=decided|learned|dropped proof=".."
+  nudge msg:<id>                                     record that you nudged a sent message (sends nothing)
+several agents on one board (docs/AGENT-BOARD.md)
+  claim <id> | claim --next | release <id> | claims  take a ticket | give it back | who holds what
+  tell <id>|@NAME "<text>" | inbox                   a message to a ticket or a name | what is new for you
+  handback <id> head=SHA proved=".." red=".." lead=".." | handbacks      give a ticket back to its lead
+  wt [<id>] | wt add <id> PATH | wt removed PATH     the worktrees of a ticket; an open one holds it
+work and setup
+  work <item:N> [--print | --brief]                  start a session on an item, or print its prompt
+  play [<id>] | play new | ask | answer | finish     a card of questions about one build
+  ui [--open] | doctor | init                        the web page | check the setup | make or upgrade the database
+rare (help --all): demo dupes export groom history hook ingest learn link render roa route session-usage sessions spec
+                   stats sweep tick usage-sync
+options of write commands: --actor NAME, --session ID"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
             'done': cmd_done, 'park': cmd_park, 'unpark': cmd_unpark, 'event': cmd_event, 'q': cmd_q, 'groom': cmd_groom, 'sweep': cmd_sweep,
@@ -6136,30 +6164,42 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'play': lambda a: __import__('trk.play', fromlist=['x']).cmd_play(a)}
 
 
+def cmd_close(args):
+    """`trk close N` is `trk done N`: the same write and the same gates. In trk, closed is the other end (dropped work), so say so."""
+    cmd_done(args)
+    print('(status is done. For dropped or superseded work: trk set <id> status=closed status_reason="<why>")')
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
-    if not argv or argv[0] in ('-h', '--help', 'help'):
-        (sys.stdout if argv else sys.stderr).write(USAGE + '\n')
-        return 0 if argv else 64
-    fn = COMMANDS.get(argv[0])
-    if not fn:
-        sys.stderr.write('trk: unknown command %r\n' % argv[0])
+    if not argv:
+        sys.stderr.write(USAGE + '\n')
         return 64
+    name, rest = argv[0], argv[1:]
+    if name in ('-h', '--help', 'help') or '--help' in rest or rest[:1] == ['-h']:
+        from trk import helptext
+        return helptext.show(rest if name in ('-h', '--help', 'help') else [name])
+
+    def fail(e, code):
+        from trk import helptext
+        return helptext.fail(argv, helptext.with_form(argv, str(e)) if code == 64 else str(e), code)
+    fn = COMMANDS.get(name) or {'note': cmd_event, 'list': cmd_ls, 'update': cmd_set, 'close': cmd_close,
+                                'events': cmd_timeline if rest else cmd_log}.get(name)
+    if not fn:
+        from trk import helptext
+        return helptext.fail(argv, helptext.unknown_command(name), 64)
     os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
     try:
-        fn(argv[1:])
+        fn(rest)
     except CheckFailed:
         return 1
     except UsageError as e:
-        sys.stderr.write('trk: %s\n' % e)
-        return 64
+        return fail(e, 64)
     except TrkError as e:
-        sys.stderr.write('trk: %s\n' % e)
-        return 1
+        return fail(e, 1)
     except sqlite3.Error as e:
-        sys.stderr.write('trk: database error: %s\n' % e)
-        return 1
+        return fail('database error: %s' % e, 1)
     except BrokenPipeError:
         return 0
     return 0

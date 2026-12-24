@@ -1364,12 +1364,12 @@ class TestProvenance(Base):
         self.assertEqual(self.bad('show', '99999'), 'trk: workstream 99999 not found\n')
         self.assertEqual(self.bad('event', str(w), 'x', '--kind', 'zz'),
                          'trk: kind: \'zz\' is not one of note, status, field, created, closed, sent, reply, deploy, decision, import\n')
-        self.assertEqual(self.bad('done', 'msg:1', code=64), 'trk: done works on workstreams and items\n')
-        self.assertEqual(self.bad('event', 'msg:1', 'x', code=64), 'trk: events attach to workstreams or items\n')
+        self.assertEqual(self.bad('done', 'msg:1', code=64), 'trk: done works on workstreams and items (form: trk done <id|item:id> ["<reason>"])\n')
+        self.assertEqual(self.bad('event', 'msg:1', 'x', code=64), 'trk: events attach to workstreams or items (form: trk event <id|item:id> "<text>" [--kind K] [--actor X] [--session S])\n')
         self.assertEqual(self.bad('frobnicate', code=64), "trk: unknown command 'frobnicate'\n")
-        self.assertEqual(self.bad('add', 'zzz', code=64), "trk: unknown table 'zzz' (try: ws item msg stakeholder approval decision dep session run deploy risk commitment)\n")
-        self.assertEqual(self.bad('set', 'x', 'a=1', code=64), "trk: bad workstream id 'x' (use N, item:N, msg:N, ...)\n")
-        self.assertEqual(self.bad('set', 'item:x', 'a=1', code=64), "trk: bad id 'item:x'\n")
+        self.assertEqual(self.bad('add', 'zzz', code=64), "trk: unknown table 'zzz' (try: ws item msg stakeholder approval decision dep session run deploy risk commitment) (form: trk add ws \"<title>\" [field=value ...])\n")
+        self.assertEqual(self.bad('set', 'x', 'a=1', code=64), "trk: bad workstream id 'x' (use N, item:N, msg:N, ...) (form: trk set <id|table:id> field=value ...)\n")
+        self.assertEqual(self.bad('set', 'item:x', 'a=1', code=64), "trk: bad id 'item:x' (form: trk set <id|table:id> field=value ...)\n")
         self.assertEqual(self.bad('add', 'item', code=64).split('\n')[0].split(' [')[0], 'trk: usage: trk add item <ws> "<title>"')
 
     def test_ingest_exact_wording(self):

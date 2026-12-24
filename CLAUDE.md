@@ -51,7 +51,7 @@ trk ui [--port 7317] [--open] [--url]               local web UI on 127.0.0.1 (s
 trk demo [--force]                                  fill the database with synthetic sample data
 ```
 
-Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Writes log an event. Run `trk` with no arguments for the full list.
+Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. In a pipe the error line is also on stdout (`{"error": ..}` with `--json`). Writes log an event. `trk help` is the short list, `trk help <command>` one command, `trk help --all` everything.
 
 ## Hard rules
 
