@@ -4165,15 +4165,15 @@ def open_dependencies(db, ws_id=None):
     return out
 
 
-def blocker_text(dep):
-    """One line for an open dependency: who or what holds the row."""
+def blocker_text(dep, cut=clip):
+    """One line for an open dependency: who or what holds the row. `cut` shortens a long text and says so."""
     who = []
     if dep['blocked_by_ws'] is not None:
-        who.append('ws #%d %s [%s]' % (dep['blocked_by_ws'], plain(trunc(dep['blocked_by_ws_title'], 50)), dep['blocked_by_ws_status']))
+        who.append('ws #%d %s [%s]' % (dep['blocked_by_ws'], cut(dep['blocked_by_ws_title'], 50), dep['blocked_by_ws_status']))
     if dep['blocked_by_person']:
-        who.append(plain(dep['blocked_by_person']))
+        who.append(safe(dep['blocked_by_person']))
     if dep['blocked_by_text']:
-        who.append(plain(trunc(dep['blocked_by_text'], 90)))
+        who.append(cut(dep['blocked_by_text'], 90))
     return '%s%s' % (' / '.join(who) or '(no detail)', (' since ' + dep['since']) if dep['since'] else '')
 
 
@@ -4228,51 +4228,78 @@ def show_data(db, wid):
     return d
 
 
+SHOW_USAGE = 'usage: trk show <id> [<id> ...] [--brief | --full] [--fields a,b] [--json]'
+
+
 def cmd_show(args):
-    pos, opts = parse(args, bools=('json',))
-    if len(pos) != 1 or not is_id(pos[0]):
-        raise UsageError('usage: trk show <id> [--json]')
+    pos, opts = parse(args, vals=('fields',), bools=('json', 'brief', 'full'))
+    ids = [x.lstrip('#') for a in pos for x in a.split(',') if x]
+    if not ids or any(not is_id(x) or len(x) > 18 for x in ids) or (opts.get('brief') and opts.get('full')):
+        item = next((x for x in ids if x.startswith('item:')), None)
+        raise UsageError(SHOW_USAGE + (' (for an item: trk brief %s)' % item if item else ''))
+    ids = list(dict.fromkeys(int(x) for x in ids))
     db = connect()
-    d = show_data(db, int(pos[0]))
+    if opts.get('brief') or 'fields' in opts:
+        from trk import reads
+        return reads.show_short(db, ids, opts)
     if opts.get('json'):
-        return jprint(d)
+        rows = [show_data(db, i) for i in ids]
+        return jprint(rows[0] if len(rows) == 1 else rows)
+    missing = []
+    for n, i in enumerate(ids):
+        try:
+            d = show_data(db, i)
+        except TrkError as e:  # one wrong id does not hide the others
+            missing.append(str(e))
+            continue
+        if n:
+            print()
+        print_show(db, d, bool(opts.get('full')))
+    if missing:
+        raise TrkError('; '.join(missing))
+
+
+def print_show(db, d, full=False):
+    """One workstream as text. The next step is always whole; any other text that is cut says so and names --full."""
+    def cut(s, n):
+        return clip(s, 0 if full else n, '--full')
     w = d['workstream']
-    print('#%d %s' % (w['id'], plain(w['title'])))
+    print('#%d %s' % (w['id'], safe(w['title'])))
     for k, v in w.items():
         if k == 'stage' and v:
             v = config()['stage_labels'][v]
         if v not in (None, '') and k not in ('id', 'title', 'details'):
-            print('  %-14s %s' % (k, trunc(v, 220)))
+            print('  %-14s %s' % (k, cut(v, 0 if k == 'next_step' else 220)))
     if w.get('details'):
-        print('  details        %s' % trunc(w['details'], 300))
+        print('  details        %s' % cut(w['details'], 300))
     print('Open items (%d)' % len(d['items']))
     for i in d['items']:
-        print('  item:%d [%s] %s%s %s' % (i['id'], i['priority'] or '-', plain(i['owner']), (' due ' + i['due']) if i['due'] else '', trunc(i['title'], 110)))
+        print('  item:%d [%s] %s%s %s' % (i['id'], i['priority'] or '-', safe(i['owner']), (' due ' + i['due']) if i['due'] else '', cut(i['title'], 110)))
     print('Messages (%d)' % len(d['messages']))
     for m in d['messages']:
-        print('  msg:%d %s to %s: %s' % (m['id'], m['status'], plain(m['to_person']), trunc(m['subject'], 90)))
+        print('  msg:%d %s to %s: %s' % (m['id'], m['status'], safe(m['to_person']), cut(m['subject'], 90)))
     print('Stakeholders (%d)' % len(d['stakeholders']))
     for s in d['stakeholders']:
-        print('  %s (%s)%s' % (plain(s['person']), s['role'], (' last ' + s['last_contact']) if s['last_contact'] else ''))
+        print('  %s (%s)%s' % (safe(s['person']), s['role'], (' last ' + s['last_contact']) if s['last_contact'] else ''))
     print('Approvals (%d)' % len(d['approvals']))
     for a in d['approvals']:
-        print('  #%d %s: %s [%s]' % (a['id'], plain(a['approver']), trunc(a['item'], 80), a['status']))
+        print('  #%d %s: %s [%s]' % (a['id'], safe(a['approver']), cut(a['item'], 80), a['status']))
     if d['blocked_by']:
         print('Blocked by (%d)' % len(d['blocked_by']))
         for b in d['blocked_by']:
-            print('  dep:%d %s' % (b['id'], blocker_text(b)))
+            print('  dep:%d %s' % (b['id'], blocker_text(b, cut)))
     refs = [dict(r) for r in db.execute('SELECT * FROM refs WHERE ws_id=? ORDER BY id', (w['id'],))]
     if refs:
         print('Refs (%d)' % len(refs))
         for r in refs:
             raw = r['raw_state'] if r['raw_state'] and '_'.join(r['raw_state'].lower().split()) != r['state'] else None
-            print('  ref:%d %s %s [%s]%s%s' % (r['id'], plain(r['kind'] or '-'), trunc(r['ref'], 60),
-                                             r['state'] + (': ' + trunc(raw, 40) if raw else ''),
-                                             (' checked ' + plain(r['checked_at'])[:10]) if r['checked_at'] else ' not checked',
-                                             (' ' + trunc(r['title'], 60)) if r['title'] else ''))
+            print('  ref:%d %s %s [%s]%s%s' % (r['id'], safe(r['kind'] or '-'), cut(r['ref'], 60),
+                                             r['state'] + (': ' + cut(raw, 40) if raw else ''),
+                                             (' checked ' + safe(r['checked_at'])[:10]) if r['checked_at'] else ' not checked',
+                                             (' ' + cut(r['title'], 60)) if r['title'] else ''))
     print('Events (last %d)' % len(d['events']))
     for e in d['events']:
-        print('  %s %s/%s %s' % (plain(e['ts'])[:16], plain(e['actor']), e['kind'], trunc(e['text'], 120)))
+        print('  %s %s/%s %s' % (safe(e['ts'])[:16], safe(e['actor']), e['kind'], cut(e['text'], 120)))
 
 
 def spec_targets(db, wid):

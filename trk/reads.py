@@ -64,3 +64,92 @@ def field_name(name, known, aliases=None):
         return alias
     near = difflib.get_close_matches(name, known, 1, 0.6)
     raise C.UsageError('unknown field %r%s (fields: %s)' % (name, '; did you mean %r?' % near[0] if near else '', ', '.join(known)))
+
+
+# ---------------------------------------------------------------- trk show --brief and --fields
+
+EXTRA = ('open_items', 'blocked_by', 'last_event')  # what --fields can name next to the columns of a workstream
+
+
+def last_event(db, wid):
+    """The newest event that says something: a field change is bookkeeping, so it counts only when there is nothing else."""
+    r = db.execute("SELECT id, ts, actor, kind, text FROM events WHERE ws_id=? ORDER BY kind='field', id DESC LIMIT 1", (wid,)).fetchone()
+    return dict(r, ref=C.event_ref(r['id'])) if r else None
+
+
+def short_row(db, wid):
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
+    if not w:
+        raise C.TrkError('workstream %s not found' % wid)
+    return dict(w, last_event=last_event(db, wid), blocked_by=C.open_dependencies(db, wid).get(wid, []),
+                open_items=db.execute("SELECT count(*) FROM items WHERE ws_id=? AND status IN ('open','waiting')", (wid,)).fetchone()[0])
+
+
+BRIEF = ('id', 'title', 'status', 'stage', 'priority', 'health', 'parked', 'parked_reason', 'next_step', 'waiting_on', 'waiting_reason') + EXTRA
+
+
+def event_line(e, width, how):
+    return '%s %s %s: %s' % (e['ref'], C.timeline_when(e['ts']), C.safe(e['actor'] or '-'), C.clip(e['text'], width, how))
+
+
+def state_words(w):
+    """'in_progress P1 amber', with the stage's label and `parked` when they say more."""
+    stage = C.config()['stage_labels'][w['stage']] if w['stage'] else None
+    return ' '.join(C.safe(x) for x in ('parked' if w['parked'] else None, w['status'], stage and '(%s)' % stage, w['priority'], w['health']) if x)
+
+
+def hold_text(w):
+    """Who or what the row waits for, or '' when nothing holds it."""
+    out = []
+    if w['waiting_on']:
+        out.append(C.safe(w['waiting_on']) + (' (%s)' % C.safe(w['waiting_reason']) if w['waiting_reason'] else ''))
+    return '; '.join(out + [C.blocker_text(b) for b in w['blocked_by']])
+
+
+def print_brief(w):
+    print('#%d %s [%s]' % (w['id'], C.safe(w['title']), state_words(w)))
+    print('  next: %s' % (C.safe(w['next_step']) or '(none)'))
+    hold = hold_text(w)
+    if hold:
+        print('  waits on: %s' % hold)
+    if w['parked'] and w['parked_reason']:
+        print('  parked: %s' % C.clip(w['parked_reason'], 160, '--full'))
+    print('  open items: %d' % w['open_items'])
+    if w['last_event']:
+        print('  last: %s' % event_line(w['last_event'], 160, '--full'))
+
+
+def value_text(k, v):
+    if k == 'last_event':
+        return event_line(v, 0, None) if v else ''
+    if k == 'blocked_by':
+        return '; '.join(C.blocker_text(b) for b in v)
+    return C.safe(v)
+
+
+def show_short(db, ids, opts):
+    """`trk show ID ... --brief`: about five lines each. `--fields a,b`: one line for each field, whole."""
+    short = Short(opts)
+    if short.fields:
+        known = [c for c in C.cols(db, 'workstreams')] + list(EXTRA)
+        short.check(known, C.FIELD_ALIASES['workstreams'])
+    names = short.fields or BRIEF
+    rows, missing = [], []
+    for i in ids:
+        try:
+            rows.append(short_row(db, i))
+        except C.TrkError as e:
+            missing.append(str(e))
+    if short.json:
+        if missing:
+            raise C.TrkError('; '.join(missing))
+        out = [dict({'id': w['id']}, **{k: w[k] for k in names}) for w in rows]
+        return C.jprint(out[0] if len(ids) == 1 else out)
+    for w in rows:
+        if short.fields:
+            for k in names:
+                print('#%d %s: %s' % (w['id'], k, value_text(k, w[k])))
+        else:
+            print_brief(w)
+    if missing:
+        raise C.TrkError('; '.join(missing))

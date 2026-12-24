@@ -96,5 +96,59 @@ class Facts(Base):
         self.assertIn('[retired: no longer true]', self.ok('facts', 'zeppelin', '--all'))
 
 
+class Show(Base):
+    def setUp(self):
+        super().setUp()
+        self.next = 'Open the ledger and ' + text(3, 90) + ' then stop'
+        self.a = self.ws('Import runs twice', priority='P1', next_step=self.next, waiting_on='Sam', details=text(1, 200), outcome=text(2, 60))
+        self.b = self.ws('Label printer', priority='P2')
+        self.ins('dependencies', ws_id=self.a, blocked_by_ws=self.b, type='other')
+        for i in range(12):
+            self.ins('items', ws_id=self.a, title='Task %d %s' % (i, text(i, 20)), status='open', owner='Alex')
+            self.ins('events', ws_id=self.a, actor='worker', kind='note', text='Result %d %s' % (i, text(i, 60)))
+        self.ins('events', ws_id=self.a, actor='worker', kind='field', text='health: green -> amber')
+
+    def test_brief_is_six_short_lines_with_the_whole_next_step(self):
+        out, whole = self.ok('show', str(self.a), '--brief'), self.ok('show', str(self.a))
+        self.assertLessEqual(len(out.splitlines()), 6)
+        self.assertGreater(tokens(whole), 1200)
+        self.assertLess(tokens(out), 260)
+        self.assertEqual(out.splitlines()[0], '#%d Import runs twice [in_progress P1]' % self.a)
+        for part in ('next: ' + self.next + '\n', 'waits on: Sam; ws #%d Label printer [in_progress]' % self.b, 'open items: 12', 'worker: Result 11'):
+            self.assertIn(part, out)
+
+    def test_several_ids_in_one_call(self):
+        out = self.ok('show', str(self.a), '%d,#%d' % (self.b, self.a), '--brief')
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith('#')],
+                         ['#%d Import runs twice [in_progress P1]' % self.a, '#%d Label printer [in_progress P2]' % self.b])
+        self.assertIn('\n\n#%d Label printer\n' % self.b, self.ok('show', str(self.a), str(self.b)))
+        self.assertEqual([d['workstream']['id'] for d in self.js('show', str(self.a), str(self.b))], [self.a, self.b])
+        self.assertEqual(self.js('show', str(self.a))['workstream']['id'], self.a)  # one id: the object as before
+
+    def test_a_wrong_id_does_not_hide_the_others(self):
+        for extra in ((), ('--brief',), ('--fields', 'title')):
+            code, out, err = self.cli('show', '999', str(self.b), *extra)
+            self.assertEqual((code, err), (1, 'trk: workstream 999 not found\n'))
+            self.assertIn('Label printer', out)
+
+    def test_a_cut_text_says_so_and_full_shows_it(self):
+        out = self.ok('show', str(self.a))
+        self.assertIn('  next_step      ' + self.next + '\n', out)
+        for ln in out.splitlines():
+            if '\u2026' in ln:
+                self.assertRegex(ln, r'\u2026 \[\+\d+: --full\]$')
+        self.assertGreater(out.count(': --full]'), 10)
+        full = self.ok('show', str(self.a), '--full')
+        self.assertNotIn('\u2026', full)
+        self.assertIn(text(1, 200), full)
+
+    def test_fields_are_whole_and_a_wrong_name_gets_the_right_one(self):
+        self.assertEqual(self.ok('show', str(self.a), '--fields', 'next,open_items'),
+                         '#%d next_step: %s\n#%d open_items: 12\n' % (self.a, self.next, self.a))
+        self.assertEqual(self.js('show', str(self.a), '--fields', 'status'), {'id': self.a, 'status': 'in_progress'})
+        self.assertIn("did you mean 'next_step'", self.bad('show', str(self.a), '--fields', 'nextstep', code=64))
+        self.assertIn('trk brief item:4', self.bad('show', 'item:4', code=64))
+
+
 if __name__ == '__main__':
     unittest.main()
