@@ -285,7 +285,7 @@ class Lint(Base):
         self.d.commit()
 
     def test_clean_board(self):
-        self.ws('Alpha', next_step='Review the plan on 3 Dec', target_date='2026-12-20')
+        self.ws('Alpha', next_step='Review the plan on 3 Dec', target_date=cli.add_days(10))  # `trk lint` below reads the real clock
         self.assertEqual(self.find(), [])
         self.assertEqual(self.ok('lint'), '(none)\n')
         self.assertEqual(json.loads(self.ok('lint', '--json')), [])
