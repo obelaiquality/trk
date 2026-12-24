@@ -4,7 +4,7 @@ A name comes from `--as NAME`, else TRK_ACTOR, else the folder name of the linke
 checkout gives no name, and neither does the folder of the board itself: that is where the lead works. With no name a write is
 logged as LEAD, and a claim is refused, because all workers would look the same.
 """
-import os
+import os, sys
 import re
 
 LEAD = 'orchestrator'
@@ -64,6 +64,15 @@ def known(name, what):
         from trk import cli as C
         raise C.UsageError('%s needs your name, because all workers would look the same: --as NAME, or set TRK_ACTOR' % what)
     return checked(who, 'TRK_ACTOR')
+
+
+def reader(name=None):
+    """(name, does this look count?) for a list of what is new. A look with no known name shows the mail of LEAD but moves no place:
+    a worker that forgot its name must not take the mail away from the lead."""
+    who, sure = whoami(name)
+    if not sure:
+        sys.stderr.write('trk: you gave no name, so this look does not count and the list stays new. The lead adds: --as %s\n' % LEAD)
+    return who, sure
 
 
 def harmless(text):

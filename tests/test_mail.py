@@ -91,6 +91,31 @@ class Reader(Mail):
         self.ok('handbacks', '--new', '--as', 'orchestrator')
         self.assertEqual(self.new('orchestrator'), [('w1', None, 'first')], 'the list of hand-backs hides no mail')
 
+    def test_a_reader_with_no_name_does_not_take_the_mail_of_the_lead(self):
+        n = self.ws('A')
+        self.back(n, 'w1')
+        self.tell('@orchestrator', 'hello', 'w1')
+        os.environ.pop('TRK_ACTOR')
+        for args in (('inbox',), ('handbacks', '--new')):
+            code, out, err = self.cli(*args)
+            self.assertEqual((code, 'w1' in out), (0, True))
+            self.assertIn('this look does not count', err)
+            self.assertIn('--as orchestrator', err)
+        self.assertEqual(self.sql('SELECT * FROM cursors'), [])
+        self.assertEqual(self.cli('inbox', '--peek')[2], '')
+        self.assertEqual(len(self.new('orchestrator')), 2)
+        self.assertEqual(self.new('orchestrator'), [])
+
+    def test_tell_says_who_gets_it(self):
+        n = self.ws('A')
+        self.claim(n, 'w1')
+        self.assertIn('you hold it, so only a later holder gets this', self.tell(n, 'to the lead?', 'w1'))
+        self.d.execute("UPDATE claims SET until='2026-01-01T00:00:00Z'")
+        self.d.commit()
+        out = self.tell(n, 'still there?')
+        self.assertIn('the lease of w1 ended', out)
+        self.assertNotIn('held by', out)
+
     def test_a_long_list_comes_in_pages_and_loses_nothing(self):
         n = self.ws('A')
         self.claim(n, 'w1')
@@ -161,6 +186,10 @@ class Text(Mail):
         self.assertIn('secret plan', self.ok('export', '--json'))
         out = json.loads(self.ok('export', '--json', '--redact'))
         self.assertEqual([e for e in out['events'] if e['kind'] in ('tell', 'handback')], [])
+        self.ok('wt', 'add', str(n), self.folder('one'))
+        out = json.loads(self.ok('export', '--json', '--redact'))
+        self.assertNotIn(self.tmp, json.dumps(out), 'no local path')
+        self.assertEqual([t for t in ('worktrees', 'claims', 'cursors') if t in out], [])
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@ Several agents can work on one board at the same time. These commands say who ha
 
 ## Your name
 
-A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the linked git worktree in which you run the command. A main checkout gives no name. The folder of the board gives none either. Without a name you are `orchestrator`, the lead.
+A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the linked git worktree in which you run the command. A main checkout gives no name. The folder of the board gives none either. Without a name you are `orchestrator`, the lead, but a look at the new mail or hand-backs then does not count. So the lead adds `--as orchestrator`, or sets `TRK_ACTOR`.
 
 ## Worktrees
 

@@ -35,7 +35,15 @@ def cmd_tell(args):
             if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (n,)).fetchone():
                 raise C.TrkError('workstream %d not found' % n)
             eid, claim = C.add_event(db, n, None, who, C.default_session(), 'tell', text), claim_of(db, n)
-            to, more = '#%d' % n, ', held by %s' % claim['holder'] if claim else ' (nobody holds it: the next holder gets it)'
+            to = '#%d' % n
+            if not claim:
+                more = ' (nobody holds it: the next holder gets it)'
+            elif claim['holder'] == who:
+                more = ' (you hold it, so only a later holder gets this. To reach somebody now: trk tell @NAME "..")'
+            elif claim['live']:
+                more = ', held by %s' % claim['holder']
+            else:
+                more = ' (the lease of %s ended %s: %s or the next holder gets it)' % (claim['holder'], C.timeline_when(claim['until']), claim['holder'])
     db.close()
     print('ok %s to %s%s' % (C.event_ref(eid), to, more))
 
@@ -86,7 +94,7 @@ def cmd_inbox(args):
     ids = [p[1:] if p[:1] == 'e' else p for p in pos]
     if not all(C.is_id(i) for i in ids):
         raise C.UsageError(USAGE)
-    who = W.whoami(opts.get('as'))[0]
+    who, counts = W.whoami(opts.get('as')) if ids or opts.get('peek') else W.reader(opts.get('as'))
     db = C.connect()
     if ids:  # whole texts again: a look at one message moves no place
         rows = [db.execute("SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.id=? AND e.kind IN ('tell','handback')", (int(i),)).fetchone()
@@ -98,7 +106,8 @@ def cmd_inbox(args):
     else:
         with C.Tx(db):
             rows = new_for(db, who)
-            mark(db, who, rows)
+            if counts:
+                mark(db, who, rows)
     db.close()
     if opts.get('json'):
         return C.jprint({'for': who, 'notice': W.NOTICE, 'more': len(rows) == PAGE, 'mail': [

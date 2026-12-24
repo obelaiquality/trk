@@ -182,12 +182,12 @@ def cmd_handbacks(args):
     limit = opts.get('limit', '20')
     if pos or not (C.is_id(limit) and 0 < int(limit) <= 1000):
         raise C.UsageError(USAGE)
-    who = W.whoami(opts.get('as'))[0]
     db = C.connect()
     if opts.get('new'):
+        who, counts = W.whoami(opts.get('as')) if opts.get('peek') else W.reader(opts.get('as'))
         with C.Tx(db):
             rows = db.execute(SELECT + ' AND e.id>? ORDER BY e.id DESC', (seen(db, who, 'handbacks'),)).fetchall()
-            if rows and not opts.get('peek'):
+            if rows and counts and not opts.get('peek'):
                 move_to(db, who, 'handbacks', rows[0]['id'])
     else:
         rows = db.execute(SELECT + ' ORDER BY e.id DESC LIMIT ?', (int(limit),)).fetchall()
