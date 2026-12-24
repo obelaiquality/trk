@@ -40,18 +40,18 @@ trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
 trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts lists the parts, trk facts "<part>"|<word> reads them
 trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
+trk search "<text>"
 trk wt [N] | add N PATH | keep PATH "why" | landed PATH into=.. how=".." | removed PATH | scan REPO   worktrees of a ticket (docs/AGENT-BOARD.md)
 trk claim N|--next [--for 4h] | trk release N | trk claims   who works on which ticket (docs/AGENT-BOARD.md)
 trk tell N|@NAME "text"   /   trk inbox [--as NAME]   messages between agents; the inbox shows only what is new (docs/AGENT-BOARD.md)
 trk handback N head=SHA proved=".." red=".." lead=".."   give a ticket back to its lead; trk handbacks [--new] lists them (docs/AGENT-BOARD.md)
-trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
 trk ui [--port 7317] [--open] [--url]               local web UI on 127.0.0.1 (sign-in link with a token)
 trk demo [--force]                                  fill the database with synthetic sample data
 ```
 
-Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. In a pipe the error line is also on stdout (`{"error": ..}` with `--json`). Writes log an event. `trk help` is the short list, `trk help <command>` one command, `trk help --all` everything.
+Every list takes `--limit N` (0 = all), `--fields a,b` and `--width N` (0 = whole texts); use them instead of `head` and `cut`. Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. In a pipe the error line is also on stdout (`{"error": ..}` with `--json`). Writes log an event. `trk help` is the short list, `trk help <command>` one command, `trk help --all` everything.
 
 ## Hard rules
 

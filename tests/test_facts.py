@@ -295,7 +295,8 @@ class Search(Base):
         for i in range(5):
             self.ws('Crowd %d' % i)
         self.assertEqual(len(json.loads(self.ok('search', 'crowd', '--limit', '2', '--json'))), 2)
-        self.assertEqual(self.cli('search', 'crowd', '--limit', '0')[0], 64)
+        self.assertGreater(len(json.loads(self.ok('search', 'crowd', '--limit', '0', '--json'))), 2)  # 0 = all
+        self.assertEqual(self.cli('search', 'crowd', '--limit', '1001')[0], 64)
         self.assertEqual(self.cli('search', 'crowd', '--limit', 'x')[0], 64)
 
     def test_replaced_and_retired_facts_leave_the_index(self):

@@ -325,9 +325,6 @@ def facts_of(db, part, older=False):
     return [dict(r) for r in db.execute('SELECT * FROM facts WHERE %s ORDER BY ts DESC, id DESC' % where, (part,))]
 
 
-FOUND = 10  # facts that a word finds, in text
-
-
 def search_facts(db, q):
     """The current facts that a question finds, best first: all its words (as prefixes), then the most different words as whole words
     (or another name of a part, config part_words). Only facts are searched, so a busy log cannot push a fact out."""
@@ -390,8 +387,7 @@ def cmd_facts(args):
         return C.jprint(shorter(out, short))
     if short.fields:
         rows = [r for p in out for r in p['facts'] + p['older']]
-        C.table_print(rows, short.fields, limit=short.width)
-        return short.end(left)
+        return reads.table(rows, short, left=left)
     shown = False
     for p in out:
         if not p['facts'] and not p['older'] and not pos:
@@ -406,7 +402,7 @@ def cmd_facts(args):
             print('  (none)')
     if not shown:
         print('(no facts)')
-    short.end(left)
+    short.end(left, short.cuts([r for p in out for r in p['facts'] + p['older']]))
 
 
 def limit_parts(out, short):
@@ -434,6 +430,7 @@ def shorter(out, short):
 def find_facts(db, word, short, everything):
     """`trk facts WORD` when no part has that name: the facts that the word finds, one line each, best first."""
     import difflib
+    from trk import reads
     found, older = search_facts(db, word), search_older(db, word) if everything else []
     names = part_names(db)
     if not found and not older:
@@ -442,14 +439,13 @@ def find_facts(db, word, short, everything):
         raise C.TrkError('no part %r and no fact with that word%s; %s' % (
             word, '; did you mean "%s"?' % near if near else '', 'trk facts lists the %d parts' % len(names) if names else 'no parts are set (see "parts" in the config)'))
     if short.asked is None and not short.json and not everything:
-        short.limit = FOUND
+        short.limit = reads.FOUND
     rows, left = short.head(found + older)
     if short.json:
         old = {r['id'] for r in older}
         return C.jprint(shorter(by_part([r for r in rows if r['id'] not in old], [r for r in rows if r['id'] in old], word), short))
     if short.fields:
-        C.table_print(rows, short.fields, limit=short.width)
-        return short.end(left)
+        return reads.table(rows, short, left=left)
     low, counts = word.lower(), part_counts(db)
     like = [n for n in names if low in n.lower()] or [canon_part(db, n) for n in difflib.get_close_matches(low, [n.lower() for n in names], 1, 0.8)]
     print('no part "%s"%s; %d fact%s with that word, best first:' % (
@@ -457,7 +453,7 @@ def find_facts(db, word, short, everything):
     for r in rows:
         current = r['replaced_by'] is None and r['retired_why'] is None
         print_fact(r, width=short.width, part=True, mark=None if current else state(r))
-    short.end(left)
+    short.end(left, short.cuts(rows))
 
 
 def overview(db):

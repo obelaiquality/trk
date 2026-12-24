@@ -3438,6 +3438,7 @@ def fts_query(q):
     return ' '.join('"%s"*' % t for t in terms)
 
 
+SEARCH_MAX = 1000  # rows of one search
 SEARCH_RANK = "bm25(search, 0.0, 0.0, 1.0, 2.0)"
 SEARCH_SQL = ("SELECT kind, ref, title, snippet(search, 3, '[', ']', '...', 14) AS snippet, " + SEARCH_RANK + " AS rk FROM search "
               "WHERE search MATCH ? ORDER BY rk LIMIT ?")
@@ -3866,32 +3867,38 @@ def local_day(ts):
 
 def cmd_log(args):
     """trk log: the newest events of the whole board. Field changes of one workstream on one day show as one line (--all: each)."""
-    pos, opts = parse(args, vals=('limit', 'ws'), bools=('all', 'json'))
-    usage = 'usage: trk log [--limit N] [--ws ID] [--all] [--json]'
-    if pos or any(k in opts and not str(opts[k]).isdigit() for k in ('limit', 'ws')):
-        raise UsageError(usage)
-    limit = int(opts.get('limit', 100))
+    from trk import reads
+    pos, opts = parse(args, vals=('ws',) + LIST_VALS, bools=('all', 'json'))
+    if pos:
+        raise UsageError('usage: trk log [--ws ID] [--all] [--limit N] [--fields a,b] [--width N] [--json]')
+    short, wid = reads.Short(opts, width=reads.TEXT), reads.number(opts, 'ws')
+    if short.json and short.asked is None:
+        short.limit = 100  # as it always was
     db = connect()
     try:
         sql = 'SELECT e.id, e.ts, e.ws_id, e.item_id, e.actor, e.kind, e.text, w.title AS ws_title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id'
-        par = []
-        if 'ws' in opts:
-            sql += ' WHERE e.ws_id=?'
-            par.append(int(opts['ws']))
-        rows = [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + ' ORDER BY e.ts DESC, e.id DESC LIMIT ?', par + [limit])]
+        only, par = (' WHERE e.ws_id=?', [wid]) if wid is not None else ('', [])
+        rows = [dict(r, ref=event_ref(r['id'])) for r in db.execute(sql + only + ' ORDER BY e.ts DESC, e.id DESC LIMIT ?', par + [short.limit or -1])]
+        left = db.execute('SELECT count(*) FROM events e' + only, par).fetchone()[0] - len(rows)
     finally:
         db.close()
     entries = rows if opts.get('all') else fold_events(rows, local_day)
+    if short.fields:
+        short.check(('ref', 'id', 'ts', 'ws_id', 'ws_title', 'item_id', 'actor', 'kind', 'text'))
+        entries = [dict(e, ref='%s+%d' % (event_ref(e['ids'][0]), len(e['ids']) - 1), id=e['ids'][0], kind='field') if e.get('fold') else e for e in entries]
     if opts.get('json'):
-        return jprint(entries)
+        return jprint([short.pick(e) for e in entries])
     if not entries:
         return print('(no events)')
+    if short.fields:
+        return reads.table(entries, short, left=left)
     for e in entries:
         ws = '#%d %s: ' % (e['ws_id'], trunc(e.get('ws_title') or (e['rows'][0].get('ws_title') if e.get('fold') else ''), 30)) if e['ws_id'] else ''
         ref = '%s+%d' % (event_ref(e['ids'][0]), len(e['ids']) - 1) if e.get('fold') else e['ref']
-        print('%s  %s  %s  %s%s' % (ref, timeline_when(e['ts']), plain(e['actor'] or '-'), ws, plain(e['text'] or '')))
+        print('%s  %s  %s  %s%s' % (ref, timeline_when(e['ts']), safe(e['actor'] or '-'), safe(ws), clip(e['text'], short.width)))
     if len(entries) < len(rows):
         print('(%d events are %d lines: trk log --all lists every change)' % (len(rows), len(entries)))
+    short.end(left, short.cuts(entries))
 
 
 def timeline_when(ts, this_year=None):
@@ -4113,26 +4120,31 @@ def cmd_misses(args):
 
 
 def cmd_timeline(args):
-    pos, opts = parse(args, bools=('all', 'json'))
-    if len(pos) != 1:
-        raise UsageError('usage: trk timeline <ws-id> [--all] [--json]')
-    t, wid = target(pos[0])
+    from trk import reads
+    pos, opts = parse(args, vals=LIST_VALS, bools=('all', 'json'))
+    t, wid = target(pos[0]) if len(pos) == 1 else (None, None)
     if t != 'workstreams':
-        raise UsageError('usage: trk timeline <ws-id> [--all] [--json]')
+        raise UsageError('usage: trk timeline <ws-id> [--all] [--limit N] [--fields a,b] [--width N] [--json]')
+    short = reads.Short(opts, width=reads.TEXT)
+    short.check(('ref', 'id', 'ts', 'item_id', 'actor', 'kind', 'text'))
     db = connect()
     if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (wid,)).fetchone():
         raise TrkError('workstream %s not found' % wid)
-    rows = timeline_rows(db, wid, bool(opts.get('all')))
+    every = timeline_rows(db, wid, bool(opts.get('all')))
+    rows, left = short.head(every)
     if opts.get('json'):
-        return jprint(rows)
-    hidden = 0 if opts.get('all') else len(timeline_rows(db, wid, True)) - len(rows)
+        return jprint([short.pick(r) for r in rows])
+    if short.fields and rows:
+        return reads.table(rows, short, left=left)
+    hidden = 0 if opts.get('all') else len(timeline_rows(db, wid, True)) - len(every)
     if not rows:
         print('(no events)')
     w = max((len(r['ref']) for r in rows), default=0)
     for r in rows:
-        print('%-*s  %s  %s  %s' % (w, r['ref'], timeline_when(r['ts']), plain(r['actor'] or '-'), plain(r['text'] or '')))
+        print('%-*s  %s  %s  %s' % (w, r['ref'], timeline_when(r['ts']), safe(r['actor'] or '-'), clip(r['text'], short.width)))
     if hidden:
         print('(%d field change%s hidden: trk timeline %d --all)' % (hidden, '' if hidden == 1 else 's', wid))
+    short.end(left, short.cuts(rows))
 
 
 def history_rows(db, wid, field=None):
@@ -4196,8 +4208,11 @@ def blocker_text(dep, cut=clip):
 
 
 def cmd_ls(args):
-    pos, opts = parse(args, vals=('cat', 'status', 'pri', 'stage'), bools=('all', 'json'))
+    from trk import reads
+    pos, opts = parse(args, vals=('cat', 'status', 'pri', 'stage') + LIST_VALS, bools=('all', 'json'))
+    short = reads.Short(opts, reads.LS_ROWS, 52)
     db = connect()
+    short.check(list(cols(db, 'workstreams')) + ['blocked_by'], FIELD_ALIASES['workstreams'])
     where, p = [], []
     if not opts.get('all'):
         where.append('NOT %s' % HIDDEN_SQL)
@@ -4213,23 +4228,29 @@ def cmd_ls(args):
     if 'stage' in opts:
         where.append('w.stage=?')
         p.append(stage_key(opts['stage']))
-    rows = db.execute('SELECT w.id,w.priority,w.health,w.title,w.status,w.stage,w.waiting_on,w.last_activity,w.category FROM workstreams w %s '
-                      'ORDER BY w.priority, w.id' % ('WHERE ' + ' AND '.join(where) if where else ''), p).fetchall()
+    names = 'w.*' if short.fields else 'w.id,w.priority,w.health,w.title,w.status,w.stage,w.waiting_on,w.last_activity,w.category'
+    rows, left = short.head(db.execute('SELECT %s FROM workstreams w %s ORDER BY w.priority, w.id'
+                                       % (names, 'WHERE ' + ' AND '.join(where) if where else ''), p).fetchall())
     deps = open_dependencies(db)
     if opts.get('json'):
-        return jprint([dict(r, blocked_by=deps.get(r['id'], [])) for r in rows])
+        return jprint([short.pick(dict(r, blocked_by=deps.get(r['id'], []))) for r in rows])
+    if short.fields:
+        return reads.table([dict(r, blocked_by='; '.join(blocker_text(d) for d in deps.get(r['id'], []))) for r in rows], short, left=left)
     tty = sys.stdout.isatty()
     labels = config()['stage_labels']
     width = max([11] + [len(labels[r['stage']]) for r in rows if r['stage']])
     print('%3s %-2s   %-52s %-*s %-18s %s' % ('id', 'pr', 'title', width, 'status', 'waiting on', 'last'))
+    cut = False
     for r in rows:
         dot = DOT.get(r['health'], ('·', '-'))[0 if tty else 1]
-        title = trunc(r['title'], 52)
-        if r['id'] in deps:  # the tag takes room from the title, so the columns stay in line
-            tag = ' [dep %d]' % len(deps[r['id']])
-            title = trunc(r['title'], 52 - len(tag)) + tag
-        print('%3d %-2s %s %-52s %-*s %-18s %s' % (r['id'], plain(r['priority']), dot, title, width, plain(labels.get(r['stage'], r['status'])),
-                                                  trunc(r['waiting_on'], 18), short_date(r['last_activity'])))
+        tag = ' [dep %d]' % len(deps[r['id']]) if r['id'] in deps else ''
+        title = safe(r['title'])
+        if short.width:  # the tag takes room from the title, so the columns stay in line
+            cut = cut or len(title) > short.width - len(tag)
+            title = trunc(title, max(1, short.width - len(tag)))
+        print('%3d %-2s %s %-52s %-*s %-18s %s' % (r['id'], plain(r['priority']), dot, title + tag, width, plain(labels.get(r['stage'], r['status'])),
+                                                  trunc(safe(r['waiting_on']), 18), short_date(r['last_activity'])))
+    short.end(left, cut)
 
 
 def show_data(db, wid):
@@ -4515,9 +4536,11 @@ def cmd_groom(args):
 
 
 def cmd_q(args):
-    pos, opts = parse(args, bools=('json',))
+    from trk import reads
+    pos, opts = parse(args, vals=LIST_VALS, bools=('json',))
     if len(pos) != 1:
-        raise UsageError('usage: trk q <view>  (views: %s)' % ' '.join(view_names()))
+        raise UsageError('usage: trk q <view> [--limit N] [--fields a,b] [--width N] [--json]  (views: %s)' % ' '.join(view_names()))
+    short = reads.Short(opts, width=60)
     db = connect()
     if pos[0] == 'brief' and opts.get('json'):
         # One consistent snapshot, without loading events, facts or unrelated decisions.
@@ -4537,30 +4560,42 @@ def cmd_q(args):
                            'unclear': run_view(db, 'unclear'), 'decisions': decisions})
         finally:
             db.close()
-    rows = run_view(db, pos[0])
+    if pos[0] == 'brief':
+        raise UsageError('q brief is JSON only: trk q brief --json')
+    rows, left = short.head(run_view(db, pos[0]))
+    if rows:
+        short.check(rows[0], FIELD_ALIASES['workstreams'])
     if opts.get('json'):
-        return jprint(rows)
-    table_print(rows, list(rows[0].keys()) if rows else [], {'title': 70, 'subject': 60})
+        return jprint([short.pick(r) for r in rows])
+    reads.table(rows, short, list(rows[0]) if rows else [], {'title': 70}, left)
 
 
 def cmd_search(args):
-    pos, opts = parse(args, vals=('limit',), bools=('json',))
+    from trk import reads
+    pos, opts = parse(args, vals=LIST_VALS, bools=('json',))
     if not pos:
-        raise UsageError('usage: trk search "<text>" [--limit N] [--json]')
-    lim = opts.get('limit', '30')
-    if not (lim.isascii() and lim.isdigit() and 1 <= int(lim) <= 1000):
-        raise UsageError('--limit needs a whole number from 1 to 1000')
+        raise UsageError('usage: trk search "<text>" [--limit N] [--fields a,b] [--width N] [--json]')
+    short = reads.Short(opts, reads.FOUND, 110)
+    short.check(('kind', 'ref', 'title', 'snippet'))
+    if short.limit > SEARCH_MAX:
+        raise UsageError('--limit needs a whole number from 0 to %d (0 = as many as there are)' % SEARCH_MAX)
+    fetch = 30 if short.asked is None else short.asked or SEARCH_MAX
     db = connect()
     try:
-        rows = do_search(db, ' '.join(pos), int(lim))
+        rows = do_search(db, ' '.join(pos), fetch)
     except sqlite3.OperationalError as e:
         raise TrkError('search: %s' % e)
+    full = len(rows) == fetch  # the search stopped at its limit, so there can be more than these
+    rows, left = short.head(rows)
     if opts.get('json'):
-        return jprint(rows)
-    for r in rows:
-        print('%-8s %-6s %s | %s' % (r['kind'], r['ref'], trunc(r['title'], 60), trunc(r['snippet'], 110)))
+        return jprint([short.pick(r) for r in rows])
     if not rows:
-        print('(no matches)')
+        return print('(no matches)')
+    if short.fields:
+        return reads.table(rows, short, left=left, at_least=full)
+    for r in rows:
+        print('%-8s %-6s %s | %s' % (r['kind'], r['ref'], trunc(safe(r['title']), 60), trunc(safe(r['snippet']), short.width) if short.width else safe(r['snippet'])))
+    short.end(left, at_least=full and fetch < SEARCH_MAX)
 
 
 def cmd_stats(args):

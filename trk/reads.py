@@ -6,6 +6,9 @@ says that it is cut and how to get the rest, and JSON stays whole unless the cal
 from trk import cli as C
 
 SHOWN = 30  # rows of a list in text; JSON has no limit unless one is given
+LS_ROWS = 50  # `trk ls` is the overview of the board, so it shows more
+FOUND = 10  # rows of a search: the best come first
+TEXT = 200  # characters of an event in `trk log` and `trk timeline`
 
 
 def number(opts, key, default=None):
@@ -26,6 +29,7 @@ class Short:
         self.asked = number(opts, 'limit')
         self.limit = self.asked if self.asked is not None else (0 if self.json else limit)
         self.width = number(opts, 'width', width)
+        self.own_width = 'width' in opts
         self.fields = None
         if opts.get('fields') is not None:
             self.fields = [f.strip() for f in opts['fields'].split(',') if f.strip()]
@@ -45,13 +49,23 @@ class Short:
     def pick(self, row):
         return {f: row.get(f) for f in self.fields} if self.fields else row
 
-    def end(self, left, cut=False):
+    def cuts(self, rows, key='text'):
+        """True when --width cuts the text of one of the rows."""
+        return bool(self.width) and any(len(C.safe(r[key])) > self.width + 20 for r in rows)
+
+    def end(self, left, cut=False, at_least=False):
         """The last line of a list: how many rows are left out, and how to see a cut text whole."""
-        parts = ['%d more: --limit 0' % left] if left else []
+        parts = ['%d%s more: --limit 0' % (left, ' or' if at_least else '')] if left else ['there can be more: --limit 0'] if at_least else []
         if cut:
-            parts.append('texts are cut at %d characters: --width 0' % self.width if self.width else 'long texts are cut: --width 0')
+            parts.append('a text with \u2026 is cut: --width 0')
         if parts:
             print('(%s)' % '; '.join(parts))
+
+
+def table(rows, short, names=None, widths=None, left=0, at_least=False):
+    """A list as a table: the asked fields, else `names`. --width counts for every column, else `widths` wins for its columns."""
+    cut = C.table_print(rows, short.fields or names, None if short.own_width else widths, short.width)
+    short.end(left, cut, at_least)
 
 
 def field_name(name, known, aliases=None):

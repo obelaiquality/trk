@@ -243,5 +243,54 @@ class Help(Base):
         self.assertIn("did you mean 'timeline'", self.bad('help', 'timelines', code=64))
 
 
+class Lists(Base):
+    """A long list stops, says what is left, and takes --limit, --fields and --width. JSON stays whole without them."""
+    def setUp(self):
+        super().setUp()
+        for i in range(80):
+            self.ws('Row %d %s' % (i, text(i, 12)), priority='P2', next_step=text(i, 60))
+            for j in range(2):
+                self.ins('events', ws_id=1, actor='worker', kind='note', text='Copper note %d %s' % (2 * i + j, text(i, 70)))
+
+    def test_text_stops_and_json_does_not(self):
+        # command, rows in text, all rows, highest cost of the text in tokens
+        for args, shown, every, most in ((('ls',), 50, 80, 1600), (('q', 'backlog'), 30, 80, 2300), (('log',), 30, 160, 2100), (('timeline', '1'), 30, 160, 1900)):
+            out, whole = self.ok(*args), self.ok(*args, '--limit', '0', '--width', '0')
+            self.assertIn('(%d more: --limit 0; a text with \u2026 is cut: --width 0)' % (every - shown), out, args)
+            self.assertLess(tokens(out), most, args)
+            self.assertGreater(tokens(whole), 2 * tokens(out), args)
+            self.assertNotIn('more:', whole)
+            self.assertNotIn('is cut', whole)
+        self.assertEqual([len(self.js(*a)) for a in (('ls',), ('q', 'backlog'), ('log',), ('timeline', '1'), ('search', 'copper'))], [80, 80, 100, 160, 30])
+
+    def test_limit_and_fields_make_json_small(self):
+        for args, names in ((('ls',), 'id,next_step'), (('q', 'backlog'), 'id,next_step'), (('log',), 'ref,text'), (('timeline', '1'), 'ref,text'), (('search', 'copper'), 'kind,ref')):
+            rows = self.js(*args, '--limit', '4', '--fields', names)
+            self.assertEqual((len(rows), {tuple(r) for r in rows}), (4, {tuple(names.split(','))}), args)
+        self.assertEqual(self.ok('ls', '--limit', '1', '--fields', 'id,cat,next', '--width', '20').splitlines()[0].split(), ['id', 'category', 'next_step'])
+
+    def test_search_shows_the_best_ten(self):
+        out = self.ok('search', 'copper')
+        self.assertEqual(len(out.splitlines()), 11)
+        self.assertIn('(20 or more: --limit 0)', out)
+        self.assertGreater(len(self.ok('search', 'copper', '--limit', '0').splitlines()), 100)
+
+    def test_a_cut_event_says_how_much_is_missing(self):
+        self.assertRegex(self.ok('timeline', '1', '--limit', '1', '--width', '40').splitlines()[0], r'\u2026 \[\+\d+\]$')
+        self.assertIn('Copper note 159 ' + text(79, 70) + '\n', self.ok('timeline', '1', '--limit', '1', '--width', '0'))
+
+    def test_a_wrong_number_or_field_is_refused(self):
+        for args in (('ls', '--limit', 'x'), ('q', 'ready', '--limit', '-1'), ('log', '--limit', '\u00b2'), ('log', '--ws', 'x'), ('search', 'a', '--limit', '1001'),
+                     ('timeline', '1', '--width', '9' * 30), ('ls', '--fields', ','), ('log', '--limit', '1' * 25)):
+            self.assertEqual(self.cli(*args)[0], 64, args)
+        self.assertIn("did you mean 'next_step'", self.bad('q', 'backlog', '--fields', 'nextstep', code=64))
+        self.assertIn("did you mean 'title'", self.bad('ls', '--fields', 'titel', '--json', code=64))
+
+    def test_a_folded_run_in_the_log_keeps_its_reference_with_fields(self):
+        for v in ('P1', 'P2', 'P3'):
+            self.ok('set', '1', 'priority=' + v)
+        self.assertRegex(self.ok('log', '--limit', '3', '--fields', 'ref,kind,text'), r'e\d+\+2 +field +changed priority')
+
+
 if __name__ == '__main__':
     unittest.main()
