@@ -7,6 +7,7 @@ bin/trk            thin shim: puts the repo on sys.path, calls trk.cli.main()
 trk/cli.py         schema, write logic, views, tick, route, usage-sync, CLI commands, HTTP server, demo data
 trk/openspec.py    reads a workstream's openspec/ folder (read only, lazily imported)
 trk/links.py       decides which item a session belongs to (read only, lazily imported)
+trk/reads.py       short reads: list options, `trk show --brief`, `trk brief` (lazily imported)
 trk/media.py       pictures and videos: the path rule, byte ranges, the copy of `trk attach` (lazily imported)
 trk/who.py         the name of the agent that runs a command, and the safe form of another agent's text (lazily imported)
 trk/wt.py          the worktrees of a ticket (lazily imported)

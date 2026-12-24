@@ -306,13 +306,14 @@ def fact_show(rest, opts, usage):
         print_fact(o, full=True, indent='    ')
 
 
-def print_fact(r, full=False, indent='', mark=None):
-    print('%sf%-4d %s  %-8s %s%s' % (indent, r['id'], r['ts'][:10], r['kind'], C.plain(r['text']), '  [%s]' % mark if mark else ''))
+def print_fact(r, full=False, indent='', mark=None, width=0, part=False):
+    print('%sf%-4d %s  %s%-8s %s%s' % (indent, r['id'], r['ts'][:10], C.safe(r['part']) + '  ' if part else '', r['kind'],
+                                       C.clip(r['text'], width), '  [%s]' % mark if mark else ''))
     if full:
-        print('%s      part: %s | proof: %s' % (indent, r['part'], C.plain(r['proof'])))
+        print('%s      part: %s | proof: %s' % (indent, C.safe(r['part']), C.safe(r['proof'])))
         for k in ('words', 'picture'):
             if r[k]:
-                print('%s      %s: %s' % (indent, k, C.plain(r[k])))
+                print('%s      %s: %s' % (indent, k, C.safe(r[k])))
         if r['ws_id']:
             print('%s      task: %d' % (indent, r['ws_id']))
         if r['retired_why'] is not None or r['replaced_by'] is not None:
@@ -324,45 +325,161 @@ def facts_of(db, part, older=False):
     return [dict(r) for r in db.execute('SELECT * FROM facts WHERE %s ORDER BY ts DESC, id DESC' % where, (part,))]
 
 
+FOUND = 10  # facts that a word finds, in text
+
+
+def search_facts(db, q):
+    """The current facts that a question finds, best first: all its words (as prefixes), then the most different words as whole words
+    (or another name of a part, config part_words). Only facts are searched, so a busy log cannot push a fact out."""
+    def run(db, match, limit):
+        try:
+            return [dict(r) for r in db.execute("SELECT kind, ref, bm25(search, 0.0, 0.0, 1.0, 2.0) AS rk FROM search "
+                                                "WHERE search MATCH ? AND kind='fact' ORDER BY rk LIMIT ?", (match, limit))]
+        except C.sqlite3.OperationalError:  # words that FTS5 cannot read find nothing
+            return []
+    try:
+        ids = [int(r['ref']) for r in run(db, C.fts_query(q), 1000)]
+    except C.TrkError:  # no words at all
+        return []
+    ids += [int(r['ref']) for _, _, r in sorted(or_search(db, q, run, 1000), key=lambda e: (-e[0], e[1]))]
+    rows = {r['id']: dict(r) for r in db.execute('SELECT * FROM facts WHERE %s' % CURRENT)}
+    return [rows[i] for i in dict.fromkeys(ids) if i in rows]
+
+
+def search_older(db, q):
+    """Replaced and retired facts (they are not in the index) that hold all the content words of the question."""
+    want = stems(q)
+    rows = db.execute('SELECT * FROM facts WHERE NOT (%s) ORDER BY ts DESC, id DESC' % CURRENT)
+    return [dict(r) for r in rows if want and want <= stems('%s %s %s' % (r['part'], r['text'], r['words'] or ''))]
+
+
+def by_part(found, older, word):
+    """The answer to a word in the shape of a part list ([{part, facts, older}]), the part of the best fact first."""
+    out = {}
+    for key, rows in (('facts', found), ('older', older)):
+        for r in rows:
+            out.setdefault(r['part'], {'part': r['part'], 'facts': [], 'older': [], 'search': word})[key].append(r)
+    return list(out.values())
+
+
 def cmd_facts(args):
-    pos, opts = C.parse(args, vals=('n',), bools=('all', 'json', 'suggest'))
+    from trk import reads
+    pos, opts = C.parse(args, vals=('n',) + C.LIST_VALS, bools=('all', 'json', 'suggest'))
     if pos and pos[0] == 'groups' and len(pos) == 1:
         return cmd_groups(opts)
-    if len(pos) > 1 or opts.get('n') is not None or opts.get('suggest'):
-        raise C.UsageError('usage: trk facts ["<part>"] [--all] [--json]\n       trk facts groups [--json]\n       trk facts groups --suggest [--n K] [--json]')
+    if pos[:1] == ['groups'] or opts.get('n') is not None or opts.get('suggest'):
+        raise C.UsageError('usage: trk facts ["<part>" | <word> ...] [--all] [--limit N] [--fields a,b] [--width N] [--json]\n'
+                           '       trk facts groups [--json]\n       trk facts groups --suggest [--n K] [--json]')
+    word, everything = ' '.join(pos), bool(opts.get('all'))
+    short = reads.Short(opts, limit=0 if everything else reads.SHOWN)
     db = C.connect()
     try:
-        if pos:
-            name = canon_part(db, pos[0])
-            if name is None:
-                known = part_names(db)
-                raise C.TrkError('no part %r%s' % (pos[0], '; parts: ' + ', '.join(known) if known else '; no parts are set (see "parts" in the config)'))
-            names = [name]
-        else:
-            names = part_names(db)
+        short.check(C.cols(db, 'facts'))
+        name = canon_part(db, word)
+        if pos and name is None:
+            return find_facts(db, word, short, everything)
+        if not pos and not everything and not short.json and short.asked is None and not short.fields:
+            return overview(db)
         out = []
-        for n in names:
-            cur = facts_of(db, n)
-            old = facts_of(db, n, older=True) if opts.get('all') else []
-            out.append({'part': n, 'facts': cur, 'older': old})
+        for n in [name] if pos else part_names(db):
+            out.append({'part': n, 'facts': facts_of(db, n), 'older': facts_of(db, n, older=True) if everything else []})
     finally:
         db.close()
-    if opts.get('json'):
-        return C.jprint(out)
+    left = limit_parts(out, short)
+    if short.json:
+        return C.jprint(shorter(out, short))
+    if short.fields:
+        rows = [r for p in out for r in p['facts'] + p['older']]
+        C.table_print(rows, short.fields, limit=short.width)
+        return short.end(left)
     shown = False
     for p in out:
         if not p['facts'] and not p['older'] and not pos:
             continue
         shown = True
-        print('%s (%d)' % (p['part'], len(p['facts'])))
+        print('%s (%d)' % (C.safe(p['part']), p['count']))
         for r in p['facts']:
-            print_fact(r, indent='  ')
+            print_fact(r, indent='  ', width=short.width)
         for r in p['older']:
-            print_fact(r, indent='  ', mark=state(r))
+            print_fact(r, indent='  ', mark=state(r), width=short.width)
         if not p['facts'] and not p['older']:
             print('  (none)')
     if not shown:
         print('(no facts)')
+    short.end(left)
+
+
+def limit_parts(out, short):
+    """Keep the first --limit facts over all parts, in place. -> how many are left out."""
+    room, left = short.limit, 0
+    for p in out:
+        p['count'] = len(p['facts'])
+        for key in ('facts', 'older'):
+            if short.limit:
+                keep = p[key][:room]
+                left += len(p[key]) - len(keep)
+                room -= len(keep)
+                p[key] = keep
+    return left
+
+
+def shorter(out, short):
+    """JSON of the parts: whole as it always was, or with the asked fields and without the parts that --limit emptied."""
+    for p in out:
+        p.pop('count', None)
+        p['facts'], p['older'] = [short.pick(r) for r in p['facts']], [short.pick(r) for r in p['older']]
+    return [p for p in out if p['facts'] or p['older']] if short.asked else out
+
+
+def find_facts(db, word, short, everything):
+    """`trk facts WORD` when no part has that name: the facts that the word finds, one line each, best first."""
+    import difflib
+    found, older = search_facts(db, word), search_older(db, word) if everything else []
+    names = part_names(db)
+    if not found and not older:
+        near = next(iter(difflib.get_close_matches(word.lower(), [n.lower() for n in names], 1, 0.6)), None)
+        near = canon_part(db, near) if near else None
+        raise C.TrkError('no part %r and no fact with that word%s; %s' % (
+            word, '; did you mean "%s"?' % near if near else '', 'trk facts lists the %d parts' % len(names) if names else 'no parts are set (see "parts" in the config)'))
+    if short.asked is None and not short.json and not everything:
+        short.limit = FOUND
+    rows, left = short.head(found + older)
+    if short.json:
+        old = {r['id'] for r in older}
+        return C.jprint(shorter(by_part([r for r in rows if r['id'] not in old], [r for r in rows if r['id'] in old], word), short))
+    if short.fields:
+        C.table_print(rows, short.fields, limit=short.width)
+        return short.end(left)
+    low, counts = word.lower(), part_counts(db)
+    like = [n for n in names if low in n.lower()] or [canon_part(db, n) for n in difflib.get_close_matches(low, [n.lower() for n in names], 1, 0.8)]
+    print('no part "%s"%s; %d fact%s with that word, best first:' % (
+        C.safe(word), ', but ' + ', '.join('"%s" (%d)' % (C.safe(n), counts.get(n, 0)) for n in like[:3]) if like else '', len(found), '' if len(found) == 1 else 's'))
+    for r in rows:
+        current = r['replaced_by'] is None and r['retired_why'] is None
+        print_fact(r, width=short.width, part=True, mark=None if current else state(r))
+    short.end(left)
+
+
+def overview(db):
+    """`trk facts`: which parts exist, how many facts each holds, and how to read on. The texts of all parts cost far more than a reader needs."""
+    counts, names = part_counts(db), part_names(db)
+    if not counts:
+        return print('(no facts)')
+    print('%d current facts in %d parts' % (sum(counts.values()), len(counts)))
+    for g in group_list(db) or [{'name': None, 'parts': names}]:
+        line = C.safe(g['name']) + ': ' if g['name'] else ''
+        for p in [p for p in g['parts'] if counts.get(p)]:
+            word = '%s (%d), ' % (C.safe(p), counts[p])
+            if len(line) + len(word) > 120:
+                print(line.rstrip())
+                line = '  '
+            line += word
+        if line.endswith(', '):
+            print(line[:-2])
+    empty = [C.safe(n) for n in names if not counts.get(n)]
+    if empty:
+        print('no facts yet: %s%s' % (', '.join(empty[:8]), ' and %d more' % (len(empty) - 8) if len(empty) > 8 else ''))
+    print('one part: trk facts "%s" | a word: trk facts <word> | every text: trk facts --all' % C.safe(next(n for n in names if counts.get(n))))
 
 
 # ---------------------------------------------------------------- groups (config part_groups) and a suggestion

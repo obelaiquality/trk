@@ -38,7 +38,7 @@ trk learn [--json]                                  weekly note: how your hour g
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
-trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts ["<part>"] reads them
+trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts lists the parts, trk facts "<part>"|<word> reads them
 trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
 trk wt [N] | add N PATH | keep PATH "why" | landed PATH into=.. how=".." | removed PATH | scan REPO   worktrees of a ticket (docs/AGENT-BOARD.md)
 trk claim N|--next [--for 4h] | trk release N | trk claims   who works on which ticket (docs/AGENT-BOARD.md)

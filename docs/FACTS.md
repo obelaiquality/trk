@@ -18,8 +18,13 @@ Read `trk facts "<part>"` before you work on a part.
 trk fact add "<text>" part=.. kind=decided|learned|dropped proof=".." [words="a, b, c"] [picture=NAME/file.png] [ws=ID] [on=YYYY-MM-DD] [replaces=ID] [--new]
 trk fact retire <id> why=".."
 trk fact show <id> [--json]          the fact, with the chain of facts it replaced
-trk facts ["<part>"] [--all] [--json]  the current facts by part, newest first (--all: the replaced and retired too, marked)
+trk facts                            the parts with their number of facts, and how to read on
+trk facts "<part>"                   the current facts of one part, newest first
+trk facts <word> ...                 no part has that name: the 10 best facts with that word, one line each
+trk facts --all                      every fact of every part, with the replaced and retired ones, marked
 ```
+
+`trk facts` with no argument is short on purpose: the texts of all parts can cost 10,000 tokens. `--limit N` (0 = all), `--fields id,text` and `--width N` work with each form. `--json` stays whole unless you give a limit or fields. A word gives the same JSON shape as a part, with the key `search`. A word with no fact and no part is an error (exit 1). Replaced and retired facts are searched only with `--all`.
 
 A fact has at most 25 words, at most 8 search words, a proof (the test, the decision or the trial) and a kind. Its part must be in the config key `parts`, a list in the config file such as `{"parts": ["Checkout", "Sync"]}` (the list is empty by default, so you add your parts first). Part names match without case; the config's spelling is stored.
 

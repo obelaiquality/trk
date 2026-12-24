@@ -1281,6 +1281,24 @@ def trunc(s, n=60):
     return s if len(s) <= n else s[:n - 1] + '…'
 
 
+_TAG = re.compile('<(?=[/!?]?[A-Za-z])')
+_UNSEEN = re.compile('[\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]')
+
+
+def safe(s):
+    """plain() for text output that an agent may read: what looks like a tag (<system ...>) loses its bracket, and invisible or
+    direction-changing characters go. One board text is one line, so it can never start a line of its own. JSON stays exact."""
+    return _TAG.sub('\u2039', _UNSEEN.sub('', plain(s)))
+
+
+def clip(s, n, how=None):
+    """safe(s), cut at n characters (0: whole). A cut says how many characters are missing and, with `how`, which option shows them."""
+    s = safe(s)
+    if not n or len(s) <= n + 20:  # the mark itself needs that room
+        return s
+    return '%s\u2026 [+%d%s]' % (s[:n], len(s) - n, ': ' + how if how else '')
+
+
 def add_event(db, ws_id, item_id, actor, session_id, kind, text):
     cur = db.execute('INSERT INTO events(ts,ws_id,item_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?,?)',
                      (now_ts(), ws_id, item_id, actor, session_id, kind, text))
@@ -3483,6 +3501,9 @@ def parse(args, vals=(), bools=()):
     return pos, opts
 
 
+LIST_VALS = ('limit', 'fields', 'width')  # options of every list command (trk/reads.py)
+
+
 def kv(args):
     out = {}
     for a in args:
@@ -3512,15 +3533,18 @@ def target(arg):
     return 'workstreams', int(arg)
 
 
-def table_print(rows, colnames, widths=None):
+def table_print(rows, colnames, widths=None, limit=60):
+    """Rows as a table; a cell is cut at widths[column], else at `limit` characters (0: whole). -> True when a cell was cut."""
     if not rows:
         print('(none)')
-        return
-    data = [[trunc(r.get(c), (widths or {}).get(c, 60)) for c in colnames] for r in rows]
+        return False
+    cells = [[(safe(r.get(c)), (widths or {}).get(c, limit)) for c in colnames] for r in rows]
+    data = [[trunc(s, n) if n else s for s, n in row] for row in cells]
     w = [max(len(c), max(len(d[i]) for d in data)) for i, c in enumerate(colnames)]
     print('  '.join(c.ljust(w[i]) for i, c in enumerate(colnames)).rstrip())
     for d in data:
         print('  '.join(x.ljust(w[i]) for i, x in enumerate(d)).rstrip())
+    return any(n and len(s) > n for row in cells for s, n in row)
 
 
 # ---------------------------------------------------------------- commands
