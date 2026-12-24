@@ -17,6 +17,7 @@ You are the orchestrator. You read the board, decide what matters, delegate rese
 ```
 trk ls [--cat X] [--status S] [--pri P1] [--all]    board, compact
 trk show <id> [<id> ...] [--brief]                  one workstream with items, drafts, approvals, events; --brief: six short lines each
+trk brief <id>|item:<id>                            what a worker needs to start, with the commands to report back to this board
 trk add ws "<title>" [field=value ...]              new workstream
 trk add item <ws> "<title>" [field=value ...]       new to-do, ask or follow-up
 trk add msg <ws> to=.. channel=.. subject=.. body_path=drafts/<file>.md
