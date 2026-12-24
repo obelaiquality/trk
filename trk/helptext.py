@@ -40,12 +40,13 @@ HELP = {
                           'trk add ref <ws> ref=<id> kind=<k> [state=<s>] [source=..] [url=..]', 'trk add <table> [<ws>] field=value ...'],
             ['tables: stakeholder approval decision dep deploy risk commitment session run',
              'item fields: kind=ask|todo|followup|approval|decision|review priority=P1|P2|P3 owner= due=YYYY-MM-DD']),
-    'set': ('change fields of a row', ['trk set <id|table:id> field=value ...'],
+    'set': ('change fields of a row', ['trk set <id|table:id> field=value ...', 'trk set <id|table:id> field+="<text>"'],
             ['workstream: status=in_progress|blocked|waiting|stale|parked|done|closed next_step= waiting_on= priority= category= target_date=',
              'item:12 status=open|waiting|done|dropped due= priority= owner=. Also msg: approval: decision: dep: ref: risk:',
-             'field= with no value clears the field.']),
-    'done': ('end an item or a workstream that is delivered', ['trk done <id|item:id> ["<reason>"]'],
-             ['Dropped or superseded work is not done: trk set <id> status=closed status_reason="<why>"']),
+             'field= with no value clears the field. field+= adds a line at the end; workers that write at the same time all keep their text.']),
+    'done': ('end an item or a workstream that is delivered', ['trk done <id|item:id> ["<reason>"]', 'trk done <id> --items close|move=<id>'],
+             ['--items: the open items of the workstream are dropped, or moved to another one. It also works on a row that has ended already.',
+              'Dropped or superseded work is not done: trk set <id> status=closed status_reason="<why>"']),
     'park': ('put a workstream away with a reason', ['trk park <id> "<reason>" [--by NAME]'], []),
     'unpark': ('take a parked workstream back', ['trk unpark <id>'], []),
     'event': ('a dated note on a workstream or an item', ['trk event <id|item:id> "<text>" [--kind K] [--actor X] [--session S]'],
@@ -158,13 +159,13 @@ def unknown_command(name):
 
 
 def form(argv):
-    """The form of the command in argv that shares the most words with it, or None."""
+    """The form of the command in argv that shares its options and the most first words with it, or None."""
     name = ALIASES.get(argv[0], argv[0]) if argv else None
     if name not in HELP:
         return None
 
     def same(f):
-        n = 0
+        n = sum(10 for a in argv[1:] if a[:2] == '--' and a.split('=')[0] in f or '+=' in a and '+=' in f)
         for a, b in zip(f.split()[2:], argv[1:]):
             if a != b:
                 break

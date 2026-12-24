@@ -161,6 +161,8 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk add msg <ws> to=<person> channel=<c> subject=<s> body_path=drafts/<file>.md` | Register a draft. Channels: `chat`, `email`, `docs`, `tracker`, `other`. |
 | `trk add <table> [<ws>] field=value ...` | Other tables: `stakeholder`, `approval`, `decision`, `dep`, `deploy`, `risk`, `commitment`, `session`, `run`. For `session` and `run` give `session_id=` or `run_id=`. |
 | `trk set <id or table:id> field=value ...` | Change fields. Unknown fields and bad values fail. Bumps `updated_at`, and `last_activity` for workstreams. `to=` works for messages. An empty value clears a field. The word `today` works in date fields. |
+| `trk set <id or table:id> field+="<text>"` | Add a line at the end of a long text field (`next_step`, `details`, `status_text` ..). trk reads the old text inside the write, so workers that write at the same time all keep their text. A field with one value (status, priority, a date) refuses it. |
+| `trk done <ws-id> [reason] --items close` | End the row and drop its open items in one step. `--items move=<other id>` moves them to another live row. It also works on a row that has ended already, and then changes only the items. Without `--items`, a command that ends a row says how many items are still open. |
 | `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). Use it for delivered work; for superseded, dropped or taken-over work use `trk set <id> status=closed status_reason="<why>"`. |
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
@@ -334,7 +336,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `waiting_no_chase`: a live workstream with status `waiting`, a name in `waiting_on` and no chase date. A waiting row with no name waits on no person and is not flagged. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
 - `dependency_circle`: live rows whose open dependencies lead back to themselves (A waits on B, B waits on A, or a row waits on itself). One finding per circle, naming its rows. None of them can start until one dependency is resolved.
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
-- `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
+- `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts and the command that ends the items (`trk done <id> --items close`, or `--items move=<other id>`).
 - `missing_media`: a picture or video in the text of a live row that names no file.
 - `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
 - `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.

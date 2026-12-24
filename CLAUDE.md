@@ -21,8 +21,8 @@ trk brief <id>|item:<id>                            what a worker needs to start
 trk add ws "<title>" [field=value ...]              new workstream
 trk add item <ws> "<title>" [field=value ...]       new to-do, ask or follow-up
 trk add msg <ws> to=.. channel=.. subject=.. body_path=drafts/<file>.md
-trk set <id> field=value ...                        also item:<id>, msg:<id>, approval:<id>
-trk done item:<id> "<reason>"
+trk set <id> field=value ...                        also item:<id>, msg:<id>, approval:<id>; field+="text" adds a line and loses no other worker's text
+trk done <id>|item:<id> "<reason>"                  a workstream with open items: add --items close, or --items move=<other id>
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history (kind reply closes the recipient's open message)
 trk attach <id> <file> "<caption>"                  show a picture or video on a row (copied into media/)

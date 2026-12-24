@@ -8,6 +8,7 @@ trk/cli.py         schema, write logic, views, tick, route, usage-sync, CLI comm
 trk/openspec.py    reads a workstream's openspec/ folder (read only, lazily imported)
 trk/links.py       decides which item a session belongs to (read only, lazily imported)
 trk/reads.py       short reads: list options, `trk show --brief`, `trk brief` (lazily imported)
+trk/writes.py      `field+=` and `trk done --items`: writes that read the old state in the same transaction (lazily imported)
 trk/helptext.py    help of each command, other names, nearest names and the error line (lazily imported)
 trk/media.py       pictures and videos: the path rule, byte ranges, the copy of `trk attach` (lazily imported)
 trk/who.py         the name of the agent that runs a command, and the safe form of another agent's text (lazily imported)

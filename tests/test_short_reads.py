@@ -375,5 +375,106 @@ class Brief(Base):
         self.assertEqual(self.d.execute('SELECT title FROM workstreams WHERE id=?', (w,)).fetchone()[0], evil)
 
 
+class EndedRows(Base):
+    """An ended row leaves the lists, and its open items with it. The command that ends a row says so."""
+    def setUp(self):
+        super().setUp()
+        self.w = self.ws('Import runs twice')
+        self.items = [self.item(self.w, 'Task %d' % i, status=st) for i, st in enumerate(('open', 'waiting', 'open', 'done'))]
+        self.live = self.ws('Next import')
+
+    def states(self):
+        return [tuple(self.d.execute('SELECT ws_id, status, closed_reason FROM items WHERE id=?', (i,)).fetchone()) for i in self.items]
+
+    def test_each_way_to_end_a_row_names_the_open_items(self):
+        for args in (('done', '%d'), ('close', '%d'), ('set', '%d', 'status=done'), ('set', '%d', 'status=closed', 'status_reason=old')):
+            w = self.ws('Row')
+            self.item(w, 'Left')
+            out = self.ok(*[a % w if '%d' in a else a for a in args])
+            self.assertEqual(out.splitlines()[0], 'ok')
+            self.assertIn('1 item is still open on this row: trk done %d --items close (drops them) or trk done %d --items move=<id>' % (w, w), out)
+        self.assertEqual(self.ok('done', str(self.live)), 'ok\n')  # nothing open, nothing to say
+        self.assertEqual(self.ok('set', str(self.w), 'status=waiting'), 'ok\n')
+        self.assertEqual(self.ok('done', 'item:%d' % self.items[0]), 'ok\n')
+
+    def test_a_verified_stage_ends_the_row_too(self):
+        w = self.ws('Staged', stage='developing', outcome='One row for each key')
+        self.item(w, 'Left')
+        self.assertIn('1 item is still open', self.ok('done', str(w), 'test 12 passed'))
+
+    def test_close_drops_the_items_in_the_same_command(self):
+        self.assertEqual(self.ok('done', str(self.w), 'test 12 passed', '--items', 'close'), 'ok: 3 items dropped\n')
+        self.assertEqual(self.states(), [(self.w, 'dropped', 'test 12 passed')] * 3 + [(self.w, 'done', None)])
+        self.assertEqual(self.js('show', str(self.w))['workstream']['status'], 'done')
+
+    def test_move_works_on_a_row_that_has_ended_and_leaves_that_row_alone(self):
+        self.ok('set', str(self.w), 'status=closed', 'status_reason=taken over')
+        self.assertEqual(self.ok('done', str(self.w), 'x', '--items', 'move=%d' % self.live), 'ok: 3 items moved to workstream %d\n' % self.live)
+        self.assertEqual([r[:2] for r in self.states()], [(self.live, 'open'), (self.live, 'waiting'), (self.live, 'open'), (self.w, 'done')])
+        r = self.js('show', str(self.w))['workstream']
+        self.assertEqual((r['status'], r['status_reason']), ('closed', 'taken over'))
+        self.assertNotIn('status is done', self.ok('close', str(self.w), '--items', 'close'))
+
+    def test_a_refusal_changes_nothing(self):
+        before = self.states()
+        ended = self.ws('Ended', status='done')
+        for items, code in (('move=%d' % ended, 1), ('move=999', 1), ('move=%d' % self.w, 64), ('move=x', 64), ('keep', 64)):
+            self.bad('done', str(self.w), '--items', items, code=code)
+        self.bad('done', 'item:%d' % self.items[0], '--items', 'close', code=64)
+        self.config(done_needs_proof=True)
+        self.assertIn('proof', self.bad('done', str(self.w), '--items', 'close'))
+        self.assertEqual(self.states(), before)
+        self.assertEqual(self.js('show', str(self.w))['workstream']['status'], 'in_progress')
+
+
+class Append(Base):
+    """field+=text: the old value is read inside the write transaction, so workers that write at the same time all keep their text."""
+    def test_two_workers_lose_nothing(self):
+        w = self.ws('Import', next_step='Start')
+        code = ('import sys; sys.path.insert(0, %r); from trk import cli\n'
+                'for i in range(25): assert cli.main(["set", "%d", "next_step+=" + sys.argv[1] + str(i)]) == 0') % (REAL, w)
+        env = dict(os.environ, TRK_DB=self.db_file, TRK_CONFIG=os.path.join(self.tmp, 'c.json'))
+        ps = [subprocess.Popen([sys.executable, '-c', code, name], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for name in 'ab']
+        for p in ps:
+            err = p.communicate(timeout=60)[1]
+            self.assertEqual((p.returncode, err), (0, ''))
+        lines = self.js('show', str(w))['workstream']['next_step'].split('\n')
+        self.assertEqual((lines[0], sorted(lines[1:])), ('Start', sorted(n + str(i) for n in 'ab' for i in range(25))))
+
+    def test_the_event_holds_the_new_text_and_not_every_version(self):
+        w = self.ws('Import', details='x' * 5000)
+        for i in range(20):
+            self.ok('set', str(w), 'details+=Result %d of the run' % i)
+        self.assertEqual(self.js('timeline', str(w), '--all')[0]['text'], 'details: (append) -> Result 19 of the run')
+        kept = sum(len(json.dumps(r)) for r in self.js('history', str(w)))
+        self.assertLess(kept, 1000)  # 20 whole old and new values would be more than 200,000 characters
+        self.assertIn('+19  ', self.ok('log', '--limit', '20'))  # still one folded line
+        self.ok('set', str(w), 'details=short')  # an overwrite still keeps the whole old text
+        self.assertIn('Result 19 of the run', self.js('history', str(w), 'details')[0]['old'])
+
+    def test_append_with_other_fields_and_on_other_rows(self):
+        w = self.ws('Import')
+        self.ok('set', str(w), 'next_step+=one', 'next_step+=two=2', 'priority=P1')
+        r = self.js('show', str(w))['workstream']
+        self.assertEqual((r['next_step'], r['priority']), ('one\ntwo=2', 'P1'))
+        self.ok('set', str(w), 'next_step=a+=b')  # a value may hold the sign
+        self.assertEqual(self.js('show', str(w))['workstream']['next_step'], 'a+=b')
+        i = self.item(w, 'Task', closed_reason='one')
+        self.ok('set', 'item:%d' % i, 'title+=more')
+        self.assertEqual(self.d.execute('SELECT title FROM items WHERE id=?', (i,)).fetchone()[0], 'Task\nmore')
+        e = self.d.execute('SELECT ws_id, item_id, text FROM events ORDER BY id DESC LIMIT 1').fetchone()
+        self.assertEqual(tuple(e), (w, i, 'items %d: title: (append) -> more' % i))
+
+    def test_a_field_with_one_value_refuses_an_append(self):
+        w = str(self.ws('Import', next_step='Start'))
+        for f in ('status', 'priority', 'target_date', 'parked', 'stage', 'category', 'health'):
+            self.assertIn('holds one value: use %s=' % f, self.bad('set', w, f + '+=x', code=64))
+        self.assertIn('needs the text', self.bad('set', w, 'next_step+= ', code=64))
+        self.assertIn('use one of them', self.bad('set', w, 'next_step=a', 'next_step+=b', code=64))
+        self.assertIn("did you mean 'next_step'", self.bad('set', w, 'nextstep+=x'))
+        self.assertIn('not found', self.bad('set', '999', 'next_step+=x'))
+        self.assertEqual(self.js('show', w)['workstream']['next_step'], 'Start')
+
+
 if __name__ == '__main__':
     unittest.main()

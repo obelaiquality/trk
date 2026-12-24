@@ -3110,8 +3110,9 @@ def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
                         "FROM workstreams w WHERE w.status IN ('done','closed') ORDER BY w.id"):
         if w['n_items'] or w['n_msgs']:
-            add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them'
-                % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's'))
+            add('open_on_done_row', 'ws %d' % w['id'], w['id'], 'row is closed but has %d open item%s and %d unsent message%s: close or move them%s'
+                % (w['n_items'], '' if w['n_items'] == 1 else 's', w['n_msgs'], '' if w['n_msgs'] == 1 else 's',
+                   ' (trk done %d --items close)' % w['id'] if w['n_items'] else ''))
     return out
 
 
@@ -3588,17 +3589,33 @@ def short_names(t, f):
 def cmd_set(args):
     pos, opts = parse(args, vals=('actor', 'session'))
     if len(pos) < 2:
-        raise UsageError('usage: trk set <id|table:id> field=value ...')
+        raise UsageError('usage: trk set <id|table:id> field=value ... (field+="text" adds to the end)')
     t, rid = target(pos[0])
-    f = short_names(t, kv(pos[1:]))
+    add = {}
+    if any('+=' in a for a in pos[1:]):
+        from trk import writes
+        f, add = writes.set_and_append(pos[1:])
+    else:
+        f = kv(pos[1:])
+    f = short_names(t, f)
     if t == 'messages' and 'to' in f:
         f['to_person'] = f.pop('to')
     actor, session = get_actor(opts)
     db = connect()
     with Tx(db):
-        update_row(db, t, rid, f, actor, session)
+        if add:
+            writes.append(db, t, rid, f, add, actor, session)
+        else:
+            update_row(db, t, rid, f, actor, session)
     print('ok')
     warn_closed(t, rid, f)
+    if t == 'workstreams' and ('status' in f or 'stage' in f):
+        items_left(db, rid)
+
+
+def items_left(db, wid):
+    from trk import writes
+    writes.items_left(db, wid)
 
 
 def warn_closed(t, rid, f):
@@ -3646,9 +3663,9 @@ def cmd_add(args):
 
 
 def cmd_done(args):
-    pos, opts = parse(args, vals=('actor', 'session'))
+    pos, opts = parse(args, vals=('actor', 'session', 'items'))
     if not pos:
-        raise UsageError('usage: trk done item:<id> [reason]')
+        raise UsageError('usage: trk done <id|item:id> ["<reason>"] [--items close|move=<id>]')
     t, rid = target(pos[0])
     reason = ' '.join(pos[1:]) or None
     f = {}
@@ -3663,10 +3680,18 @@ def cmd_done(args):
     else:
         raise UsageError('done works on workstreams and items')
     actor, session = get_actor(opts)
+    if 'items' in opts:
+        if t != 'workstreams':
+            raise UsageError('--items is for a workstream: it ends its open items too')
+        from trk import writes
+        return writes.done_with_items(rid, f, opts['items'], reason, actor, session)
     db = connect()
     with Tx(db):
         update_row(db, t, rid, f, actor, session)
     print('ok')
+    if t == 'workstreams':
+        items_left(db, rid)
+    return True
 
 
 def cmd_park(args):
@@ -6208,9 +6233,10 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
 
 
 def cmd_close(args):
-    """`trk close N` is `trk done N`: the same write and the same gates. In trk, closed is the other end (dropped work), so say so."""
-    cmd_done(args)
-    print('(status is done. For dropped or superseded work: trk set <id> status=closed status_reason="<why>")')
+    """`trk close N` is `trk done N`: the same write and the same gates. In trk, closed is the other end (dropped work), so say so.
+    Nothing to say when the row had ended already and only its items changed."""
+    if cmd_done(args):
+        print('(status is done. For dropped or superseded work: trk set <id> status=closed status_reason="<why>")')
 
 
 def main(argv=None):
