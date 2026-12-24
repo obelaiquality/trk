@@ -2949,7 +2949,7 @@ def cmd_today(args):
     if not rep['actions']:
         return print('(none)')
     for a in rep['actions']:
-        print('%d. [%s] %s  %s  %s  (%s)' % (a['rank'], a['tier'], a['verb'], a['ref'], a['title'], a['why']))
+        print('%d. [%s] %s  %s  %s  (%s)' % (a['rank'], a['tier'], a['verb'], a['ref'], safe(a['title']), safe(a['why'])))
     print('%d of %d actions; trk q needs_me lists all' % (rep['shown'], rep['total']))
 
 
@@ -3334,7 +3334,7 @@ def cmd_sessions(args):
         link = ('item:%d' % r['item_id'] if r['item_id'] is not None else 'unlinked') + \
             (' ws:%d' % r['ws_id'] if r['ws_id'] is not None else '')
         print('%-36s  %-16s %-7s %-10s %s' % (trunc(r['session_id'], 36), link, r['link_source'] or '-', r['last_active'] or '-',
-                                              trunc(r['title'] or r['cwd'] or '', 50)))
+                                              safe(trunc(r['title'] or r['cwd'] or '', 50))))
         if r['item_id'] is None and r['candidates']:
             print('    suggest: ' + '; '.join(cand_label(c) for c in r['candidates'][:5]))
     print('showing %d of %d sessions' % (len(rows), total))
@@ -4144,10 +4144,10 @@ def cmd_misses(args):
               % (rep['total'], '' if rep['total'] == 1 else 'es', MISS_MIN))
     for r in rep['recent']:
         print('  m%d %s ws %d%s, %s, source %s, caught by %s%s' % (
-            r['id'], r['date'], r['ws_id'], ' item %d' % r['item_id'] if r['item_id'] else '', r['type'], plain(r['source']),
+            r['id'], r['date'], r['ws_id'], ' item %d' % r['item_id'] if r['item_id'] else '', r['type'], safe(r['source']),
             r['caught_by'], ', wrong %d days' % r['days_wrong'] if r['days_wrong'] is not None else ''))
-        print('      claimed: %s' % trunc(r['claim'], 200))
-        print('      truth:   %s' % trunc(r['truth'], 200))
+        print('      claimed: %s' % safe(trunc(r['claim'], 200)))
+        print('      truth:   %s' % safe(trunc(r['truth'], 200)))
 
 
 def cmd_timeline(args):
@@ -4208,8 +4208,8 @@ def cmd_history(args):
     if not rows:
         print('(no cut values kept)')
     for r in rows:
-        print('%s  %s  %s  %s' % (r['ref'], timeline_when(r['ts']), plain(r['actor'] or '-'), r['field']))
-        print('  old: %s\n  new: %s' % (plain(r['old']), plain(r['new'])))
+        print('%s  %s  %s  %s' % (r['ref'], timeline_when(r['ts']), safe(r['actor'] or '-'), r['field']))
+        print('  old: %s\n  new: %s' % (safe(r['old']), safe(r['new'])))
 
 
 DOT = {'green': ('\033[32m●\033[0m', 'g'), 'amber': ('\033[33m●\033[0m', 'a'), 'red': ('\033[31m●\033[0m', 'r')}
@@ -4414,10 +4414,10 @@ def cmd_spec(args):
     for r in rows:
         sp = r['spec']
         print('#%d %s - %d open change%s, %d ready to archive, %d spec%s%s' % (
-            r['ws_id'], plain(trunc(r['ws_title'], 60)), len(sp['changes']), '' if len(sp['changes']) == 1 else 's', len(sp['ready']),
+            r['ws_id'], safe(trunc(r['ws_title'], 60)), len(sp['changes']), '' if len(sp['changes']) == 1 else 's', len(sp['ready']),
             sp['specs'], '' if sp['specs'] == 1 else 's', ' (list cut short)' if sp['truncated'] else ''))
         for c in sp['changes']:
-            print('  %-30s %3d/%-3d %-11s %s' % (plain(c['name']), c['tasks_done'], c['tasks_total'], c['status'], plain(trunc(c['title'], 70))))
+            print('  %-30s %3d/%-3d %-11s %s' % (safe(c['name']), c['tasks_done'], c['tasks_total'], c['status'], safe(trunc(c['title'], 70))))
         v = r.get('validate')
         if v is not None:
             if v['ok'] is None:
@@ -4428,7 +4428,7 @@ def cmd_spec(args):
                 for it in v['items']:
                     for iss in it['issues']:
                         if shown < 5:
-                            print('    %s: %s' % (plain(it['id']), plain(trunc(iss, 160))))
+                            print('    %s: %s' % (safe(it['id']), safe(trunc(iss, 160))))
                         shown += 1
 
 
@@ -5884,7 +5884,7 @@ def cmd_roa(args):
     if d['rows'] and last < 0:
         print('  ---- %s h this week ----' % roa.hrs(b['limit']))
     for n, r in enumerate(d['rows']):
-        print('%6s  %-5s %6s h  item:%-4d %s' % (roa.fmt(r['score']), r['call'], roa.fmt(r['hours']), r['id'], trunc(r['title'], 60)))
+        print('%6s  %-5s %6s h  item:%-4d %s' % (roa.fmt(r['score']), r['call'], roa.fmt(r['hours']), r['id'], safe(trunc(r['title'], 60))))
         if n == last and n + 1 < len(d['rows']):
             print('  ---- %s h this week ----' % roa.hrs(b['limit']))
     if not d['rows']:

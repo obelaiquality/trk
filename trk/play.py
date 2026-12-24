@@ -526,20 +526,20 @@ def show_print(db, pid, opts):
     d = card_json(db, pid, reveal=bool(opts.get('all')))
     if opts.get('json'):
         return C.jprint(d)
-    print('%s %d: %s [%s] %d of %d answered' % (d['word'], d['id'], C.plain(d['build']), d['status'], d['answered'], d['total']))
+    print('%s %d: %s [%s] %d of %d answered' % (d['word'], d['id'], C.safe(d['build']), d['status'], d['answered'], d['total']))
     for k in ('start', 'intro'):
         if d[k]:
-            print('%s: %s' % (k, C.plain(d[k])))
+            print('%s: %s' % (k, C.safe(d[k])))
     for q in d['questions']:
-        print('%d. (q%d) %s%s' % (q['pos'], q['id'], '[%s] ' % C.plain(q['place']) if q['place'] else '', C.plain(q['ask'])))
-        print('     rows %s; options %s%s' % (','.join(str(r['id']) for r in q['rows']), ' | '.join(q['options']),
-                                             '; want %s' % q['want'] if q.get('want') else ''))
+        print('%d. (q%d) %s%s' % (q['pos'], q['id'], '[%s] ' % C.safe(q['place']) if q['place'] else '', C.safe(q['ask'])))
+        print('     rows %s; options %s%s' % (','.join(str(r['id']) for r in q['rows']), C.safe(' | '.join(q['options'])),
+                                             '; want %s' % C.safe(q['want']) if q.get('want') else ''))
         if q['look']:
-            print('     look: %s' % C.plain(q['look']))
+            print('     look: %s' % C.safe(q['look']))
         if q['picture']:
-            print('     picture: %s' % q['picture'])
+            print('     picture: %s' % C.safe(q['picture']))
         for a in q['answers']:
-            print('     %s: %s%s via %s' % (C.plain(a['player']), C.plain(a['answer']), ' ("%s")' % C.trunc(a['words'], 100) if a['words'] else '', a['via']))
+            print('     %s: %s%s via %s' % (C.safe(a['player']), C.safe(a['answer']), ' ("%s")' % C.safe(C.trunc(a['words'], 100)) if a['words'] else '', a['via']))
     if d['status'] == 'done':
         print('finished: %d rows moved, %d with an event only, %d questions with no answer'
               % (len(d['report'].get('moved', [])), len(d['report'].get('event_only', [])), d['report'].get('unanswered', 0)))

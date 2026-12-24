@@ -12,6 +12,11 @@ def ended(db, wid):
     return bool(w) and w['status'] in ('done', 'closed')
 
 
+def is_parked(db, wid):
+    w = db.execute('SELECT status, parked FROM workstreams WHERE id=?', (wid,)).fetchone()
+    return bool(w['parked']) or w['status'] == 'parked'
+
+
 def items_left(db, wid):
     """After a row ends: say how many of its items are still open, and the one command for them. An ended row leaves the lists, so nobody
     would see those items again."""
@@ -37,8 +42,8 @@ def end_items(db, wid, to, reason, actor, session):
     if to is not None:
         if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (to,)).fetchone():
             raise C.TrkError('workstream %d not found: the items stay where they are' % to)
-        if ended(db, to):
-            raise C.TrkError('workstream %d has ended too: move the items to a live row' % to)
+        if ended(db, to) or is_parked(db, to):
+            raise C.TrkError('workstream %d is %s: move the items to a live row' % (to, 'parked' if is_parked(db, to) else 'ended too'))
     ids = [r['id'] for r in db.execute(OPEN, (wid,)).fetchall()]
     for i in ids:
         C.update_row(db, 'items', i, {'ws_id': to} if to is not None else
