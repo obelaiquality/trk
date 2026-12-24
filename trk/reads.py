@@ -179,27 +179,62 @@ def show_short(db, ids, opts):
 # ---------------------------------------------------------------- trk brief
 
 MAX_FACTS, MAX_NOTES, MAX_ITEMS = 4, 3, 5
+RARE = 0.03  # a word is rare when at most this part of the current facts has it (2 facts on a small board)
+COMMON = 0.1  # a part name of one word counts only when fewer facts of the other parts have the word
 
 
-def linked_facts(db, w):
-    """-> (the few facts a worker on this row needs, [(part, count)]). The parts are those of facts saved on the row, else parts that its title
-    names (config part_words count too). With no part: facts that share two words with the title."""
+def root(word):
+    """facts.stem, and one form for scale and scales, or worktree and worktrees."""
+    from trk import facts
+    w = facts.stem(word)
+    return w.rstrip('e') if len(w.rstrip('e')) >= 3 else w
+
+
+def roots(text):
+    from trk import facts
+    return {root(w) for w in facts.content_words(text)}
+
+
+def says(text, name):
+    """True when the words of a part's name stand next to each other in the text (plural and tense do not count)."""
+    from trk import facts
+    a, b = ([root(x) for x in facts.re.findall(r'\w+', (t or '').lower())] for t in (text, name))
+    return bool(b) and any(a[i:i + len(b)] == b for i in range(len(a) - len(b) + 1))
+
+
+def strong_facts(db, w, item_title=''):
+    """-> (at most MAX_FACTS facts that are clearly about this row, [(part, count)] to read on). A wrong fact costs more than none, so one
+    of these must hold: the fact was saved on this row; the title or the goal says the name of its part; or the fact shares two rare
+    words with the title and the goal. Rare is measured on this board: few facts have the word."""
+    from collections import Counter
     from trk import facts
     current = [dict(r) for r in db.execute('SELECT * FROM facts WHERE %s ORDER BY ts DESC, id DESC' % facts.CURRENT)]
-    if not current:
-        return [], []
-    title = facts.stems(w['title'])
-    topic = title | facts.stems(w['next_step'])
-    parts = list(dict.fromkeys(f['part'] for f in current if f['ws_id'] == w['id']))
-    if not parts:
-        words = C.config()['part_words']
-        parts = [p for p in facts.part_names(db) if facts.stems(p) and facts.stems(p) <= title
-                 or any(facts.stems(x) and facts.stems(x) <= title for x in words.get(p, []))]
-    shared = {f['id']: len(topic & facts.stems('%s %s' % (f['text'], f['words'] or ''))) for f in current}
-    near = [f for f in current if (f['part'] in parts if parts else shared[f['id']] >= 2)]
-    near.sort(key=lambda f: (f['ws_id'] != w['id'], -shared[f['id']]))  # stable: the newest first among equals
-    counts = facts.part_counts(db)
-    return near[:MAX_FACTS], [(p, counts[p]) for p in parts if counts.get(p)]
+    has = {f['id']: roots('%s %s' % (f['text'], f['words'] or '')) for f in current}
+    seen, inside = Counter(x for v in has.values() for x in v), Counter((f['part'], x) for f in current for x in has[f['id']])
+    topic = [t for t in (w['title'], w['outcome'], item_title) if t]
+    rare = {x for t in topic for x in roots(t) if len(x) > 2 and not x.isdigit() and 0 < seen[x] <= max(2, RARE * len(current))}
+
+    def named(part):
+        """A name of one word that other parts use often ("Page") says nothing about the row."""
+        x = roots(part)
+        return any(says(t, part) for t in topic) and (len(x) > 1 or all(seen[k] - inside[part, k] <= COMMON * len(current) for k in x))
+    parts = {p for p in {f['part'] for f in current} if named(p)}
+    hits = {f['id']: len(rare & has[f['id']]) for f in current}
+    good = [f for f in current if f['ws_id'] == w['id'] or f['part'] in parts or hits[f['id']] >= 2]
+    good.sort(key=lambda f: (f['ws_id'] != w['id'], -hits[f['id']]))  # stable: the newest first among equals
+    counts = Counter(f['part'] for f in current)
+    return good[:MAX_FACTS], [(p, counts[p]) for p in dict.fromkeys(f['part'] for f in good[:MAX_FACTS])]
+
+
+def crew(db, wid):
+    """What other agents left on the row: the claim, the worktrees that still stand, and the last hand-back (docs/AGENT-BOARD.md)."""
+    from trk import claims, handback
+    c = claims.claim_of(db, wid)
+    e = db.execute(handback.SELECT + ' AND e.ws_id=? ORDER BY e.id DESC LIMIT 1', (wid,)).fetchone()
+    return {'claim': c and {'holder': c['holder'], 'until': c['until'], 'live': bool(c['live'])},
+            'worktrees': [{k: t[k] for k in ('path', 'branch', 'holder', 'state')} for t in
+                          db.execute("SELECT * FROM worktrees WHERE ws_id=? AND state<>'removed' ORDER BY id", (wid,))],
+            'handback': e and handback.as_json(e)}
 
 
 def brief_data(db, wid, item_id=None):
@@ -214,21 +249,25 @@ def brief_data(db, wid, item_id=None):
          'workstream': w and {k: w[k] for k in ('id', 'title', 'status', 'stage', 'priority', 'health', 'parked')},
          'left_out': 'parked' if parked else w['status'] if ended else 'comms_rules' if private else None}
     if w and not ended and not private:
-        few, parts = linked_facts(db, w)
+        few, parts = strong_facts(db, w, it['title'] if it else '')
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
-        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created') "
+        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback') "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text')} for f in few],
-                 notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes])
+                 notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
+    import shlex
     run = C.run_cmd()
+    d['more'] = [] if d['left_out'] else (['%s show %d --full' % (run, wid), '%s timeline %d' % (run, wid)] if w else []) + [
+        '%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2]]
+    d['search_facts'] = '%s facts "<word>"' % run
     if parked or (ended and not it):
         d['commands'] = ['%s show %d --full' % (run, wid)]
     else:
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target)]
         if not it:
-            d['commands'].append('%s set %d next_step="<the next action>"' % (run, wid))
+            d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>"' % (run, wid))
         d['commands'].append('%s done %s "<the check that passed>"' % (run, target))
     return d
 
@@ -247,19 +286,34 @@ def print_worker_brief(d):
     else:
         for name, text, width in (('goal', d.get('goal'), 500), ('problem', d.get('problem'), 300), ('next', d.get('next_step'), 0), ('holds', d.get('holds'), 0)):
             if text:
-                print('%s: %s' % (name, C.clip(text, width, 'trk show %d --full' % w['id'])))
+                print('%s: %s' % (name, C.clip(text, width)))
+        if d.get('claim'):
+            c = d['claim']
+            print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        if d.get('worktrees'):
+            print('worktrees: ' + '; '.join('%s (%s)' % (C.safe(t['path']), ', '.join(C.safe(x) for x in (t['state'], t['branch'], t['holder']) if x)) for t in d['worktrees']))
+        if d.get('handback'):
+            h = d['handback']
+            print('last hand-back: %s %s %s, head %s, red: %s, lead: %s' % (h['ref'], C.timeline_when(h['ts']), C.safe(h['from']), (h['head'] or 'none')[:7],
+                                                                          C.clip(h['red'], 80), C.clip(h['lead'], TEXT)))
         if d.get('open_items'):
             print('%sopen items: %d' % ('other ' if it else '', d['open_items']))
             for i in d['items']:
                 print('  item:%d [%s] %s' % (i['id'], i['priority'] or '-', C.clip(i['title'], 110)))
         if d.get('facts'):
-            print('facts%s:' % (' (more: %s)' % ', '.join('trk facts "%s" has %d' % (C.safe(p['name']), p['facts']) for p in d['parts'][:3]) if d['parts'] else ''))
+            print('facts (%s):' % ', '.join('%s has %d' % (C.safe(p['name']), p['facts']) for p in d['parts']))
             for f in d['facts']:
                 print('  f%d %s, %s: %s' % (f['id'], C.safe(f['part']), f['kind'], C.safe(f['text'])))
+        elif w:
+            print('facts: none is clearly about this. To search: %s' % d['search_facts'])
         if d.get('notes'):
-            print('last notes (more: trk timeline %d):' % w['id'])
+            print('last notes:')
             for e in d['notes']:
                 print('  ' + event_line(e, TEXT, None))
+    if d['more']:
+        print('To read more:')
+        for c in d['more']:
+            print('  ' + c)
     print('Report back with exactly:' if len(d['commands']) > 1 else 'To read it:')
     for c in d['commands']:
         print('  ' + c)

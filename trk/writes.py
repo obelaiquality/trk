@@ -22,7 +22,7 @@ def items_left(db, wid):
     would see those items again."""
     n = len(db.execute(OPEN, (wid,)).fetchall()) if ended(db, wid) else 0
     if n:
-        print('%d item%s still open on this row: trk done %d --items close (drops them) or trk done %d --items move=<id>' % (n, ' is' if n == 1 else 's are', wid, wid))
+        print(C.as_run('%d item%s still open on this row: trk done %d --items close (drops them) or trk done %d --items move=<id>' % (n, ' is' if n == 1 else 's are', wid, wid)))
 
 
 def items_option(text, wid):

@@ -2533,8 +2533,27 @@ def trk_cmd():
     return shlex.quote(exe) if os.path.isfile(exe) else '%s -m trk' % shlex.quote(sys.executable)
 
 
+def prog():
+    """TRK_PROG on one line, or None. A program that wraps trk has another name and sets the board itself: it gives here the words that its
+    reader types, for example `python3 tools/board.py task`."""
+    return ' '.join(plain(os.environ.get('TRK_PROG')).split()) or None
+
+
+def as_run(text):
+    """The trk commands inside a hint, a help text or an error, as this reader runs them (TRK_PROG)."""
+    name = prog()
+    if not name or 'trk ' not in text:
+        return text
+    from trk import helptext
+    names = '|'.join(re.escape(c) for c in list(COMMANDS) + list(helptext.ALIASES) + ['help', '<command>'])
+    return re.sub(r'(?<![\w./=-])trk (?=(?:%s)(?![\w-]))' % names, lambda m: name + ' ', text)
+
+
 def run_cmd():
-    """trk_cmd() with this board named in front, so that a worker in any folder writes to this board and to no other."""
+    """How a worker in any folder runs trk on this board: trk_cmd() with the board named in front, so that it writes to no other board.
+    TRK_PROG wins, with no board: that program sets it."""
+    if prog():
+        return prog()
     import shlex
     return 'TRK_DB=%s %s' % (shlex.quote(db_path()), trk_cmd())
 
@@ -2950,7 +2969,7 @@ def cmd_today(args):
         return print('(none)')
     for a in rep['actions']:
         print('%d. [%s] %s  %s  %s  (%s)' % (a['rank'], a['tier'], a['verb'], a['ref'], safe(a['title']), safe(a['why'])))
-    print('%d of %d actions; trk q needs_me lists all' % (rep['shown'], rep['total']))
+    print(as_run('%d of %d actions; trk q needs_me lists all' % (rep['shown'], rep['total'])))
 
 
 MON_LOWER = [m.lower() for m in MON]
@@ -3622,8 +3641,8 @@ def warn_closed(t, rid, f):
     """A workstream set to closed without a status_reason in the same command: warn on stderr (the write stands).
     closed means superseded, dropped or taken over, and the reason is the record of which."""
     if t == 'workstreams' and f.get('status') == 'closed' and not str(f.get('status_reason') or '').strip():
-        sys.stderr.write('trk: warning: workstream %s is closed without a status_reason. closed means superseded, dropped or '
-                         'taken over (not delivered: use done for that). Add the reason: trk set %s status_reason="<why>"\n' % (rid, rid))
+        sys.stderr.write(as_run('trk: warning: workstream %s is closed without a status_reason. closed means superseded, dropped or '
+                                'taken over (not delivered: use done for that). Add the reason: trk set %s status_reason="<why>"\n' % (rid, rid)))
 
 
 def cmd_add(args):
@@ -3928,7 +3947,7 @@ def cmd_log(args):
         ref = '%s+%d' % (event_ref(e['ids'][0]), len(e['ids']) - 1) if e.get('fold') else e['ref']
         print('%s  %s  %s  %s%s' % (ref, timeline_when(e['ts']), safe(e['actor'] or '-'), safe(ws), clip(e['text'], short.width)))
     if len(entries) < len(rows):
-        print('(%d events are %d lines: trk log --all lists every change)' % (len(rows), len(entries)))
+        print(as_run('(%d events are %d lines: trk log --all lists every change)' % (len(rows), len(entries))))
     short.end(left, short.cuts(entries))
 
 
@@ -4174,7 +4193,7 @@ def cmd_timeline(args):
     for r in rows:
         print('%-*s  %s  %s  %s' % (w, r['ref'], timeline_when(r['ts']), safe(r['actor'] or '-'), clip(r['text'], short.width)))
     if hidden:
-        print('(%d field change%s hidden: trk timeline %d --all)' % (hidden, '' if hidden == 1 else 's', wid))
+        print(as_run('(%d field change%s hidden: trk timeline %d --all)' % (hidden, '' if hidden == 1 else 's', wid)))
     short.end(left, short.cuts(rows))
 
 
@@ -6236,14 +6255,14 @@ def cmd_close(args):
     """`trk close N` is `trk done N`: the same write and the same gates. In trk, closed is the other end (dropped work), so say so.
     Nothing to say when the row had ended already and only its items changed."""
     if cmd_done(args):
-        print('(status is done. For dropped or superseded work: trk set <id> status=closed status_reason="<why>")')
+        print(as_run('(status is done. For dropped or superseded work: trk set <id> status=closed status_reason="<why>")'))
 
 
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
-        sys.stderr.write(USAGE + '\n')
+        sys.stderr.write(as_run(USAGE) + '\n')
         return 64
     name, rest = argv[0], argv[1:]
     if name in ('-h', '--help', 'help') or '--help' in rest or rest[:1] == ['-h']:

@@ -196,17 +196,17 @@ def command_help(name):
 def show(args):
     """`trk help`, `trk help --all`, `trk help COMMAND`. -> the exit code."""
     if not args:
-        sys.stdout.write(C.USAGE + '\n')
+        sys.stdout.write(C.as_run(C.USAGE) + '\n')
         return 0
     if args[0] == '--all':
         for name in C.COMMANDS:
             what, forms, _ = HELP.get(name, ('(no help yet)', ['trk ' + name], []))
-            print('%s\n  %s' % (what, '\n  '.join(forms)))
+            print(C.as_run('%s\n  %s' % (what, '\n  '.join(forms))))
         return 0
     text = command_help(args[0])
     if text is None:
         return fail(['help'], unknown_command(args[0]), 64)
-    print(text)
+    print(C.as_run(text))
     return 0
 
 
@@ -226,8 +226,9 @@ def where():
 
 
 def fail(argv, msg, code):
-    """Report an error in one line on stderr. In `trk ... | head` the exit code and often stderr are lost, so a stdout that is no terminal
+    """Report an error in one line on stderr, with its commands as this reader runs them. In `trk ... | head` the exit code and often stderr are lost, so a stdout that is no terminal
     gets the same line, or {"error": ..} for --json. With 2>&1 both are one stream: then it is written once."""
+    msg = C.as_run(msg)
     piped, same = where()
     as_json = piped and '--json' in argv
     if not (as_json and same):

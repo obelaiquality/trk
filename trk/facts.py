@@ -475,7 +475,7 @@ def overview(db):
     empty = [C.safe(n) for n in names if not counts.get(n)]
     if empty:
         print('no facts yet: %s%s' % (', '.join(empty[:8]), ' and %d more' % (len(empty) - 8) if len(empty) > 8 else ''))
-    print('one part: trk facts "%s" | a word: trk facts <word> | every text: trk facts --all' % C.safe(next(n for n in names if counts.get(n))))
+    print(C.as_run('one part: trk facts "%s" | a word: trk facts <word> | every text: trk facts --all' % C.safe(next(n for n in names if counts.get(n)))))
 
 
 # ---------------------------------------------------------------- groups (config part_groups) and a suggestion
