@@ -5,34 +5,13 @@ VPY = $(VENV)/bin/python
 
 .PHONY: test fuzz mutate ui-check ci demo run venv coverage badges
 
+# Every tests/test_*.py but the fuzz tests, each in its own process. A red module does not hide the ones after it: all of them
+# run, and the target fails at the end with their names.
+UNIT = $(filter-out test_fuzz test_api_fuzz,$(patsubst tests/%.py,%,$(sort $(wildcard tests/test_*.py))))
+
 test:
-	$(PY) -m unittest tests.test_agent_matrix tests.test_portable_workflows tests.test_session_usage tests.test_routing tests.test_sweep
-	$(PY) -m unittest discover -s tests -p 'test_trk.py'
-	$(PY) -m unittest discover -s tests -p 'test_mutation_kills.py'
-	$(PY) -m unittest discover -s tests -p 'test_security.py'
-	$(PY) -m unittest discover -s tests -p 'test_openspec.py'
-	$(PY) -m unittest discover -s tests -p 'test_links.py'
-	$(PY) -m unittest tests.test_work_brief tests.test_stages
-	$(PY) -m unittest discover -s tests -p 'test_roa.py'
-	$(PY) -m unittest discover -s tests -p 'test_setup.py'
-	$(PY) -m unittest discover -s tests -p 'test_timeline.py'
-	$(PY) -m unittest discover -s tests -p 'test_today_lint.py'
-	$(PY) -m unittest discover -s tests -p 'test_replies.py'
-	$(PY) -m unittest discover -s tests -p 'test_checks.py'
-	$(PY) -m unittest discover -s tests -p 'test_portable.py'
-	$(PY) -m unittest discover -s tests -p 'test_ready.py'
-	$(PY) -m unittest discover -s tests -p 'test_queue.py'
-	$(PY) -m unittest discover -s tests -p 'test_proof.py'
-	$(PY) -m unittest discover -s tests -p 'test_due_group.py'
-	$(PY) -m unittest discover -s tests -p 'test_ui_port.py'
-	$(PY) -m unittest discover -s tests -p 'test_media.py'
-	$(PY) -m unittest discover -s tests -p 'test_story.py'
-	$(PY) -m unittest discover -s tests -p 'test_page_renews.py'
-	$(PY) -m unittest discover -s tests -p 'test_facts.py'
-	$(PY) -m unittest discover -s tests -p 'test_groups.py'
-	$(PY) -m unittest discover -s tests -p 'test_search_question.py'
-	$(PY) -m unittest discover -s tests -p 'test_history.py'
-	$(PY) -m unittest discover -s tests -p 'test_play.py'
+	@failed=; for m in $(UNIT); do echo "== $$m"; $(PY) -m unittest tests.$$m || failed="$$failed $$m"; done; \
+	if [ -n "$$failed" ]; then echo "FAILED:$$failed" >&2; exit 1; fi; echo "ok: $(words $(UNIT)) test modules"
 
 $(VPY):
 	$(PY) -m venv $(VENV)
