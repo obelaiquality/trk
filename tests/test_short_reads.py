@@ -334,9 +334,10 @@ class Brief(Base):
         os.makedirs(other)
         env = dict(os.environ, TRK_CONFIG=os.path.join(self.tmp, 'c.json'), PATH=os.path.join(REAL, 'bin') + os.pathsep + os.environ['PATH'])
         env.pop('TRK_DB', None)
+        env.pop('TRK_ACTOR', None)  # a reader whose shell gives no name: a hand-back needs one
         self.assertEqual(subprocess.run([sys.executable, os.path.join(REAL, 'bin', 'trk'), 'init'], cwd=other, env=dict(env, TRK_DB=os.path.join(other, 'tracker.db')),
                                         capture_output=True).returncode, 0)
-        lines = self.ok('brief', str(self.w)).split('Report back with exactly:\n')[1].splitlines()
+        lines = self.ok('brief', str(self.w)).split('Report back with exactly ')[1].splitlines()[1:]
         lines += [self.js('brief', 'item:%d' % self.item)['commands'][0]]
         self.assertEqual(len(lines), 4)
         lines = [ln.replace('head=SHA', 'head=none') for ln in lines]

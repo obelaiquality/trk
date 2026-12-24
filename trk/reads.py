@@ -267,7 +267,7 @@ def brief_data(db, wid, item_id=None):
     else:
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target)]
         if not it:
-            d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>"' % (run, wid))
+            d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as YOUR-NAME' % (run, wid))
         d['commands'].append('%s done %s "<the check that passed>"' % (run, target))
     return d
 
@@ -314,7 +314,7 @@ def print_worker_brief(d):
         print('To read more:')
         for c in d['more']:
             print('  ' + c)
-    print('Report back with exactly:' if len(d['commands']) > 1 else 'To read it:')
+    print('To read it:' if len(d['commands']) == 1 else 'Report back with exactly:' if it else 'Report back with exactly (event: progress; handback: when somebody must check it; done: when nobody must):')
     for c in d['commands']:
         print('  ' + c)
 
