@@ -99,8 +99,10 @@ class Lease(Claiming):
         self.ok('ls')
         self.assertEqual(self.row(n)['until'], PAST)
         self.ok('release', str(n), '--as', 'w1')
+        self.lapse(n)
         self.ok('event', str(n), 'x', '--actor', 'w1')
         self.assertIsNotNone(self.row(n)['ended_at'], 'a write does not bring an ended claim back')
+        self.assertEqual(self.row(n)['until'], PAST)
 
     def test_the_holder_of_a_worktree_renews_with_no_name_given(self):
         os.environ.pop('TRK_ACTOR')
@@ -214,6 +216,23 @@ class Takeover(Claiming):
         with mock.patch.object(wt, 'changes', slow):
             self.assertIn('w1 holds', self.bad('claim', str(self.n), '--as', 'w2'))
         self.assertEqual(seen, [self.at])
+
+    def test_a_look_at_the_work_of_one_holder_does_not_count_for_the_next(self):
+        seen = []
+
+        def look(row):
+            if not seen:  # meanwhile w3 took the ticket, and its lease ended too
+                self.d.execute("UPDATE claims SET holder='w3' WHERE ws_id=?", (self.n,))
+                self.d.commit()
+            seen.append(row['path'])
+            return '1 changed files' if len(seen) > 1 else None
+        for args in ((str(self.n),), ('--next',)):
+            del seen[:]
+            self.d.execute("UPDATE claims SET holder='w1' WHERE ws_id=?", (self.n,))
+            self.d.commit()
+            with mock.patch.object(wt, 'changes', look):
+                self.assertIn('the lease of w3', self.cli('claim', *args, '--as', 'w2')[2])
+            self.assertEqual((len(seen), self.row(self.n)['holder']), (2, 'w3'))
 
 
 class ReadyList(Claiming):
