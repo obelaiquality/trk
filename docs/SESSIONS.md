@@ -22,7 +22,7 @@ trk work 12 --print         # creates a session and prints the launch command
 trk work item:12 --brief    # prints the worker prompt without starting a session
 ```
 
-Use `--brief` for review and portable handoffs. It reads the board in read-only mode, prints the prompt without a session identifier and exits. It creates no session or event. Choose either `--brief` or `--print`.
+Use `--brief` for review and portable handoffs. It reads the board in read-only mode, prints the prompt without a session identifier and exits. It creates no session or event. Choose either `--brief` or `--print`. The commands in the prompt name this board with `TRK_DB=..`. For a longer brief of an item or a whole workstream, with its facts and last notes, use `trk brief item:12` or `trk brief 5`.
 
 The normal launch makes a session row (linked, source `work`), logs an event on the item, changes to the workstream's repo folder (or stays in the current one), and starts `claude` with a prompt that names the item and the `trk event` and `trk done` commands. It sets `TRK_DB` and `TRK_SESSION` for the session. If `claude` is not on the PATH it prints the command, and the row is still created. A done or dropped item is refused.
 

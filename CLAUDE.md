@@ -16,12 +16,13 @@ You are the orchestrator. You read the board, decide what matters, delegate rese
 
 ```
 trk ls [--cat X] [--status S] [--pri P1] [--all]    board, compact
-trk show <id>                                       one workstream with items, drafts, approvals, events
+trk show <id> [<id> ...] [--brief]                  one workstream with items, drafts, approvals, events; --brief: six short lines each
+trk brief <id>|item:<id>                            what a worker needs to start, with the commands to report back to this board
 trk add ws "<title>" [field=value ...]              new workstream
 trk add item <ws> "<title>" [field=value ...]       new to-do, ask or follow-up
 trk add msg <ws> to=.. channel=.. subject=.. body_path=drafts/<file>.md
-trk set <id> field=value ...                        also item:<id>, msg:<id>, approval:<id>
-trk done item:<id> "<reason>"
+trk set <id> field=value ...                        also item:<id>, msg:<id>, approval:<id>; field+="text" adds a line and loses no other worker's text
+trk done <id>|item:<id> "<reason>"                  a workstream with open items: add --items close, or --items move=<other id>
 trk park <id> "<reason>"   /   trk unpark <id>
 trk event <id> "<text>" [--actor X] [--kind note]   dated note on the history (kind reply closes the recipient's open message)
 trk attach <id> <file> "<caption>"                  show a picture or video on a row (copied into media/)
@@ -38,20 +39,20 @@ trk learn [--json]                                  weekly note: how your hour g
 trk q needs_me | due_soon | waiting_on_others | drafts_pending | stale | approvals_pending | review_rows | checks_due | ready | unclear
 trk check <ws> <ref> state=".." via=".." [source=..] [kind=..]   save one direct read of a ref (via names how you read it)
 trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim the user corrected; trk misses lists the blind spots
-trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts ["<part>"] reads them
+trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts lists the parts, trk facts "<part>"|<word> reads them
 trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
+trk search "<text>"
 trk wt [N] | add N PATH | keep PATH "why" | landed PATH into=.. how=".." | removed PATH | scan REPO   worktrees of a ticket (docs/AGENT-BOARD.md)
 trk claim N|--next [--for 4h] | trk release N | trk claims   who works on which ticket (docs/AGENT-BOARD.md)
 trk tell N|@NAME "text"   /   trk inbox [--as NAME]   messages between agents; the inbox shows only what is new (docs/AGENT-BOARD.md)
 trk handback N head=SHA proved=".." red=".." lead=".."   give a ticket back to its lead; trk handbacks [--new] lists them (docs/AGENT-BOARD.md)
-trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
 trk ui [--port 7317] [--open] [--url]               local web UI on 127.0.0.1 (sign-in link with a token)
 trk demo [--force]                                  fill the database with synthetic sample data
 ```
 
-Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Writes log an event. Run `trk` with no arguments for the full list.
+Every list takes `--limit N` (0 = all), `--fields a,b` and `--width N` (0 = whole texts); use them instead of `head` and `cut`. Every read command takes `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. In a pipe the error line is also on stdout (`{"error": ..}` with `--json`). Writes log an event. `trk help` is the short list, `trk help <command>` one command, `trk help --all` everything.
 
 ## Hard rules
 

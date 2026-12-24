@@ -970,7 +970,7 @@ class TestShowExport(Base):
         self.assertIn('workstream 99999 not found', self.bad('show', '99999'))
         self.assertIn('usage: trk show', self.bad('show', code=64))
         self.assertIn('usage: trk show', self.bad('show', 'x', code=64))
-        self.assertIn('usage: trk show', self.bad('show', '1', '2', code=64))
+        self.assertIn('usage: trk show', self.bad('show', '1', 'item:2', code=64))
 
     def test_show_caps_events_at_ten(self):
         w = self.ws('Chatty')
@@ -1183,21 +1183,22 @@ class TestOutputDetails(Base):
         self.assertIn('V' * 65 + ' ', self.ok('q', 'waiting_on_others'))
 
     def test_show_truncation_and_blanks(self):
-        w = self.ws('Trunc', details='d' * 400, next_step='n' * 300)
+        w = self.ws('Trunc', details='d' * 400, next_step='n' * 300, outcome='o' * 300)
         self.x("UPDATE workstreams SET status_text='' WHERE id=?", w)
-        iid = int(self.ok('add', 'item', str(w), 'I' * 130).split()[-1])
-        self.ok('add', 'approval', str(w), 'item=' + 'A' * 90, 'approver=Pat')
+        iid = int(self.ok('add', 'item', str(w), 'I' * 131).split()[-1])
+        self.ok('add', 'approval', str(w), 'item=' + 'A' * 100, 'approver=Pat')  # 20 over: a mark would save nothing
         self.ok('add', 'stakeholder', str(w), 'person=Sam', 'role=owner')
         self.ok('event', str(w), 'E' * 150)
         out = self.ok('show', str(w))
         lines = out.splitlines()
-        self.assertIn('  details        ' + 'd' * 299 + '\u2026', lines)
-        self.assertIn('  next_step      ' + 'n' * 219 + '\u2026', lines)
+        self.assertIn('  details        ' + 'd' * 300 + '\u2026 [+100: --full]', lines)
+        self.assertIn('  outcome        ' + 'o' * 220 + '\u2026 [+80: --full]', lines)
+        self.assertIn('  next_step      ' + 'n' * 300, lines)  # what to do is never cut
         self.assertFalse(any(l.startswith('  status_text') for l in lines))
-        self.assertIn('  item:%d [-] Alex %s' % (iid, 'I' * 109 + '\u2026'), lines)
-        self.assertTrue(any(l.endswith(' %s [pending]' % ('A' * 79 + '\u2026')) for l in lines))
+        self.assertIn('  item:%d [-] Alex %s' % (iid, 'I' * 110 + '\u2026 [+21: --full]'), lines)
+        self.assertTrue(any(l.endswith(' %s [pending]' % ('A' * 100)) for l in lines))
         self.assertIn('  Sam (owner)', lines)
-        self.assertTrue(any(l.endswith('tester/note ' + 'E' * 119 + '\u2026') for l in lines))
+        self.assertTrue(any(l.endswith('tester/note ' + 'E' * 120 + '\u2026 [+30: --full]') for l in lines))
         ev = [l for l in lines if 'tester/note' in l][0]
         self.assertRegex(ev, r'^  \d{4}-\d\d-\d\dT\d\d:\d\d tester/note ')
 
@@ -1363,12 +1364,12 @@ class TestProvenance(Base):
         self.assertEqual(self.bad('show', '99999'), 'trk: workstream 99999 not found\n')
         self.assertEqual(self.bad('event', str(w), 'x', '--kind', 'zz'),
                          'trk: kind: \'zz\' is not one of note, status, field, created, closed, sent, reply, deploy, decision, import\n')
-        self.assertEqual(self.bad('done', 'msg:1', code=64), 'trk: done works on workstreams and items\n')
-        self.assertEqual(self.bad('event', 'msg:1', 'x', code=64), 'trk: events attach to workstreams or items\n')
+        self.assertEqual(self.bad('done', 'msg:1', code=64), 'trk: done works on workstreams and items (form: trk done <id|item:id> ["<reason>"])\n')
+        self.assertEqual(self.bad('event', 'msg:1', 'x', code=64), 'trk: events attach to workstreams or items (form: trk event <id|item:id> "<text>" [--kind K] [--actor X] [--session S])\n')
         self.assertEqual(self.bad('frobnicate', code=64), "trk: unknown command 'frobnicate'\n")
-        self.assertEqual(self.bad('add', 'zzz', code=64), "trk: unknown table 'zzz' (try: ws item msg stakeholder approval decision dep session run deploy risk commitment)\n")
-        self.assertEqual(self.bad('set', 'x', 'a=1', code=64), "trk: bad workstream id 'x' (use N, item:N, msg:N, ...)\n")
-        self.assertEqual(self.bad('set', 'item:x', 'a=1', code=64), "trk: bad id 'item:x'\n")
+        self.assertEqual(self.bad('add', 'zzz', code=64), "trk: unknown table 'zzz' (try: ws item msg stakeholder approval decision dep session run deploy risk commitment) (form: trk add ws \"<title>\" [field=value ...])\n")
+        self.assertEqual(self.bad('set', 'x', 'a=1', code=64), "trk: bad workstream id 'x' (use N, item:N, msg:N, ...) (form: trk set <id|table:id> field=value ...)\n")
+        self.assertEqual(self.bad('set', 'item:x', 'a=1', code=64), "trk: bad id 'item:x' (form: trk set <id|table:id> field=value ...)\n")
         self.assertEqual(self.bad('add', 'item', code=64).split('\n')[0].split(' [')[0], 'trk: usage: trk add item <ws> "<title>"')
 
     def test_ingest_exact_wording(self):

@@ -133,7 +133,15 @@ Start it with `trk ui --open`. It listens on 127.0.0.1 only, and opens a sign-in
 
 ## Command reference
 
-Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. Errors go to stderr in one line. Run `trk help` for the short list.
+Every command finds the board in this order: `$TRK_DB`, the nearest `tracker.db` in the current folder or a parent (up to your home folder), then the default that `trk init` recorded (`~/.config/trk/default`), then `./tracker.db`. Read commands accept `--json`. Exit codes: 0 ok, 1 runtime error, 64 usage error. An error is one line on stderr. It shows the right form of the command and the nearest name of a command, field or value. When stdout is a pipe or a file, the same line goes to stdout too, because a pipe hides the exit code; with `--json` that is one object, `{"error": ".."}`. With `2>&1` the error is written once.
+
+Run `trk help` for the short list, `trk help <command>` (or `trk <command> --help`) for one command, and `trk help --all` for every command.
+
+Every list (`ls`, `q`, `log`, `timeline`, `search`, `facts`) takes three options. `--limit N` is the number of rows (0 = all). `--fields a,b` prints only those fields. `--width N` is the number of characters of a long text (0 = whole). Text stops at 30 rows (`ls` 50, `search` 10) and the last line says what is left, for example `(12 more: --limit 0; a text with … is cut: --width 0)`. `--json` has all rows and whole texts unless you give `--limit` or `--fields` (`log` has the newest 100, `search` the best 30, as before). For an agent, `trk q ready --json --limit 5 --fields id,title,next_step` costs a small part of the whole list.
+
+Texts from the board can come from anywhere, so trk treats them as data. `trk brief`, `trk log`, the hook and the prompt of `trk work` say so. In text output each board text stays on one line, a tag such as `<system>` loses its first bracket, and invisible characters are dropped. `--json` and the database keep the exact text.
+
+Some other names work: `note` is `event`, `list` is `ls`, `update` is `set`, `events` is `timeline` (or `log` with no id), `event add 5 ".."` is `event 5 ".."`, and the fields `cat=` and `pri=` are `category=` and `priority=`. `close` is `done`, with the same gates; use `trk set <id> status=closed status_reason=".."` for dropped work.
 
 Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `approval:2`, `decision:1`, `risk:4`, `commitment:2`, `deploy:1`, `dep:1`, `stakeholder:1`, `session:<id>`, `run:<id>`.
 
@@ -141,24 +149,27 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 |---|---|
 | `trk init [--default]` | Create or upgrade the database in place. Safe to repeat. Records the board as the default tracker when none is set; `--default` replaces it. |
 | `trk demo [--force]` | Create the database if needed and fill it with invented sample work (13 workstreams, items, drafts, approvals, events, costs). Also writes three sample files to `drafts/`. Refused if the board already has workstreams, unless `--force`, which adds the sample rows again. |
-| `trk ls [--cat X] [--status S] [--pri P1] [--all] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
-| `trk show <id> [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. |
-| `trk q <view> [--json]` | Run a view (see Views above). |
+| `trk ls [--cat X] [--status S] [--stage S] [--pri P1] [--all] [--limit N] [--fields a,b] [--width N] [--json]` | List workstreams. Hides done, closed and parked ones unless `--all`. A row with an open dependency shows `[dep N]` after its title; `--json` adds `blocked_by` (a list, empty when nothing blocks the row). |
+| `trk show <id> [<id> ...] --brief [--json]` | At most six short lines for each workstream: title, status and priority, the whole next step, what it waits on, the number of open items, the last event. Use this to read many rows in one call. |
+| `trk show <id> [<id> ...] [--full] [--fields a,b] [--json]` | One workstream with its open items, messages, stakeholders, approvals, open dependencies (a "Blocked by" section, left out when there are none) and last 10 events. `--json` has the open dependencies under `blocked_by`. The next step is always whole. Any other text that is cut ends with `[+N: --full]`, and `--full` cuts nothing. `--fields next_step,status` prints only those fields, whole (also `open_items`, `blocked_by`, `last_event`). One id gives a JSON object, more ids give a list. |
+| `trk brief <id\|item:id> [--json]` | What a worker needs to start: goal, problem, the whole next step, what holds the row, the claim, the worktrees and the last hand-back of [other agents](AGENT-BOARD.md) in one line each, open items, at most 4 facts, the last 3 notes, and the exact commands to read more and to report back. The commands name this board (`TRK_DB=..`), so a worker in another folder cannot write to another board; a program that wraps trk sets `TRK_PROG`. A fact is shown only when it is clearly about the row: it was saved on the row, the title or the goal says the name of its part, or it shares two words with them that few facts have. With none, one line says how to search. The long text (`details`) is left out, and so is every text of a row that is parked, ended or has `comms_rules`. |
+| `trk q <view> [--limit N] [--fields a,b] [--width N] [--json]` | Run a view (see Views above). |
 | `trk facts groups [--json]` | The parts by group (config key `part_groups`; parts in no group are under Other) with the count of current facts. |
 | `trk facts groups --suggest [--n K] [--json]` | Propose groups for the parts from the words of their facts. Prints JSON to paste into the config, never writes it. |
-| `trk search "<text>" [--json]` | Full-text search over workstream titles, next steps, status reasons and details, items, drafts, decisions and events. |
 | `trk add ws "<title>" [field=value ...]` | New workstream. Prints `ok workstreams <id>`. |
 | `trk add item <ws> "<title>" [field=value ...]` | New item on a workstream. |
 | `trk add msg <ws> to=<person> channel=<c> subject=<s> body_path=drafts/<file>.md` | Register a draft. Channels: `chat`, `email`, `docs`, `tracker`, `other`. |
 | `trk add <table> [<ws>] field=value ...` | Other tables: `stakeholder`, `approval`, `decision`, `dep`, `deploy`, `risk`, `commitment`, `session`, `run`. For `session` and `run` give `session_id=` or `run_id=`. |
 | `trk set <id or table:id> field=value ...` | Change fields. Unknown fields and bad values fail. Bumps `updated_at`, and `last_activity` for workstreams. `to=` works for messages. An empty value clears a field. The word `today` works in date fields. |
+| `trk set <id or table:id> field+="<text>"` | Add a line at the end of a long text field (`next_step`, `details`, `status_text` ..). trk reads the old text inside the write, so workers that write at the same time all keep their text. A field with one value (status, priority, a date) refuses it. |
+| `trk done <ws-id> [reason] --items close` | End the row and drop its open items in one step. `--items move=<other id>` moves them to another live row (not ended, not parked). It also works on a row that has ended already, and then changes only the items. Without `--items`, a command that ends a row says how many items are still open. |
 | `trk done item:<id> [reason]` | Close an item (also `trk done <ws-id> [reason]` for a workstream). Use it for delivered work; for superseded, dropped or taken-over work use `trk set <id> status=closed status_reason="<why>"`. |
 | `trk park <id> "<reason>" [--by NAME]` | Park a workstream. A reason is required. |
 | `trk unpark <id>` | Unpark it. |
 | `trk event <id or item:id> "<text>" [--actor X] [--session S] [--kind K]` | Add a dated note to the log. Kinds: `note`, `status`, `field`, `created`, `closed`, `sent`, `reply`, `deploy`, `decision`, `import`. Prints `ok e<id>`, the new event's reference. With `--kind reply` on a workstream (or one of its items), a message sent on that row whose recipient the text names is closed as replied: see [Replies and nudges](#replies-and-nudges). |
 | `trk attach <ws-id> <file> "<caption>" [--as NAME]` | Copy a picture or video into `media/<ws-id>/` next to the database and add a note that shows it. `--as` gives the copy a name. It never overwrites a file. When preparing a worker prompt, TRK checks the digest suffix of each selected copy. A mismatch omits that path and adds a warning. Older names without a digest have no content check. Matching bytes do not establish design currency or human approval. |
 | `trk nudge msg:<id> [--date YYYY-MM-DD] [--json]` | Record that you nudged a sent message. It sends nothing. It adds 1 to `nudge_count`, sets `last_nudge_at` and moves `next_chase` to `nudge_gap_days` working days after the date (default today). Prints `ok msg:7 nudge 2, next chase Fri 11 Dec`. It refuses a message that is not sent, one that has a reply, and one that expects no reply. |
-| `trk timeline <ws-id> [--all] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
+| `trk timeline <ws-id> [--all] [--limit N] [--fields a,b] [--width N] [--json]` | The workstream's events, newest first, one per line: `e<id>  Thu 3 Dec 19:20  actor  text` (local time; the year shows when it is not this year). Field changes are hidden unless `--all`; a last line says how many. `--json` gives the rows with a `ref` field. |
 | `trk ingest <file.json> [--actor X] [--session S] [--no-render]` | Apply a bulk update in one transaction (see below). Writes `TRACKER.md` afterwards unless `--no-render`. |
 | `trk render [--out F]` | Write a markdown snapshot, `# Work tracker`, default `TRACKER.md` next to the database. It is generated; do not edit it. |
 | `trk export --json [--redact]` | The whole board as JSON on stdout, including `checks` and `misses`. `--redact` drops parked workstreams, rows with `comms_rules`, workstream `details`, draft file paths, ref URLs, and the free text of checks and misses (`via`, `claim`, `truth`). |
@@ -173,7 +184,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk link <session_id> <item:N\|ws id>` / `trk link <session_id> --clear` | Link a session to an item or workstream by hand, or unlink it. |
 | `trk hook` / `trk hook --install` | The Claude Code hook (reads one event on stdin) / print the settings snippet. Edits nothing. |
 | `trk today [--json] [--max N]` | Your top actions for today, default 7 (see [Today](#today)). Read only. |
-| `trk log [--limit N] [--ws ID] [--all] [--json]` | The newest events of the board (default 100), newest first. Consecutive `field` changes of one workstream on one day show as one line, for example `changed status, next step and 2 more`; `--all` lists every change. The database keeps every event. |
+| `trk log [--ws ID] [--all] [--limit N] [--fields a,b] [--width N] [--json]` | The newest events of the board, newest first (30 in text, 100 in JSON). Consecutive `field` changes of one workstream on one day show as one line, for example `changed status, next step and 2 more`; `--all` lists every change. The database keeps every event. |
 | `trk dupes [--json]` | Pairs of live workstreams (by title), and of current facts in one part, that say nearly the same: the test of `trk fact add` (half the content words shared), with the shared words as the reason. Only prints; nothing is merged. |
 | `trk lint [--json] [--draft-days N] [--state-grace-min N]` | Board hygiene warnings (see [Lint](#lint)). Read only. Always exit 0. |
 | `trk doctor [--json]` | Check the setup: which board it found and why, the schema, the hook or plugin, the row-check roles and the sources that fill them (information only), the last session, and the last tick. A warning (`warn`) is not a failure: the tick check warns when `trk tick` never ran or the last tick is more than 1 working day old (a Friday tick checked on Monday is fine). `--json` lists the names in `warnings`. Read only. Exit 1 when a check fails. |
@@ -184,8 +195,9 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk fact add "<text>" part=.. kind=decided\|learned\|dropped proof=".." [words=".."] [picture=..] [ws=ID] [on=DATE] [replaces=ID] [--new]` | Save a fact: a small, clean note that outlives tasks (see [FACTS.md](FACTS.md)). The part must be in the config key `parts`. Writes one row and no event. Refuses a missing proof or kind, a text over 25 words, more than 8 search words, and a text almost the same as a current fact (use `replaces=ID` or `--new`). |
 | `trk fact retire <id> why=".."` | Take a fact out of the current set, with the reason. |
 | `trk fact show <id> [--json]` | One fact with the chain of facts it replaced. |
-| `trk facts ["<part>"] [--all] [--json]` | The current facts by part, newest first. `--all` adds the replaced and retired facts, marked. |
-| `trk search "<text>" [--limit N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
+| `trk facts [--all] [--json]` | The parts with their number of facts, and how to read on. `--all` prints every fact, the replaced and retired ones too, marked. |
+| `trk facts "<part>" \| <word> ... [--limit N] [--fields a,b] [--width N] [--json]` | The current facts of one part, newest first. When no part has that name, the 10 best facts with that word, one line each. |
+| `trk search "<text>" [--limit N] [--fields a,b] [--width N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
 | `trk wt`, `trk claim`, `trk release`, `trk claims`, `trk handback`, `trk handbacks`, `trk tell`, `trk inbox` | For several agents on one board: worktrees, claims, hand-backs and messages. See [AGENT-BOARD.md](AGENT-BOARD.md). |
 | `trk play [<id>] [--all] [--json]` | The playtest cards, or one card. `play new "<build>" [start=..] [intro=..]`, `play ask <id> "<question>?" rows=ID,ID [place=..] [look=..] [picture=..] [options=A\|B\|C] [want=..] [at=N]`, `play drop <question>`, `play ready <id>`, `play answer <question> <option> words=".." [player=P1]`, `play finish <id>`, `play reopen <id>`, `play gaps`. See `docs/PLAYTESTS.md`. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
@@ -200,6 +212,7 @@ Options `--actor` and `--session` on write commands set who is recorded in the l
 | `TRK_DB` | Database path. Default `./tracker.db`. |
 | `TRK_CONFIG` | Config file path. Default `trk.config.json` next to the database, if it exists. |
 | `TRK_ME` | Your name. It wins over the config file. Default: see "Who is me" below. |
+| `TRK_PROG` | For a program that wraps trk and sets the board itself: the words its reader types, for example `python3 tools/board.py task`. `trk brief`, the hook, the prompt of `trk work`, and the commands in help, errors and hints then have this name and no `TRK_DB=..`. |
 | `TRK_ACTOR` | Default actor name in the log. Default `orchestrator`. |
 | `TRK_SESSION` | Default session label recorded on events. |
 
@@ -324,7 +337,7 @@ Each item, workstream or message appears once, at its highest tier. Inside a tie
 - `waiting_no_chase`: a live workstream with status `waiting`, a name in `waiting_on` and no chase date. A waiting row with no name waits on no person and is not flagged. A chase date is a `next_review` of today or later, or the `next_chase` of an open sent message on the row.
 - `dependency_circle`: live rows whose open dependencies lead back to themselves (A waits on B, B waits on A, or a row waits on itself). One finding per circle, naming its rows. None of them can start until one dependency is resolved.
 - `old_draft`: a draft message on a live row (or on no row) that is more than `--draft-days` calendar days old (default 3).
-- `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts.
+- `open_on_done_row`: a `done` or `closed` workstream that still has open or waiting items, or draft or approved messages. One finding per row, with counts and the command that ends the items (`trk done <id> --items close`, or `--items move=<other id>`).
 - `missing_media`: a picture or video in the text of a live row that names no file.
 - `crowded_part`: a part with more than 25 current facts: merge some, or split the part.
 - `ungrouped_parts`: more than 8 parts and some are in no `part_groups` group: `trk facts groups --suggest` proposes groups.

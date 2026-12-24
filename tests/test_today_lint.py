@@ -409,7 +409,7 @@ class Lint(Base):
         self.item(d, 'Open')
         found = self.find('open_on_done_row')
         self.assertEqual([f['ref'] for f in found], ['ws %d' % a, 'ws %d' % b])
-        self.assertEqual(found[0]['detail'], 'row is closed but has 2 open items and 2 unsent messages: close or move them')
+        self.assertEqual(found[0]['detail'], 'row is closed but has 2 open items and 2 unsent messages: close or move them (trk done %d --items close)' % a)
         self.assertIn('1 open item and 0 unsent messages', found[1]['detail'])
 
     # --- state_behind_notes: a note is not a state ---

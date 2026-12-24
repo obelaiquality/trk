@@ -6,6 +6,8 @@ Several agents can work on one board at the same time. These commands say who ha
 
 A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the linked git worktree in which you run the command. A main checkout gives no name. The folder of the board gives none either. Without a name you are `orchestrator`, the lead, but a look at the new mail or hand-backs then does not count. So the lead adds `--as orchestrator`, or sets `TRK_ACTOR`.
 
+To start an agent on ticket N, give it the output of `trk brief N`: the goal, the next step, who holds it, its worktrees, the last hand-back, and the commands to report back.
+
 ## Worktrees
 
 | Command | Effect |

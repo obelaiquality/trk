@@ -17,7 +17,7 @@ Read only the reference needed for this request.
 
 ## Track work
 
-Replace example IDs, paths and facts with verified values. Read `trk show ID` and `trk facts`. For a configured part, read `trk facts "PART"` before work. If no part matches, keep sourced evidence in row events. Skip fact writes and leave configuration alone. Use `trk q ready --json` for available work and follow the project's queue. Check `trk search "TOPIC"` before adding a duplicate. Use `trk add ws "TITLE"` for a new workstream and `trk add item ID "TASK"` with its returned ID.
+Replace example IDs, paths and facts with verified values. Read `trk show ID`. `trk facts` lists the parts: read `trk facts "PART"` before work, or `trk facts WORD` to search. If no part matches, keep sourced evidence in row events. Skip fact writes and leave configuration alone. Use `trk q ready --json` for available work and follow the project's queue. Check `trk search "TOPIC"` before adding a duplicate. Use `trk add ws "TITLE"` for a new workstream and `trk add item ID "TASK"` with its returned ID.
 
 After a result, record its source and update the row in the same pass. Keep history in events. Give the next action an owner and a date when known. Use `target_date` on workstreams and `due` on items. Use ISO dates for date fields.
 
