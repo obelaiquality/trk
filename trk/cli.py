@@ -6046,6 +6046,7 @@ USAGE = """usage: trk <command> [args]
   play drop <question> | play ready|finish|reopen <id> | play answer <question> "<option>" words="<exact words>" [player=P1] | play gaps [--json] (one card of up to 7 questions about one build: docs/PLAYTESTS.md)
   wt [N] [--state open|kept|removed] [--json] | wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME] | wt keep PATH "why"
   wt landed PATH into=REF how=".." | wt removed PATH | wt scan REPO [--json] (the worktrees of a ticket; an open one holds it: docs/AGENT-BOARD.md)
+  handback N head=SHA proved=".." red=".." lead=".." [next=".."] [status=waiting|..] [to=NAME] [--as NAME] | handback show ID | handbacks [--new] (give a ticket back to its lead)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
   today [--json] [--max N] (your top actions for today) | lint [--json] [--draft-days N] [--state-grace-min N] (board hygiene warnings)
@@ -6063,6 +6064,8 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
             'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
+            'handback': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handback(a),
+            'handbacks': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handbacks(a),
             'play': lambda a: __import__('trk.play', fromlist=['x']).cmd_play(a)}
 
 

@@ -1,0 +1,205 @@
+"""The hand-back of a ticket to its lead (docs/AGENT-BOARD.md). Imported only by the commands that need it.
+
+One call writes one event of kind `handback`, the commit as a ref to check, the state of the ticket and the end of the claim, in one
+transaction. The kind is not in ENUMS, so `trk event`, ingest and the page cannot write one. The text of the event is the record:
+a label starts each part, and the further lines of a part are indented, so that no value can pose as another part.
+"""
+import re
+
+from trk import cli as C
+from trk import who as W
+
+PARTS = ('head', 'to', 'proved', 'red', 'lead', 'next')
+KEYS = PARTS + ('status',)
+MAX = 4000  # characters of one part: a longer text belongs in a file
+STATUSES = ('waiting', 'in_progress', 'blocked', 'done', 'closed')
+HANDED = 'handed back'  # raw_state of the ref that a hand-back makes: a later one replaces it, a check does not leave it so
+USAGE = ('usage: trk handback N head=SHA|none proved=".." red=".." lead=".." [next=".."] [status=%s] [to=NAME] [--as NAME]\n'
+         '       trk handback show ID [--json] | trk handbacks [--new [--peek]] [--limit N] [--json] [--as NAME]' % '|'.join(STATUSES))
+
+
+# ---------------------------------------------------------------- the text of the event
+
+def write_text(f):
+    return '\n'.join('%s: %s' % (k, f[k].replace('\n', '\n  ')) for k in PARTS if f.get(k))
+
+
+def read_text(text):
+    out, key = dict.fromkeys(PARTS), None
+    for x in (text or '').split('\n'):
+        k, colon, v = x.partition(': ')
+        if colon and k in PARTS:
+            key, out[k] = k, v
+        elif key:
+            out[key] += '\n' + x[2:]
+    out['to'] = out['to'] or W.LEAD
+    return out
+
+
+def as_json(e):
+    return dict({'id': e['id'], 'ref': C.event_ref(e['id']), 'ts': e['ts'], 'ws_id': e['ws_id'], 'title': W.line(e['title']), 'from': e['actor']},
+                **{k: W.harmless(v) if v else None for k, v in read_text(e['text']).items()})
+
+
+def short(e):
+    f = read_text(e['text'])
+    return '%s  %s  #%d %s  %s  red: %s  lead: %s' % (C.event_ref(e['id']), C.timeline_when(e['ts']), e['ws_id'], W.line(e['actor'], 30),
+                                                    (f['head'] or 'none')[:7], W.line(f['red'], 50), W.line(f['lead'], 90))
+
+
+# ---------------------------------------------------------------- where a reader is
+
+def seen(db, name, box):
+    r = db.execute('SELECT seen FROM cursors WHERE name=? AND box=?', (name, box)).fetchone()
+    return r[0] if r else 0
+
+
+def move_to(db, name, box, event_id):
+    db.execute('INSERT OR REPLACE INTO cursors(name, box, seen, at) VALUES(?,?,?,?)', (name, box, event_id, C.now_ts()))
+
+
+# ---------------------------------------------------------------- write
+
+def fields_of(rest):
+    f = {}
+    for a in rest:
+        k, eq, v = a.partition('=')
+        if not eq or k not in KEYS:
+            raise C.UsageError('%r is not one of %s\n%s' % (a[:60], ', '.join(k + '=' for k in KEYS), USAGE))
+        f[k] = W.harmless(v)
+        if len(f[k]) > MAX:
+            raise C.UsageError('%s has %d characters; the limit is %d: put the long text in a file and name the file' % (k, len(f[k]), MAX))
+    missing = [k for k in ('head', 'proved', 'red', 'lead') if not f.get(k)]
+    if missing:
+        raise C.UsageError('a hand-back needs %s (write none where there is nothing)\n%s' % (', '.join(k + '=' for k in missing), USAGE))
+    f['head'] = f['head'].lower()
+    if f['head'] != 'none' and not re.fullmatch('[0-9a-f]{7,64}', f['head']):
+        raise C.UsageError('head=%s is not a commit: give at least 7 characters of its id, or head=none' % f['head'][:60])
+    if f.setdefault('status', 'waiting') not in STATUSES:
+        raise C.UsageError('status=%s is not one of %s' % (f['status'][:30], ', '.join(STATUSES)))
+    if f.get('to'):
+        W.checked(f['to'], 'to=')
+    return f
+
+
+def claim_of(db, n):
+    """The claim that is not ended on ticket n, with live: its lease still runs."""
+    return db.execute('SELECT *, until>? AS live FROM claims WHERE ws_id=? AND ended_at IS NULL', (C.now_ts(), n)).fetchone()
+
+
+def stays(w, claim, who):
+    """Why a hand-back leaves the state of the ticket alone, or None. The report itself is always kept."""
+    if w['status'] in ('done', 'closed'):
+        return 'the ticket is %s' % w['status']
+    if w['parked'] or w['status'] == 'parked':
+        return 'the ticket is parked'
+    if claim and claim['live'] and claim['holder'] != who:
+        return '%s holds the ticket until %s' % (claim['holder'], C.timeline_when(claim['until']))
+    return None
+
+
+def save_ref(db, n, head, who):
+    """The commit as a ref that somebody still has to check: in_review is no proof. The commit of an earlier hand-back is replaced."""
+    same = None
+    for r in db.execute("SELECT * FROM refs WHERE ws_id=? AND kind='change' ORDER BY id", (n,)).fetchall():
+        if r['ref'].startswith(head) or (len(r['ref']) >= 7 and head.startswith(r['ref'])):
+            same = r
+        elif r['raw_state'] == HANDED and r['state'] == 'in_review':
+            C.update_row(db, 'refs', r['id'], {'state': 'cancelled', 'raw_state': 'replaced by %s' % head[:12]}, who, event=False)
+    if same is None:
+        C.create_row(db, 'refs', {'ws_id': n, 'kind': 'change', 'ref': head, 'title': 'handed back by %s' % who, 'state': 'in_review', 'raw_state': HANDED,
+                              'checked_at': None}, who, event=False)  # nobody has read it at its source yet
+    elif same['state'] == 'cancelled':
+        C.update_row(db, 'refs', same['id'], {'state': 'in_review', 'raw_state': HANDED}, who, event=False)
+
+
+def do_handback(db, n, f, who, session):
+    """Caller owns the transaction. -> (event id, why the state stays or None)."""
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (n,)).fetchone()
+    if w is None:
+        raise C.TrkError('workstream %d not found' % n)
+    claim = claim_of(db, n)
+    why = stays(w, claim, who)
+    eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
+    if why:
+        return eid, why
+    if f['head'] != 'none':
+        save_ref(db, n, f['head'], who)
+    status, to = f['status'], f.get('to') or W.LEAD
+    row = {'status': status, 'next_step': f.get('next') or f['lead']}
+    if status in ('waiting', 'blocked'):
+        row.update(waiting_on=to, waiting_reason='hand-back %s' % C.event_ref(eid))
+    else:
+        row.update(waiting_on=None, waiting_reason=None)
+    if status in ('done', 'closed'):
+        row['status_reason'] = 'hand-back %s: %s' % (C.event_ref(eid), W.line(f['proved'], 300))
+    if w['stage'] and status == 'waiting' and C.STAGE_STATUS[w['stage']] != 'waiting':
+        row['stage'] = 'integration'  # a plain status=waiting would take the ticket out of its stages
+    C.update_row(db, 'workstreams', n, row, who, session)
+    if claim and status != 'in_progress':
+        C.update_row(db, 'claims', n, {'ended_at': C.now_ts()}, who, event=False)
+    return eid, None
+
+
+# ---------------------------------------------------------------- commands
+
+SELECT = "SELECT e.*, w.title FROM events e JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='handback'"
+
+
+def cmd_handback(args):
+    pos, opts = C.parse(args, vals=('as', 'session'), bools=('json',))
+    if pos[:1] == ['show'] and len(pos) == 2:
+        return show(pos[1], opts)
+    if not pos or not C.is_id(pos[0]):
+        raise C.UsageError(USAGE)
+    f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
+    db = C.connect()
+    with C.Tx(db):
+        eid, why = do_handback(db, n, f, who, opts.get('session') or C.default_session())
+    if why:
+        return print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
+    print('ok %s: #%d is %s%s%s' % (C.event_ref(eid), n, f['status'], ' on %s' % (f.get('to') or W.LEAD) if f['status'] in ('waiting', 'blocked') else '',
+                                    '; commit %s waits for a check' % f['head'][:7] if f['head'] != 'none' else ''))
+
+
+def show(ref, opts):
+    ref = ref[1:] if ref[:1] == 'e' else ref
+    if not C.is_id(ref):
+        raise C.UsageError(USAGE)
+    db = C.connect()
+    e = db.execute(SELECT + ' AND e.id=?', (int(ref),)).fetchone()
+    db.close()
+    if e is None:
+        raise C.TrkError('no hand-back e%s; the list: trk handbacks' % ref)
+    d = as_json(e)
+    if opts.get('json'):
+        return C.jprint(d)
+    print('%s  %s  #%d %s, from %s to %s. %s' % (d['ref'], C.timeline_when(d['ts']), d['ws_id'], d['title'], W.line(d['from'], 60), d['to'], W.NOTICE))
+    for k in PARTS:
+        if d[k] and k != 'to':
+            print('%s: %s' % (k, d[k].replace('\n', '\n  | ')))
+
+
+def cmd_handbacks(args):
+    """The list for the lead, newest first. --new: since the last look of this reader, and that look moves on unless --peek."""
+    pos, opts = C.parse(args, vals=('as', 'limit'), bools=('new', 'peek', 'json'))
+    limit = opts.get('limit', '20')
+    if pos or not (C.is_id(limit) and 0 < int(limit) <= 1000):
+        raise C.UsageError(USAGE)
+    who = W.whoami(opts.get('as'))[0]
+    db = C.connect()
+    if opts.get('new'):
+        with C.Tx(db):
+            rows = db.execute(SELECT + ' AND e.id>? ORDER BY e.id DESC', (seen(db, who, 'handbacks'),)).fetchall()
+            if rows and not opts.get('peek'):
+                move_to(db, who, 'handbacks', rows[0]['id'])
+    else:
+        rows = db.execute(SELECT + ' ORDER BY e.id DESC LIMIT ?', (int(limit),)).fetchall()
+    db.close()
+    if opts.get('json'):
+        return C.jprint([as_json(e) for e in rows])
+    if not rows:
+        return print('(no %shand-back)' % ('new ' if opts.get('new') else ''))
+    print('%s Whole text: trk handback show ID' % W.NOTICE)
+    for e in rows:
+        print(short(e))

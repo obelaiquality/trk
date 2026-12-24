@@ -21,3 +21,17 @@ A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the lin
 - The rule is in the database. It also holds for the page, `trk ingest` and older clients.
 - When another live ticket has the same folder, the first ticket can end. The last one is held.
 - trk makes and removes no folder. It only reads git, waits at most 5 seconds for one read, and works without git.
+
+## Hand-back
+
+```sh
+trk handback 12 head=4be1c07 proved="make ci: 900 tests" red="none" lead="Merge it" next="Write the release note"
+```
+
+One call writes the report, saves the commit as a ref, sets `next_step`, sets `waiting_on` to the lead, and ends your claim.
+
+- `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
+- `status=in_progress` keeps your claim. `status=done` must pass the same rules as `trk done`. `to=NAME` names another lead.
+- The ref is `in_review`. It is no proof until somebody reads the commit and runs `trk check`. A new hand-back replaces the ref of the last one.
+- When the ticket has ended, is parked or belongs to another agent now, the report is kept and the state stays.
+- `trk handbacks` gives the lead one line for each, newest first. `--new` gives only those since your last look, and `--peek` does not count as a look. `trk handback show ID` gives the whole text.

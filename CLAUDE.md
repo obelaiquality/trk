@@ -41,6 +41,7 @@ trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s>     record a claim 
 trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.md); trk facts ["<part>"] reads them
 trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
 trk wt [N] | add N PATH | keep PATH "why" | landed PATH into=.. how=".." | removed PATH | scan REPO   worktrees of a ticket (docs/AGENT-BOARD.md)
+trk handback N head=SHA proved=".." red=".." lead=".."   give a ticket back to its lead; trk handbacks [--new] lists them (docs/AGENT-BOARD.md)
 trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
 trk render [--out F]                                write the "# Work tracker" markdown file
