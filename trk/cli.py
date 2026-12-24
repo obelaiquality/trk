@@ -4530,6 +4530,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
+        out['events'] = [r for r in out['events'] if r['kind'] not in ('handback', 'tell')]  # what agents write to each other names local paths
         out['facts'] = []  # facts are private prose (text, proof, words): the redacted export has none
         out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
         out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
@@ -6055,6 +6056,7 @@ USAGE = """usage: trk <command> [args]
   wt [N] [--state open|kept|removed] [--json] | wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME] | wt keep PATH "why"
   wt landed PATH into=REF how=".." | wt removed PATH | wt scan REPO [--json] (the worktrees of a ticket; an open one holds it: docs/AGENT-BOARD.md)
   claim N|--next [--for 4h] [--take] [--as NAME] | release N | claims [--json] (who works on what; a lease that each write renews)
+  tell N|@NAME "text" [--as NAME] | inbox [--as NAME] [--peek] [--full] [--json] | inbox ID (messages between agents; only what is new since your last look)
   handback N head=SHA proved=".." red=".." lead=".." [next=".."] [status=waiting|..] [to=NAME] [--as NAME] | handback show ID | handbacks [--new] (give a ticket back to its lead)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
@@ -6073,6 +6075,8 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
             'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
+            'tell': lambda a: __import__('trk.mail', fromlist=['x']).cmd_tell(a),
+            'inbox': lambda a: __import__('trk.mail', fromlist=['x']).cmd_inbox(a),
             'claim': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claim(a),
             'release': lambda a: __import__('trk.claims', fromlist=['x']).cmd_release(a),
             'claims': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claims(a),

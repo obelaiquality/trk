@@ -1,0 +1,114 @@
+"""Messages between agents (docs/AGENT-BOARD.md). Imported only by the commands that need it.
+
+A message is an event of kind `tell`: on a ticket, or with no ticket and `@NAME: ` before the text. The kind is not in ENUMS, so only
+`trk tell` writes one. What is new for a reader goes by event ids and never by time: the ids follow the order of the writes, and a
+clock does not. A reader has one place for the mail to its name and one for the hand-backs. A ticket has its own place (claims.mail_seen),
+so that mail which no holder has read goes to the next holder.
+"""
+from trk import cli as C
+from trk import who as W
+from trk import handback as H
+from trk.claims import claim_of
+
+MAX = 4000
+SHORT = 140  # characters of a message on its line
+PAGE = 50    # messages of one look; the next look goes on after them
+USAGE = 'usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek] [--full] [--json] | trk inbox ID [ID ...]'
+
+
+def cmd_tell(args):
+    pos, opts = C.parse(args, vals=('as',))
+    if len(pos) != 2 or not (pos[0][:1] == '@' or C.is_id(pos[0])):
+        raise C.UsageError(USAGE)
+    who, text = W.whoami(opts.get('as'))[0], W.harmless(pos[1])
+    if not text or len(text) > MAX:
+        raise C.UsageError('a message has 1 to %d characters, not %d: put a long text in a file and name the file' % (MAX, len(text)))
+    name = W.checked(pos[0][1:], 'the name after @') if pos[0][:1] == '@' else None
+    db = C.connect()
+    with C.Tx(db):
+        if name:
+            eid = C.add_event(db, None, None, who, C.default_session(), 'tell', '@%s: %s' % (name, text))
+            known = db.execute('SELECT 1 FROM cursors WHERE name=? UNION ALL SELECT 1 FROM claims WHERE holder=? LIMIT 1', (name, name)).fetchone()
+            to, more = '@' + name, '' if known else ' (nobody of that name has read mail or held a ticket yet)'
+        else:
+            n = int(pos[0])
+            if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (n,)).fetchone():
+                raise C.TrkError('workstream %d not found' % n)
+            eid, claim = C.add_event(db, n, None, who, C.default_session(), 'tell', text), claim_of(db, n)
+            to, more = '#%d' % n, ', held by %s' % claim['holder'] if claim else ' (nobody holds it: the next holder gets it)'
+    db.close()
+    print('ok %s to %s%s' % (C.event_ref(eid), to, more))
+
+
+def new_for(db, who):
+    """The events that who has not read, oldest first, at most PAGE."""
+    to = '@%s: ' % who
+    return db.execute(
+        "SELECT * FROM (SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='tell' AND e.ws_id IS NULL "
+        " AND e.id>? AND substr(e.text,1,?)=? "
+        "UNION ALL SELECT e.*, w.title FROM claims c JOIN events e ON e.ws_id=c.ws_id JOIN workstreams w ON w.id=e.ws_id "
+        " WHERE c.holder=? AND c.ended_at IS NULL AND e.kind='tell' AND e.id>c.mail_seen AND e.actor<>? "
+        "UNION ALL " + H.SELECT + " AND e.id>? AND ('\n'||e.text||'\n' LIKE ? ESCAPE '\\' OR (?=? AND '\n'||e.text NOT LIKE '%\nto: %'))) ORDER BY id LIMIT ?",
+        (H.seen(db, who, 'mail'), len(to), to, who, who, H.seen(db, who, 'handbacks'), '%\nto: ' + C.like_escape(who) + '\n%', who, W.LEAD, PAGE)).fetchall()
+
+
+def mark(db, who, rows):
+    """The look has shown these rows: each place moves to the last one that it covers."""
+    for box, last in (('mail', [r['id'] for r in rows if r['kind'] == 'tell' and r['ws_id'] is None]), ('handbacks', [r['id'] for r in rows if r['kind'] == 'handback'])):
+        if last:
+            H.move_to(db, who, box, last[-1])
+    for r in rows:
+        if r['kind'] == 'tell' and r['ws_id'] is not None:
+            C.update_row(db, 'claims', r['ws_id'], {'mail_seen': r['id']}, who, event=False)
+
+
+def body(e):
+    return e['text'].split(': ', 1)[1] if e['kind'] == 'tell' and e['ws_id'] is None else e['text']
+
+
+def print_row(e, full):
+    """-> was the text cut?"""
+    if e['kind'] == 'handback' and not full:
+        print(H.short(e) + '  (hand-back)')
+        return True
+    text = W.harmless(body(e))
+    head = '%s  %s  %s%s' % (C.event_ref(e['id']), C.timeline_when(e['ts']), W.line(e['actor'], 60),
+                             ' to #%d %s' % (e['ws_id'], W.line(e['title'], 40)) if e['ws_id'] else '')
+    if full:
+        print('%s\n  | %s' % (head, text.replace('\n', '\n  | ')))
+        return False
+    print('%s: "%s"' % (head, W.line(text, SHORT)))
+    return len(' '.join(text.split())) > SHORT
+
+
+def cmd_inbox(args):
+    pos, opts = C.parse(args, vals=('as',), bools=('peek', 'full', 'json'))
+    ids = [p[1:] if p[:1] == 'e' else p for p in pos]
+    if not all(C.is_id(i) for i in ids):
+        raise C.UsageError(USAGE)
+    who = W.whoami(opts.get('as'))[0]
+    db = C.connect()
+    if ids:  # whole texts again: a look at one message moves no place
+        rows = [db.execute("SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.id=? AND e.kind IN ('tell','handback')", (int(i),)).fetchone()
+                for i in ids]
+        if None in rows:
+            raise C.TrkError('e%s is no message' % ids[rows.index(None)])
+    elif opts.get('peek'):
+        rows = new_for(db, who)
+    else:
+        with C.Tx(db):
+            rows = new_for(db, who)
+            mark(db, who, rows)
+    db.close()
+    if opts.get('json'):
+        return C.jprint({'for': who, 'notice': W.NOTICE, 'more': len(rows) == PAGE, 'mail': [
+            {'id': e['id'], 'ref': C.event_ref(e['id']), 'ts': e['ts'], 'kind': e['kind'], 'from': e['actor'], 'ws_id': e['ws_id'],
+             'title': W.line(e['title']) or None, 'text': W.harmless(body(e))} for e in rows]})
+    if not rows:
+        return print('(nothing new for %s)' % who)
+    print('%s%s' % ('' if ids else '%d new for %s. ' % (len(rows), who), W.NOTICE))
+    cut = [e['id'] for e in rows if print_row(e, bool(ids) or opts.get('full'))]
+    if cut:
+        print('whole text: trk inbox %s' % ' '.join(map(C.event_ref, cut)))
+    if len(rows) == PAGE and not ids:
+        print('there may be more: run it again')

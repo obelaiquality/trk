@@ -138,6 +138,8 @@ def cmd_claim(args):
     for label, v in (('next', d['next_step']), ('it still waits for', d['waits_for'])):
         if v:
             print('  %s: %s' % (label, W.line(v, 200)))
+    if d['mail']:
+        print('  mail: %d for this ticket: trk inbox%s' % (d['mail'], ' --as ' + who if opts.get('as') else ''))
     for t in d['worktrees']:
         print('  open worktree: %s (%s, %s)' % (C.plain(t['path']), t['branch'] or 'no branch', t['holder']))
 
@@ -147,7 +149,9 @@ def card(db, n):
     w, c = db.execute('SELECT title, next_step FROM workstreams WHERE id=?', (n,)).fetchone(), claim_of(db, n)
     hold = db.execute('SELECT hold FROM (%s) WHERE id=?' % C.BACKLOG_SQL, (n,)).fetchone()
     return {'ws_id': n, 'title': W.line(w['title']), 'holder': c['holder'], 'until': c['until'], 'next_step': W.harmless(w['next_step']) or None,
-            'waits_for': hold[0] if hold else None, 'worktrees': [{k: t[k] for k in ('path', 'branch', 'holder')} for t in open_trees(db, n)]}
+            'waits_for': hold[0] if hold else None,
+            'mail': db.execute("SELECT count(*) FROM events WHERE ws_id=? AND kind='tell' AND id>? AND actor<>?", (n, c['mail_seen'], c['holder'])).fetchone()[0],
+            'worktrees': [{k: t[k] for k in ('path', 'branch', 'holder')} for t in open_trees(db, n)]}
 
 
 def cmd_release(args):

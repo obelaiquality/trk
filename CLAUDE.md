@@ -42,6 +42,7 @@ trk fact add "<text>" part=.. kind=.. proof=".."    save a fact (see docs/FACTS.
 trk play [<id>] | new | ask | ready | finish | reopen | answer | gaps  playtest card: questions for one build (see docs/PLAYTESTS.md)
 trk wt [N] | add N PATH | keep PATH "why" | landed PATH into=.. how=".." | removed PATH | scan REPO   worktrees of a ticket (docs/AGENT-BOARD.md)
 trk claim N|--next [--for 4h] | trk release N | trk claims   who works on which ticket (docs/AGENT-BOARD.md)
+trk tell N|@NAME "text"   /   trk inbox [--as NAME]   messages between agents; the inbox shows only what is new (docs/AGENT-BOARD.md)
 trk handback N head=SHA proved=".." red=".." lead=".."   give a ticket back to its lead; trk handbacks [--new] lists them (docs/AGENT-BOARD.md)
 trk search "<text>" [--limit N]
 trk ingest <file.json>                              bulk update in one transaction
