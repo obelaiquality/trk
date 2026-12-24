@@ -1,0 +1,193 @@
+"""Who works on a ticket, and until when (docs/AGENT-BOARD.md). Imported only by the commands that need it.
+
+One row for each ticket, written under the write lock of the board, so one of many callers wins. A claim is a lease: each write of its
+holder renews it (`renew` in cli.py), and without a write it ends by itself. An ended lease stays in the list until somebody takes the
+ticket. git is asked before the lock and never under it: a slow disk must not stop the other agents.
+"""
+import re
+
+from trk import cli as C
+from trk import who as W
+
+LEASE = '4h'
+UNIT = {'m': 1, 'h': 60, 'd': 1440}
+MIN_LEASE, MAX_LEASE = 5, 7 * 1440  # minutes
+LIVE = 'ended_at IS NULL AND until>?'
+USAGE = ('usage: trk claim N|--next [--for %s] [--take] [--as NAME] [--json]\n'
+         '       trk release N [--as NAME] | trk claims [--json]' % LEASE)
+
+
+def lease_minutes(text):
+    m = re.fullmatch('([0-9]{1,5})([mhd])', text)
+    n = int(m.group(1)) * UNIT[m.group(2)] if m else 0
+    if not MIN_LEASE <= n <= MAX_LEASE:
+        raise C.UsageError('--for %s is not a time from 5m to 7d, for example 90m, 4h or 2d' % text[:20])
+    return n
+
+
+def claim_of(db, n):
+    """The claim that is not ended on ticket n, with live: its lease still runs."""
+    return db.execute('SELECT *, until>? AS live FROM claims WHERE ws_id=? AND ended_at IS NULL', (C.now_ts(), n)).fetchone()
+
+
+def open_trees(db, n):
+    return db.execute("SELECT * FROM worktrees WHERE ws_id=? AND state='open' ORDER BY id", (n,)).fetchall()
+
+
+def left_work(trees):
+    """['PATH (3 changed files)']: the worktrees of an ended lease with work that nobody has taken over. Asks git: never under the lock."""
+    from trk import wt
+    found = [(t['path'], wt.changes(t)) for t in trees]
+    return ['%s (%s)' % (C.plain(p), why) for p, why in found if why]
+
+
+def ticket(db, n):
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (n,)).fetchone()
+    if w is None:
+        raise C.TrkError('workstream %d not found' % n)
+    if w['status'] in ('done', 'closed'):
+        raise C.TrkError('#%d is %s: there is nothing to claim' % (n, w['status']))
+    if w['parked'] or w['status'] == 'parked':
+        raise C.TrkError('#%d is parked: only the owner takes it back (trk unpark %d)' % (n, n))
+    return w
+
+
+def write(db, n, who, lease, old):
+    """Give ticket n to who. Caller owns the transaction and has read `old`, the claim that is not ended, in it."""
+    f = {'holder': who, 'lease_min': lease, 'ended_at': None,
+         'until': C.time.strftime('%Y-%m-%dT%H:%M:%SZ', C.time.gmtime(C.time.time() + lease * 60))}
+    mine = old is not None and old['holder'] == who
+    if not mine:
+        f['claimed_at'] = C.now_ts()
+    if db.execute('SELECT 1 FROM claims WHERE ws_id=?', (n,)).fetchone():
+        C.update_row(db, 'claims', n, f, who, event=False)
+    else:
+        C.create_row(db, 'claims', dict(f, ws_id=n), who, event=False)
+    if not mine:  # to claim it again only renews it
+        C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> %s' % (old['holder'] + ' (lease ended)' if old else 'none', who))
+
+
+def claim_one(db, n, who, lease, take):
+    """-> the claim that ended and was taken over, or None."""
+    checked = None  # the ended claim whose worktrees git has read
+    while True:
+        with C.Tx(db):
+            ticket(db, n)
+            old = claim_of(db, n)
+            if old and old['holder'] != who:
+                if old['live']:
+                    raise C.TrkError('%s holds #%d until %s: take another one (trk claim --next), or write to it (trk tell %d "..")'
+                                     % (old['holder'], n, C.timeline_when(old['until']), n))
+                trees = [] if take else open_trees(db, n)
+            if not old or old['holder'] == who or not trees or tuple(old) == checked:
+                write(db, n, who, lease, old)
+                return old if old and old['holder'] != who else None
+        work = left_work(trees)
+        if work:
+            raise C.TrkError('the lease of %s on #%d ended %s, but its worktree has work: %s. Look at it first, then: trk claim %d --take'
+                             % (old['holder'], n, C.timeline_when(old['until']), '; '.join(work), n))
+        checked = tuple(old)
+
+
+def claim_next(db, who, lease):
+    """The first ready ticket that nobody holds. -> (ticket id or None, the ended claim that was taken over, [what was passed over])."""
+    checked, passed = {}, {}
+    sql = 'SELECT id FROM (%s) WHERE hold IS NULL AND id NOT IN (SELECT ws_id FROM claims WHERE %s) ORDER BY %s' % (C.BACKLOG_SQL, LIVE, C.QUEUE_ORDER_SQL)
+    while True:
+        with C.Tx(db):
+            n = next((r[0] for r in db.execute(sql, (C.now_ts(),)) if r[0] not in passed), None)
+            if n is None:
+                return None, None, list(passed.values())
+            old = claim_of(db, n)
+            trees = open_trees(db, n) if old and old['holder'] != who else []
+            if not trees or checked.get(n) == tuple(old):
+                write(db, n, who, lease, old)
+                return n, old if old and old['holder'] != who else None, list(passed.values())
+        work = left_work(trees)
+        if work:
+            passed[n] = '#%d: the lease of %s ended, but %s has work' % (n, old['holder'], '; '.join(work))
+        checked[n] = tuple(old)
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_claim(args):
+    pos, opts = C.parse(args, vals=('for', 'as'), bools=('next', 'take', 'json'))
+    if len(pos) != (0 if opts.get('next') else 1) or (pos and not C.is_id(pos[0])) or (opts.get('next') and opts.get('take')):
+        raise C.UsageError(USAGE)
+    lease, who = lease_minutes(opts.get('for', LEASE)), W.known(opts.get('as'), 'a claim')
+    db = C.connect()
+    passed = []
+    if pos:
+        n = int(pos[0])
+        old = claim_one(db, n, who, lease, opts.get('take'))
+    else:
+        n, old, passed = claim_next(db, who, lease)
+    for x in passed:
+        C.sys.stderr.write('trk: passed over %s\n' % x)
+    if n is None:
+        print('null' if opts.get('json') else '(no ready ticket is free)')
+        raise C.CheckFailed()
+    d = card(db, n)
+    db.close()
+    if opts.get('json'):
+        return C.jprint(d)
+    print('ok #%d is yours, %s, until %s: %s' % (n, who, C.timeline_when(d['until']), d['title']))
+    if old:
+        print('  before: %s, whose lease ended %s' % (old['holder'], C.timeline_when(old['until'])))
+    for label, v in (('next', d['next_step']), ('it still waits for', d['waits_for'])):
+        if v:
+            print('  %s: %s' % (label, W.line(v, 200)))
+    for t in d['worktrees']:
+        print('  open worktree: %s (%s, %s)' % (C.plain(t['path']), t['branch'] or 'no branch', t['holder']))
+
+
+def card(db, n):
+    """What an agent needs to start on ticket n."""
+    w, c = db.execute('SELECT title, next_step FROM workstreams WHERE id=?', (n,)).fetchone(), claim_of(db, n)
+    hold = db.execute('SELECT hold FROM (%s) WHERE id=?' % C.BACKLOG_SQL, (n,)).fetchone()
+    return {'ws_id': n, 'title': W.line(w['title']), 'holder': c['holder'], 'until': c['until'], 'next_step': W.harmless(w['next_step']) or None,
+            'waits_for': hold[0] if hold else None, 'worktrees': [{k: t[k] for k in ('path', 'branch', 'holder')} for t in open_trees(db, n)]}
+
+
+def cmd_release(args):
+    pos, opts = C.parse(args, vals=('as',))
+    if len(pos) != 1 or not C.is_id(pos[0]):
+        raise C.UsageError(USAGE)
+    n, who = int(pos[0]), W.whoami(opts.get('as'))[0]
+    db = C.connect()
+    with C.Tx(db):
+        old = claim_of(db, n)
+        if old is None:
+            raise C.TrkError('nobody holds #%d' % n)
+        if old['live'] and old['holder'] != who:
+            raise C.TrkError('%s holds #%d until %s. The lead ends it for that agent with: trk release %d --as %s'
+                             % (old['holder'], n, C.timeline_when(old['until']), n, old['holder']))
+        C.update_row(db, 'claims', n, {'ended_at': C.now_ts()}, who, event=False)
+        C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> none' % old['holder'])
+        trees = open_trees(db, n)
+    db.close()
+    print('ok #%d is free' % n)
+    for t in trees:
+        print('  open worktree: %s (%s)' % (C.plain(t['path']), t['branch'] or 'no branch'))
+
+
+def cmd_claims(args):
+    pos, opts = C.parse(args, bools=('json',))
+    if pos:
+        raise C.UsageError(USAGE)
+    db = C.connect()
+    rows = [dict(r) for r in db.execute(
+        "SELECT c.ws_id, w.title, c.holder, c.claimed_at, c.until, c.until>? AS live FROM claims c JOIN workstreams w ON w.id=c.ws_id "
+        "WHERE c.ended_at IS NULL AND w.status NOT IN ('done','closed') ORDER BY live DESC, c.until, c.ws_id", (C.now_ts(),))]
+    for r in rows:
+        r['live'] = bool(r['live'])
+        r['worktrees'] = [t['path'] for t in open_trees(db, r['ws_id'])]
+    db.close()
+    if opts.get('json'):
+        return C.jprint(rows)
+    for r in rows:
+        print('#%d %s  %s %s  %s%s' % (r['ws_id'], W.line(r['holder'], 60), 'until' if r['live'] else 'LEASE ENDED', C.timeline_when(r['until']), W.line(r['title'], 60),
+                                       '  ' + ' '.join(C.plain(p) for p in r['worktrees']) if r['worktrees'] else ''))
+    if not rows:
+        print('(no claims)')

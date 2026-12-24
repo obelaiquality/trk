@@ -10,6 +10,7 @@ trk/links.py       decides which item a session belongs to (read only, lazily im
 trk/media.py       pictures and videos: the path rule, byte ranges, the copy of `trk attach` (lazily imported)
 trk/who.py         the name of the agent that runs a command, and the safe form of another agent's text (lazily imported)
 trk/wt.py          the worktrees of a ticket (lazily imported)
+trk/claims.py      who works on a ticket, and until when (lazily imported)
 trk/handback.py    the hand-back of a ticket to its lead (lazily imported)
 trk/roa.py         return-on-attention formula, the Fund/Later/Cut call, the budget line (lazily imported)
 .claude-plugin/    plugin.json and marketplace.json (the Claude Code plugin)

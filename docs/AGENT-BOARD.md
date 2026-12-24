@@ -22,6 +22,19 @@ A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the lin
 - When another live ticket has the same folder, the first ticket can end. The last one is held.
 - trk makes and removes no folder. It only reads git, waits at most 5 seconds for one read, and works without git.
 
+## Claims
+
+| Command | Effect |
+|---|---|
+| `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |
+| `trk claim --next` | Take the first ready ticket that nobody holds. |
+| `trk release N` | Give it back with no report. |
+| `trk claims` | Who holds what, and which leases have ended. |
+
+- A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
+- When the lease has ended, another agent can take the ticket. If its open worktree has changed files or commits of its own, `claim` names the folder and stops. Look at the work, then add `--take`. `--next` passes such a ticket over.
+- `trk q ready` leaves out the tickets that another agent holds, and those with an open question. Ask with `trk add decision N question=".."` and leave the status alone: the answer sets the ticket free.
+
 ## Hand-back
 
 ```sh

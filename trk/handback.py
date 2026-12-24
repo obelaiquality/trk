@@ -8,6 +8,7 @@ import re
 
 from trk import cli as C
 from trk import who as W
+from trk.claims import claim_of
 
 PARTS = ('head', 'to', 'proved', 'red', 'lead', 'next')
 KEYS = PARTS + ('status',)
@@ -80,11 +81,6 @@ def fields_of(rest):
     if f.get('to'):
         W.checked(f['to'], 'to=')
     return f
-
-
-def claim_of(db, n):
-    """The claim that is not ended on ticket n, with live: its lease still runs."""
-    return db.execute('SELECT *, until>? AS live FROM claims WHERE ws_id=? AND ended_at IS NULL', (C.now_ts(), n)).fetchone()
 
 
 def stays(w, claim, who):

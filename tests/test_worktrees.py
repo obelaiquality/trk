@@ -327,7 +327,7 @@ class Migration(Board):
         for x in ('', '-wal', '-shm'):
             if os.path.exists(self.db_file + x):
                 os.remove(self.db_file + x)
-        with mock.patch.object(cli, 'SCHEMA_VERSION', 14), mock.patch.object(cli, 'renew', lambda *a: None, create=True):
+        with mock.patch.object(cli, 'SCHEMA_VERSION', 14), mock.patch.object(cli, 'renew', lambda *a: None):
             self.ok('init')
             self.ok('demo', '--force')
             self.ok('set', '1', 'next_step=' + 'long words ' * 20)  # its whole value goes to event_values

@@ -1284,7 +1284,13 @@ def trunc(s, n=60):
 def add_event(db, ws_id, item_id, actor, session_id, kind, text):
     cur = db.execute('INSERT INTO events(ts,ws_id,item_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?,?)',
                      (now_ts(), ws_id, item_id, actor, session_id, kind, text))
+    renew(db, actor)
     return cur.lastrowid
+
+
+def renew(db, actor):
+    """Each write of an agent shows that it is alive: the claims that it holds get their whole lease again (trk/claims.py)."""
+    db.execute("UPDATE claims SET until=strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+'||lease_min||' minutes') WHERE holder=? AND ended_at IS NULL", (now_ts(), actor))
 
 
 def save_event_values(db, event_id, full):
@@ -1655,6 +1661,7 @@ SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w
           d.blocked_by_person, 'dependency'), ', ')
    FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
    WHERE d.ws_id=w.id AND %s),
+   (SELECT 'an answer to decision ' || q.id FROM decisions q WHERE q.ws_id=w.id AND q.status='open' ORDER BY q.id LIMIT 1),
    CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
 FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
 BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
@@ -1667,7 +1674,7 @@ def views(db=None):
     mine = like_escape(me(db) if db is not False else '')  # view_names() passes False: names only, no lookup
     review_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - REVIEW_DAYS * 86400))
     p = {'cut': cut, 'today': today(), 'stale': stale_cut, 'stale_ts': stale_ts, 'review': add_days(-REVIEW_DAYS), 'review_ts': review_ts,
-         'me_like': '%' + mine + '%', 'me_prefix': mine + '%'}
+         'me_like': '%' + mine + '%', 'me_prefix': mine + '%', 'now': now_ts(), 'who': default_actor() if db is not False else ''}
     kinds = ['default'] + ENUMS[('refs', 'kind')]
     limits = config()['check_days'] if db is not False else {k: REVIEW_DAYS for k in kinds}  # names only: no config lookup
     for k in kinds:
@@ -1774,7 +1781,8 @@ SELECT * FROM (
 ) ORDER BY last_checked IS NOT NULL, last_checked, priority, id""" % (by_kind('cdd_'), HIDDEN_SQL, by_kind('cdc_')), {})
     V['backlog'] = ("SELECT * FROM (" + BACKLOG_SQL + ") ORDER BY " + BACKLOG_ORDER_SQL, {})
     V['ready'] = ("""SELECT 'ws' AS kind, id, id AS ws_id, title, status, priority, target_date, next_step
-FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL ORDER BY " + QUEUE_ORDER_SQL, {})
+FROM (""" + BACKLOG_SQL + ") WHERE hold IS NULL AND id NOT IN (SELECT ws_id FROM claims WHERE ended_at IS NULL AND until>:now AND holder<>:who) "
+                  "ORDER BY " + QUEUE_ORDER_SQL, {})
     # unclear: what a reader of the page did not follow (a note "Not clear: ..."), until a newer note on the row starts with "cleared:".
     V['unclear'] = ("""
 SELECT e.id AS id, e.ws_id AS ws_id, w.title AS title, trim(substr(e.text, 11)) AS text, substr(e.ts, 1, 10) AS date
@@ -6046,6 +6054,7 @@ USAGE = """usage: trk <command> [args]
   play drop <question> | play ready|finish|reopen <id> | play answer <question> "<option>" words="<exact words>" [player=P1] | play gaps [--json] (one card of up to 7 questions about one build: docs/PLAYTESTS.md)
   wt [N] [--state open|kept|removed] [--json] | wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME] | wt keep PATH "why"
   wt landed PATH into=REF how=".." | wt removed PATH | wt scan REPO [--json] (the worktrees of a ticket; an open one holds it: docs/AGENT-BOARD.md)
+  claim N|--next [--for 4h] [--take] [--as NAME] | release N | claims [--json] (who works on what; a lease that each write renews)
   handback N head=SHA proved=".." red=".." lead=".." [next=".."] [status=waiting|..] [to=NAME] [--as NAME] | handback show ID | handbacks [--new] (give a ticket back to its lead)
   log [--limit N] [--ws ID] [--all] [--json] (newest events of the board; a run of field changes is one line)
   dupes [--json] (live workstreams, and facts of one part, that say nearly the same; only lists)
@@ -6064,6 +6073,9 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
             'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
+            'claim': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claim(a),
+            'release': lambda a: __import__('trk.claims', fromlist=['x']).cmd_release(a),
+            'claims': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claims(a),
             'handback': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handback(a),
             'handbacks': lambda a: __import__('trk.handback', fromlist=['x']).cmd_handbacks(a),
             'play': lambda a: __import__('trk.play', fromlist=['x']).cmd_play(a)}
