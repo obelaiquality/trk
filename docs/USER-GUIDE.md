@@ -447,7 +447,9 @@ trk miss 4 "Said the reply to Sam was still owed" truth="Sent Tuesday in chat" t
 
 `trk misses` lists the counts by type, source and week, each split by `caught_by`, and the last 5 claims. Read it as a "known blind spots" list: check those sources and claim types first. Below 5 misses it prints the claims and no rankings, so a pattern is not read into noise. It only counts: nothing changes a rule or a limit by itself.
 
-**Replies and nudges.** Each message has `expects_reply` (default 1). A message on a channel in the config key `broadcast_channels` starts at 0, and a message with 0 never gets a nudge or a "no reply" suggestion. When a message becomes `sent` (set to sent, or created as sent) and expects a reply, `next_chase` is set to `wait_days` working days after the send (default 2), unless you gave one. The tick raises `nudge_due` when that date comes. After you nudge, run `trk nudge msg:<id>`: it counts the nudge and moves `next_chase` out by `nudge_gap_days`. After `max_nudges` nudges the next suggestion is `no_reply`.
+### Replies and nudges
+
+Each message has `expects_reply` (default 1). A message on a channel in the config key `broadcast_channels` starts at 0, and a message with 0 never gets a nudge or a "no reply" suggestion. When a message becomes `sent` (set to sent, or created as sent) and expects a reply, `next_chase` is set to `wait_days` working days after the send (default 2), unless you gave one. The tick raises `nudge_due` when that date comes. After you nudge, run `trk nudge msg:<id>`: it counts the nudge and moves `next_chase` out by `nudge_gap_days`. After `max_nudges` nudges the next suggestion is `no_reply`.
 
 A newer sent message to the same person on the same row supersedes the older one that has no reply: the older one becomes `superseded` and the row gets an event. This happens only when the newer message is sent, never for a row-less message.
 
