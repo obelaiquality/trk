@@ -1,12 +1,137 @@
 # TRK
 
-**Track your work, decisions and evidence in one local issue tracker.**
+**A local issue tracker for software and game development.**
+
+Keep the bug, the next step and the proof of a fix on one ticket. Review a failed upload in the terminal or compare two frames from a playtest in the browser. Both views read the same SQLite database.
+
+**Python 3.9+** · **No runtime dependencies** · **Works offline** · [MIT](LICENSE)
+
+[Try the demo](#try-the-demo) · [Track a bug](#track-a-bug) · [Review a build](#review-a-build) · [Work with agents](#work-with-agents) · [User guide](docs/USER-GUIDE.md)
+
+[![A TRK board with an upload bug and a game ticket open beside two screenshots of the same jump](docs/screenshots/review.png)](docs/screenshots/review.png)
+
+[See the full board](docs/screenshots/board.png) · [Inspect an engineering ticket](docs/screenshots/engineering.png) · [Open a playtest example](docs/screenshots/playtest.png)
+
+## Try the demo
+
+Use Git and Python 3.9 or later. Run this in Bash or Zsh to open a sample board in your browser. The demo uses a temporary folder. It leaves your default board alone.
+
+```sh
+git clone https://github.com/obelaiquality/trk.git && cd trk && (
+  demo=$(mktemp -d) || exit 1
+  export TRK_DB="$demo/tracker.db" TRK_ME=Alex
+  ./bin/trk demo && ./bin/trk ui --open
+)
+```
+
+Open a ticket to see its next step and history. The server listens on `127.0.0.1`. Keep the sign-in link private. Press **Ctrl+C** in the terminal to stop the server.
+
+## Track a bug
+
+Install the CLI with [pipx](https://pipx.pypa.io/). You can also run `./bin/trk` from the clone.
+
+```sh
+pipx install git+https://github.com/obelaiquality/trk
+```
+
+Start in a new project folder. TRK calls an issue a **workstream** (`ws`). Set its priority, the result you expect and the next step.
+
+```sh
+export TRK_DB="$PWD/tracker.db"
+trk init
+trk doctor
+trk add ws "Retrying an upload creates a duplicate" priority=P1 stage=ready \
+  outcome="Two retries return the same file ID" \
+  next_step="Simulate a timeout after the server saves the file"
+trk q ready --limit 1
+```
+
+Check the database path in `trk doctor`. The Claude Code hook is optional. Use the ID from `trk add` in place of `1`. The results below illustrate one investigation.
+
+```sh
+trk set 1 stage=developing
+trk event 1 "Build 41 created two files when the first response timed out."
+trk set 1 stage=validation waiting_on="QA on build 42" \
+  next_step="Repeat the timeout test on staging"
+```
+
+Once you check the delivered fix, record the build and what happened. **Verified** requires an outcome and fresh evidence. The reviewer decides whether the evidence meets the [definition of done](docs/STAGES.md).
+
+```sh
+trk set 1 stage=verified \
+  status_reason="Staging build 42 passed the retry suite. Both retries returned ID 73. One file exists."
+trk show 1 --brief
+```
+
+<details>
+<summary>See the retry investigation in the web app</summary>
+
+![The issue shows the missed response, the two-worker retry check and the expected file ID](docs/screenshots/engineering.png)
+
+</details>
+
+## Review a build
+
+Capture the same viewport for a UI bug or the same camera position for a game. Attach screenshots or a video to the ticket. In this example, ticket `12` tracks a landing that players miss in fog. Substitute your own ticket ID and files.
+
+```sh
+trk attach 12 ./before.png "Build 41 · Fog hides the edge"
+trk attach 12 ./after.png "Build 42 · Amber light marks the landing"
+trk ui --open
+```
+
+**Could you see the far edge before you jumped?** Put the question on a [playtest card](docs/PLAYTESTS.md) for that build. When the player finishes the card, TRK records each answer on the linked tickets. The software profile calls this an **Acceptance check**.
+
+<details>
+<summary>See a player’s view of a build check</summary>
+
+![A playtest card asks whether the checkpoint flag was visible before the player passed it](docs/screenshots/playtest.png)
+
+</details>
+
+## Work with agents
+
+An agent that can run terminal commands can work on the same board. For a ready ticket, give it the output of `trk brief ID`. The brief includes the goal, recent notes and commands to report back.
+
+| When you need to… | Run |
+|---|---|
+| Find work that is ready | `trk q ready --limit 5` |
+| Claim the next available ticket | `trk claim --next --as iris` |
+| Check who owns each ticket | `trk claims` |
+| Read new messages for that worker | `trk inbox --as iris` |
+
+Use one name per worker. The [agent board guide](docs/AGENT-BOARD.md) covers worktrees, claims and how to hand back a change with its revision, test results and open questions.
+
+- [Set up Codex, OpenCode or Claude Code](docs/AGENT-INTEGRATIONS.md) · [Portable skill](skills/trk-work/SKILL.md) · [Compatibility](docs/COMPATIBILITY.md)
+- [Link sessions](docs/SESSIONS.md) · [Track usage](docs/SESSION-USAGE.md) · [Route work by capability](docs/ROUTING.md)
+
+## Your data
+
+Run `trk doctor` to see the active database. TRK checks `TRK_DB` first, then looks for the nearest `tracker.db` in the current folder or its parents, then tries the saved default. Use `unset TRK_DB` to resume automatic selection.
+
+The core tracker needs no account or AI model. Keep private board files out of Git. Back up the database, media, drafts and configuration together. See [media storage](docs/VISUAL-REVIEW.md) and [security](SECURITY.md).
+
+## Guides
+
+| Topic | Guides |
+|---|---|
+| Getting started | [Quick start](docs/QUICKSTART.md) · [Commands and web app](docs/USER-GUIDE.md) |
+| Planning | [Time budgets](docs/ROA.md) · [OpenSpec](docs/OPENSPEC.md) · [Facts and decisions](docs/FACTS.md) |
+| Board maintenance | [Sweep](docs/BOARD-SWEEP.md) · [Autopilot](docs/AUTOPILOT.md) · [Optional connectors](docs/CONNECTORS.md) |
+| Development | [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [MIT licence](LICENSE) |
+
+## Contribute
+
+To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Run `make ci` before opening a pull request.
+
+<details>
+<summary>Project badges and last recorded test measurements</summary>
 
 <!-- badges:start -->
 [![ci](https://github.com/obelaiquality/trk/actions/workflows/ci.yml/badge.svg)](https://github.com/obelaiquality/trk/actions/workflows/ci.yml)
 ![coverage](https://img.shields.io/badge/coverage-94%25-brightgreen)
 ![mutation score](https://img.shields.io/badge/mutation%20score-77%25-yellowgreen)
-![tests](https://img.shields.io/badge/tests-473-brightgreen)
+![tests](https://img.shields.io/badge/tests-1057-brightgreen)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![zero runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 [![MIT licence](https://img.shields.io/badge/license-MIT-blue)](https://github.com/obelaiquality/trk/blob/main/LICENSE)
@@ -14,175 +139,6 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/obelaiquality/trk/badge)](https://securityscorecards.dev/viewer/?uri=github.com/obelaiquality/trk)
 <!-- badges:end -->
 
-[Delivery stages and definition of done](docs/STAGES.md) · Group the board by stage and record acceptance evidence before verification.
+[How to refresh the measurements](docs/badges.md)
 
-[Playtest card](docs/PLAYTESTS.md) · Ask a player a few questions about one build, and move the tasks that wait for the answer.
-
-TRK helps developers keep track of work across projects. Use it to manage bugs, features, tasks, reviews and follow-ups. Keep the next action and the evidence for each decision in the same place.
-
-Use the command-line interface (CLI) or the local web app. You can also use TRK with a coding agent. You do not need an AI model, an account or a hosted service to use the core functions.
-
-![TRK board with workstreams grouped by status](docs/screenshots/board.png)
-
-## Why use TRK?
-
-- Know what to do next. See work that is ready, overdue or waiting for your input.
-- Keep context between development sessions. Record decisions, test results and next steps.
-- Review changes with evidence. Attach screenshots and video clips to an issue.
-- Keep control of external actions. Review drafts before you send them.
-- Keep your tracker data on your machine.
-
-TRK is a local tracker. It is not a hosted team collaboration service.
-
-## Quick start
-
-You need Python 3.9 or later and a browser. For the installation below, you also need Git and pipx.
-
-1. Install TRK:
-
-   ```sh
-   pipx install git+https://github.com/obelaiquality/trk
-   ```
-
-2. Open a terminal in your project folder. Create a board:
-
-   ```sh
-   trk init
-   trk doctor
-   ```
-
-3. Add your first workstream:
-
-   ```sh
-   trk add ws "Fix upload timeout" priority=P1
-   ```
-
-4. Open the web app:
-
-   ```sh
-   trk ui --open
-   ```
-
-   The command prints a sign-in link. Keep the token in this link private. Press Ctrl+C in the terminal to stop the server.
-
-To try TRK without installation, clone this repository and use `./bin/trk` instead of `trk`. To explore sample data, run `trk demo` on a separate, empty board. See the [quick-start guide](docs/QUICKSTART.md).
-
-## Core concepts
-
-| Term | Meaning |
-|---|---|
-| Board | The collection of work that TRK stores in a SQLite database. |
-| Workstream | A bug, feature or other unit of work with a status, owner and next step. |
-| Item | A task or follow-up in a workstream. |
-| Event | A dated record of a decision, result or change. |
-| Evidence | Information that shows what occurred, such as a test result or screenshot. |
-| Draft | A message that waits for review before you send it. |
-
-## A typical workflow
-
-For example, a developer must correct an upload error. Add the workstream, record the test result and set the next step.
-
-```sh
-trk add ws "Retry timed-out uploads safely" category=Engineering priority=P1
-```
-
-Use the ID that TRK returns. The commands below use ID 1 as an example.
-
-```sh
-trk add item 1 "Add a concurrent retry test"
-trk set 1 status=in_progress next_step="Run the retry test"
-trk event 1 "Reproduced the timeout on staging."
-trk set 1 outcome="Two concurrent retries return the same file ID."
-trk show 1
-trk q needs_me
-```
-
-Use `trk ls` to list workstreams. Use `trk q backlog` to review the backlog. Open the web app to review the board.
-
-![Example of an engineering issue](docs/screenshots/engineering.png)
-
-### Review visual changes
-
-Attach images or video to a workstream. For example, compare two versions of a game level or a user interface.
-
-```sh
-trk attach 1 ./before.png "Before the change"
-trk attach 1 ./after.png "After the change"
-trk ui --open
-```
-
-Use your own files and workstream ID. Open a thumbnail to see the full image.
-
-![Visual review with before and after evidence](docs/screenshots/review.png)
-
-See [visual review](docs/VISUAL-REVIEW.md) for media storage and backup instructions.
-
-## Use TRK with coding agents
-
-Use the same local board with Codex, OpenCode, Claude Code or another agent that can run terminal commands.
-
-| Agent | Integration |
-|---|---|
-| OpenAI Codex | CLI and local Codex plugin |
-| OpenCode | CLI and project skills |
-| Claude Code | CLI and existing plugin |
-| Other local agents | CLI and portable instructions |
-
-Follow the [agent integration guide](docs/AGENT-INTEGRATIONS.md) to set up your agent. The guide explains which functions are specific to Claude Code.
-
-The [portable skill](skills/trk-work/SKILL.md) includes [eight workflows](docs/AGENT-INTEGRATIONS.md#choose-a-workflow) for setup, source connections, status, sweeps, maintenance, specifications, drafts and messages. Copy the full skill folder so the agent can open each reference.
-
-See the [compatibility matrix](docs/COMPATIBILITY.md) for test coverage. Import [session totals](docs/SESSION-USAGE.md) from different providers or [route work by capability](docs/ROUTING.md).
-
-## Additional functions
-
-| Function | Use |
-|---|---|
-| Needs me | Find work that waits for your input. |
-| [Board maintenance](docs/BOARD-SWEEP.md) | Preview stale statuses with `trk sweep`. Use `trk sweep --enable` to check this board during normal work. |
-| Autopilot | Use `trk tick` to find stale work, due dates and approvals. Review the suggestions. |
-| Drafts | Prepare messages for human review. |
-| OpenSpec | Show progress for workstreams with a local specification folder. |
-| Return on attention | Rank work against your available hours. |
-| Model routing and cost | Select a Claude model for a task and read usage from Claude Code transcripts. |
-| Connectors | Use optional Claude Code connections to read external sources. |
-
-The core Autopilot checks use fixed rules. They do not need an AI model or a network connection.
-
-## Data and security
-
-TRK selects a database in this order:
-
-1. The path in the `TRK_DB` environment variable.
-2. The nearest `tracker.db` in the current folder or a parent folder, up to your home folder.
-3. The default board that `trk init` records in `~/.config/trk/default`.
-
-Run `trk doctor` to check which board is active. Use `trk init --default` to select a new default.
-
-The local web server listens on 127.0.0.1. Access requires a token. The core tracker does not send data to an external service. Optional agent integrations can access external sources through their own tools and permissions.
-
-Back up the database and its related media, drafts and configuration. Do not commit private tracker data to Git. See [security](SECURITY.md) and [visual review](docs/VISUAL-REVIEW.md).
-
-## Documentation
-
-| Guide | Contents |
-|---|---|
-| [Quick start](docs/QUICKSTART.md) | Installation and first board |
-| [User guide](docs/USER-GUIDE.md) | Commands and web app |
-| [Autopilot](docs/AUTOPILOT.md) | Checks and schedules |
-| [Connectors](docs/CONNECTORS.md) | Optional external sources |
-| [Sessions](docs/SESSIONS.md) | Links between work and agent sessions |
-| [OpenSpec](docs/OPENSPEC.md) | Specification progress |
-| [Return on attention](docs/ROA.md) | Work priorities and time budgets |
-| [Architecture](docs/ARCHITECTURE.md) | System design |
-| [Changelog](CHANGELOG.md) | Changes between versions |
-
-## Contribute
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Run `make ci` locally before you open a pull request.
-
-TRK uses the Python standard library at runtime. The web app has no framework or build step.
-
-## Licence
-
-MIT. See [LICENSE](LICENSE).
+</details>
