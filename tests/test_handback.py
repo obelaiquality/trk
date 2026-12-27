@@ -1,6 +1,7 @@
 """Tests for the hand-back (docs/AGENT-BOARD.md): one call for the report, the ref and the state, and the lists for the lead.
 Temp folders and invented data only. Run: python3 -m unittest tests.test_handback"""
 import json, os, sys, unittest
+from unittest import mock
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REAL)
@@ -54,6 +55,54 @@ class One(Hand):
         self.assertEqual([self.row(n)[k] for k in ('status', 'waiting_on')], ['blocked', 'lead-2'])
         self.back(n, 'status=done')
         self.assertEqual([self.row(n)[k] for k in ('status', 'waiting_on', 'status_reason')], ['done', None, 'hand-back e%d: 40 tests' % self.events()[-1]['id']])
+
+    def test_progress_reports_the_renewed_claim_and_how_to_end_it(self):
+        n = self.ws('Goes on')
+        self.claim(n, 'w1', hours=0.25)  # 15 minutes left of a 60 minute lease
+
+        def held():
+            return json.loads(self.ok('claims', '--json'))
+
+        before = held()[0]['until']
+        with mock.patch.dict(os.environ, {'TRK_PROG': 'python3 tools/board.py task'}):
+            out = self.back(n, 'status=in_progress', 'to=lead-2')
+        renewed = held()
+        self.assertGreater(renewed[0]['until'], before)
+        self.assertIn('w1 still holds #%d until %s' % (n, cli.timeline_when(renewed[0]['until'])), out)
+        self.assertIn('python3 tools/board.py task release %d --as w1' % n, out)
+        self.ok('set', str(n), 'next_step=Review', '--actor', 'lead-2')
+        self.ok('set', str(n), 'status=waiting', 'stage=integration', 'waiting_on=lead-2', '--actor', 'lead-2')
+        self.assertEqual(held(), renewed)
+        self.assertIn('w1 holds', self.bad('release', str(n), '--as', 'lead-2'))
+        self.assertEqual(held(), renewed)
+        self.ok('release', str(n), '--as', 'w1')
+        self.ok('set', str(n), 'next_step=Review again', '--actor', 'w1')
+        self.assertEqual(held(), [])
+
+    def test_only_the_holder_gets_a_release_hint(self):
+        n = self.ws('Goes on')
+        self.assertNotIn('release ', self.back(n, 'status=in_progress'))
+        self.claim(n, 'w2')
+        before = self.ok('claims', '--json')
+        self.assertNotIn('release ', self.back(n, 'status=in_progress'))
+        self.assertEqual(self.ok('claims', '--json'), before)
+        self.assertNotIn('release ', self.back(n, who='w2'))
+        self.assertEqual(json.loads(self.ok('claims', '--json')), [])
+
+    def test_a_parked_ticket_reports_a_retained_claim_without_changing_state(self):
+        n = self.ws('Paused', parked=1)
+        self.claim(n, 'w1')
+        before = self.row(n)
+        out = self.back(n)
+        self.assertIn('the ticket is parked', out)
+        self.assertIn('trk release %d --as w1' % n, out)
+        self.assertEqual(self.row(n), before)
+
+    def test_help_distinguishes_a_progress_report_from_a_handoff(self):
+        help_text = self.ok('help', 'handback')
+        self.assertIn('status=in_progress keeps your claim', help_text)
+        self.assertIn('trk release N --as HOLDER', help_text)
+        self.assertIn('does not release', self.ok('help', 'set'))
 
     def test_done_meets_every_gate_and_then_nothing_is_written(self):
         n = self.ws('Fix the importer')

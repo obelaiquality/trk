@@ -152,10 +152,15 @@ def cmd_handback(args):
     db = C.connect()
     with C.Tx(db):
         eid, why = do_handback(db, n, f, who, opts.get('session') or C.default_session())
+        # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
+        kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
     if why:
-        return print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
-    print('ok %s: #%d is %s%s%s' % (C.event_ref(eid), n, f['status'], ' on %s' % (f.get('to') or W.LEAD) if f['status'] in ('waiting', 'blocked') else '',
-                                    '; commit %s waits for a check' % f['head'][:7] if f['head'] != 'none' else ''))
+        print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
+    else:
+        print('ok %s: #%d is %s%s%s' % (C.event_ref(eid), n, f['status'], ' on %s' % (f.get('to') or W.LEAD) if f['status'] in ('waiting', 'blocked') else '',
+                                        '; commit %s waits for a check' % f['head'][:7] if f['head'] != 'none' else ''))
+    if kept and kept['live'] and kept['holder'] == who:
+        print(C.as_run('  %s still holds #%d until %s. To hand it over, run trk release %d --as %s' % (who, n, C.timeline_when(kept['until']), n, who)))
 
 
 def show(ref, opts):
