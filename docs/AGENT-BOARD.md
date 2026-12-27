@@ -52,10 +52,13 @@ To start an agent on ticket N, give it the output of `trk brief N`: the goal, th
 trk handback 12 head=4be1c07 proved="make ci: 900 tests" red="none" lead="Merge it" next="Write the release note"
 ```
 
-One call writes the report, saves the commit as a ref, sets `next_step`, sets `waiting_on` to the lead, and ends your claim.
+By default, the ticket waits for the lead and your claim ends. One call writes the report, saves the commit as a ref, sets `next_step` and sets `waiting_on` to the lead.
 
 - `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
-- `status=in_progress` keeps your claim. `status=done` must pass the same rules as `trk done`. `to=NAME` names another lead.
-- The ref is `in_review`. It is no proof until somebody reads the commit and runs `trk check`. A new hand-back replaces the ref of the last one.
+- Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
+- A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
+- `status=done` must pass the same rules as `trk done`.
+- A new commit starts in `in_review`. Read the commit and run `trk check` before you use it as proof.
+- If the matching commit is already marked `done`, the hand-back keeps that check and reports it. If you return to a replaced commit, check it again.
 - When the ticket has ended, is parked or belongs to another agent now, the report is kept and the state stays.
 - `trk handbacks` gives the lead one line for each, newest first. `--new` gives only those since your last look, and `--peek` does not count as a look. `trk handback show ID` gives the whole text.
