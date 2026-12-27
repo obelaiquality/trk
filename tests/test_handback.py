@@ -127,6 +127,29 @@ class One(Hand):
         self.back(self.ws('No commit'), head='none')
         self.assertEqual(len(self.sql('SELECT * FROM refs')), 3)
 
+    def test_a_done_commit_does_not_ask_the_lead_for_another_check(self):
+        for head in (A, A[:8]):
+            with self.subTest(head=head):
+                n = self.ws('Return the importer')
+                self.claim(n, 'w1')
+                self.ok('check', str(n), A, 'source=code', 'kind=change', 'state=merged', 'via=git')
+                before = self.refs(n)
+                out = self.back(n, 'status=done', head=head)
+                self.assertIn('commit aaaaaaa is marked done', out)
+                self.assertNotIn('waits for a check', out)
+                self.assertEqual(self.refs(n), before)
+                self.assertEqual(self.row(n)['status'], 'done')
+                self.assertNotIn('still holds', out)
+
+    def test_replaced_commit_still_needs_a_check_if_handed_back_again(self):
+        n = self.ws('Try the earlier importer')
+        self.back(n)
+        self.back(n, head=B)
+        self.assertEqual(self.refs(n)[A][0], 'cancelled')
+        out = self.back(n)
+        self.assertIn('commit aaaaaaa waits for a check', out)
+        self.assertEqual(self.refs(n)[A][0], 'in_review')
+
     def test_a_ref_that_was_checked_is_not_replaced(self):
         n = self.ws('Fix the importer')
         self.back(n)

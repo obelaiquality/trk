@@ -95,7 +95,7 @@ def stays(w, claim, who):
 
 
 def save_ref(db, n, head, who):
-    """The commit as a ref that somebody still has to check: in_review is no proof. The commit of an earlier hand-back is replaced."""
+    """Keep a matching check. Return the resulting ref state for the receipt."""
     same = None
     for r in db.execute("SELECT * FROM refs WHERE ws_id=? AND kind='change' ORDER BY id", (n,)).fetchall():
         if r['ref'].startswith(head) or (len(r['ref']) >= 7 and head.startswith(r['ref'])):
@@ -107,10 +107,13 @@ def save_ref(db, n, head, who):
                               'checked_at': None}, who, event=False)  # nobody has read it at its source yet
     elif same['state'] == 'cancelled':
         C.update_row(db, 'refs', same['id'], {'state': 'in_review', 'raw_state': HANDED}, who, event=False)
+    else:
+        return same['state']
+    return 'in_review'
 
 
 def do_handback(db, n, f, who, session):
-    """Caller owns the transaction. -> (event id, why the state stays or None)."""
+    """Caller owns the transaction. Return the event id, reason for no change and commit state."""
     w = db.execute('SELECT * FROM workstreams WHERE id=?', (n,)).fetchone()
     if w is None:
         raise C.TrkError('workstream %d not found' % n)
@@ -118,9 +121,8 @@ def do_handback(db, n, f, who, session):
     why = stays(w, claim, who)
     eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
     if why:
-        return eid, why
-    if f['head'] != 'none':
-        save_ref(db, n, f['head'], who)
+        return eid, why, None
+    ref_state = save_ref(db, n, f['head'], who) if f['head'] != 'none' else None
     status, to = f['status'], f.get('to') or W.LEAD
     row = {'status': status, 'next_step': f.get('next') or f['lead']}
     if status in ('waiting', 'blocked'):
@@ -134,7 +136,7 @@ def do_handback(db, n, f, who, session):
     C.update_row(db, 'workstreams', n, row, who, session)
     if claim and status != 'in_progress':
         C.update_row(db, 'claims', n, {'ended_at': C.now_ts()}, who, event=False)
-    return eid, None
+    return eid, None, ref_state
 
 
 # ---------------------------------------------------------------- commands
@@ -151,14 +153,18 @@ def cmd_handback(args):
     f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
     db = C.connect()
     with C.Tx(db):
-        eid, why = do_handback(db, n, f, who, opts.get('session') or C.default_session())
+        eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session())
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
         kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
     if why:
         print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
     else:
-        print('ok %s: #%d is %s%s%s' % (C.event_ref(eid), n, f['status'], ' on %s' % (f.get('to') or W.LEAD) if f['status'] in ('waiting', 'blocked') else '',
-                                        '; commit %s waits for a check' % f['head'][:7] if f['head'] != 'none' else ''))
+        line = 'ok %s: #%d is %s' % (C.event_ref(eid), n, f['status'])
+        if f['status'] in ('waiting', 'blocked'):
+            line += ' on %s' % (f.get('to') or W.LEAD)
+        if ref_state is not None:
+            line += '; commit %s %s' % (f['head'][:7], 'is marked done' if ref_state == 'done' else 'waits for a check')
+        print(line)
     if kept and kept['live'] and kept['holder'] == who:
         print(C.as_run('  %s still holds #%d until %s. To hand it over, run trk release %d --as %s' % (who, n, C.timeline_when(kept['until']), n, who)))
 
