@@ -35,30 +35,75 @@ class PortableSkill(unittest.TestCase):
 
 
 class PortableExample(Base):
+    def reviewed_wait(self, ticket, source, binding, revision):
+        doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
+        sample = re.search(r'^trk \w+ 42 .*--if-event e92 .*$', doc.split('### Review a changed wait')[1], re.M)
+        self.assertIsNotNone(sample, 'show the guarded action after review')
+        values = {'42': str(ticket), 'source=81': 'source=%d' % source, 'e91': binding, 'e92': revision}
+        return [values.get(word, word) for word in shlex.split(sample[0])[1:]]
+
+    def test_changed_wait_stays_registered_P1639(self):
+        def read(*args):
+            return json.loads(self.ok(*args, '--json'))
+
+        for axis in ('claim next', 'delivery first', 'delivery next'):
+            with self.subTest(axis=axis):
+                # The lead confirms the same revision for a second ticket during review.
+                for title in ('Check landing', 'Another check', 'Package'):
+                    self.ok('add', 'ws', title, 'stage=ready', 'priority=P1')
+                source = self.q('SELECT max(id) AS id FROM workstreams')[0]['id']
+                n, other = source - 2, source - 1
+                self.ok('claim', str(source), '--as', 'lead')
+                for target in (n, other):
+                    read('wait', str(target), 'source=%d' % source, 'key=Candidate 8', 'ref=asset-73',
+                         'then=playtest', 'on=@reviewer', 'next=Check the landing at both edges', '--as', 'iris')
+                self.ok('event', str(n), 'Checked both edges')
+                if axis != 'claim next':
+                    self.ok('claim', str(n), '--as', 'iris')
+                preview = ['deliver', str(source), 'key=Candidate 8', 'refs=asset-73', '--as', 'lead']
+                plan = read(*preview)
+                self.assertEqual(plan['eligible'], [other])
+                before = read('brief', str(n), '--as', 'iris')
+                wait, = before['releases']
+                self.assertEqual(wait['state'], 'ticket changed')
+                action = self.reviewed_wait(n, source, wait['binding'], before['revision'])
+                apply = [*preview, '--apply', 'proof=Verified manifest', '--if-event', plan['revision'],
+                         '--bindings', plan['bindings'][0]]
+                if axis == 'delivery first':
+                    self.assertEqual(read(*apply)['advanced'], [other])
+                    self.assertEqual(read('brief', str(n))['revision'], before['revision'])
+                    self.refuse('already delivered', *action)
+                else:
+                    self.ok(*action)
+                    if axis == 'claim next':
+                        winner = read('claim', '--next', '--brief', '--as', 'helper')
+                        self.assertNotEqual(winner['workstream']['id'], n)
+                    self.assertEqual(read(*apply)['advanced'], [other])
+                after = read('brief', str(n), '--as', 'iris')
+                self.assertEqual(after['workstream']['stage'], 'integration')
+                self.assertEqual(after['releases'][0]['state'], 'receipt held')
+                self.assertIn(n, read('q', 'brief')['release_review'])
+                self.assertIn(n, read('sweep')['review']['delivered_wait'])
+
     def test_changed_wait_example_resumes_only_the_reviewed_revision(self):
         def revision():
             return json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))['revision']
 
         self.ok('claim', '1', '--as', 'iris')
         wait = ['wait', '1', 'source=2', 'key=Candidate 8', 'ref=asset-73', 'then=ready', 'next=Inspect', '--as', 'iris']
-        self.ok(*wait, '--if-event', revision())
+        registered = json.loads(self.ok(*wait, '--if-event', revision(), '--json'))
         old = revision()
         self.ok('event', '1', 'Check the revised instructions', '--actor', 'iris')
         self.assertIn('existing hold', self.cli(*wait, '--if-event', revision())[2])
-        doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
-        sample = re.search(r'^trk set 42 stage=developing .*$', doc, re.M)
-        self.assertIsNotNone(sample, 'show the guarded resume before a second registration')
-        args = shlex.split(sample[0])[1:]
-        args[1] = '1'
-        guard = args.index('--if-event') + 1
-        args[guard] = old
-        self.assertIn('changed since', self.cli(*args)[2])
-        args[guard] = revision()
-        self.ok(*args)
-        self.ok(*wait, '--if-event', revision())
+        binding = registered['event']
+        self.refuse('changed since', *self.reviewed_wait(1, 2, binding, old))
+        refreshed = json.loads(self.ok(*self.reviewed_wait(1, 2, binding, revision()), '--json'))
+        self.assertNotEqual(refreshed['event'], binding)
         self.ok('release', '1', '--as', 'iris')
-        preview = self.ok('deliver', '2', 'key=Candidate 8', 'refs=asset-73', '--json')
-        self.assertEqual(json.loads(preview)['eligible'], [1])
+        preview = json.loads(self.ok('deliver', '2', 'key=Candidate 8', 'refs=asset-73', '--json'))
+        self.assertEqual(preview['eligible'], [1])
+        self.assertEqual(preview['bindings'], [refreshed['event']])
+        self.refuse('existing hold', *wait, '--if-event', revision())
 
     def test_wait_guide_keeps_a_failed_registration_owned_and_separates_preview_P1608(self):
         doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')

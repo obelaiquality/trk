@@ -34,6 +34,80 @@ class Release(Board):
     def count(self):
         return self.sql('SELECT COUNT(*) FROM events')[0][0]
 
+    def test_only_the_current_reviewer_can_reaffirm_the_same_wait(self):
+        n = str(self.n)
+        first = self.wait(after='decision', extra=('on=@artist', '--as', 'iris'))
+        action = ['wait', n, 'source=%d' % self.source, 'key=rc 35', 'ref=abc1', '--reaffirm', first['event']]
+
+        def guard():
+            return ['--if-event', json.loads(self.ok('brief', n, '--json'))['revision']]
+
+        self.usage(*action)
+        self.usage(*action, *guard(), 'then=ready')
+        self.usage(*action, *guard(), 'next=Approve')
+        self.usage(*action, *guard(), 'on=@other')
+        self.bad(*action, *guard(), '--as', 'iris')  # no change to review
+        self.ok('event', n, 'Retested')
+        with mock.patch.dict(os.environ, TRK_ACTOR=''):
+            self.usage(*action, *guard())
+        self.bad(*action, *guard(), '--as', 'other')
+        self.ok('claim', n, '--as', 'other')
+        before, count = self.row(), self.count()
+        self.bad(*action, *guard(), '--as', 'iris')
+        self.assertEqual(self.count(), count)
+        with mock.patch.dict(os.environ, TRK_ACTOR='other'):
+            second = json.loads(self.ok(*action, *guard(), '--json'))
+        self.assertNotEqual(first['event'], second['event'])
+        self.assertEqual(second, dict(first, event=second['event']))
+        self.assertEqual((self.row(), self.count()), (before, count + 1))
+        self.assertEqual(self.deliver(apply=False)['pending'][0]['reason'], 'claimed')
+        self.ok('event', n, 'Another check')
+        self.bad(*action, *guard(), '--as', 'other')  # superseded binding
+        action[-1] = second['event']
+        self.ok(*action, *guard(), '--as', 'other')
+        self.ok('release', n, '--as', 'other')
+        self.assertEqual(self.deliver()['advanced'], [self.n])
+        self.assertEqual((self.row()['stage'], self.row()['waiting_on']), ('decision', '@artist'))
+        self.assertEqual(len(json.loads(self.ok('inbox', '--as', 'artist', '--peek', '--json'))['mail']), 1)
+
+    def test_reaffirmation_leaves_a_different_hold_or_source_alone(self):
+        for axis in ('source', 'key', 'ref', 'private source', 'ended source', 'private ticket', 'legacy',
+                     'open decision', 'approval', 'worktree', 'dependency', 'plan edit', 'replaced hold'):
+            with self.subTest(axis=axis):
+                self.source = self.ws('Release')
+                n = self.ws('Check')
+                reg = self.wait(n, extra=('--as', 'iris'))
+                self.ok('event', str(n), 'Check again')
+                if axis == 'private source':
+                    self.ok('set', str(self.source), 'comms_rules=ask')
+                elif axis == 'ended source':
+                    self.ok('done', str(self.source), 'Published')
+                elif axis == 'private ticket':
+                    self.ok('set', str(n), 'boundary_ok=0')
+                elif axis == 'legacy':
+                    n = self.ws('Manual', stage='integration', status='waiting', waiting_on='rc 35')
+                elif axis == 'open decision':
+                    self.ins('decisions', ws_id=n, question='Go?', status='open')
+                elif axis == 'approval':
+                    self.ins('approvals', ws_id=n, item='Review', status='pending')
+                elif axis == 'worktree':
+                    self.ins('worktrees', ws_id=n, path='/tmp/dev', holder='agent', branch='dev', state='open')
+                elif axis == 'dependency':
+                    self.ins('dependencies', ws_id=n, blocked_by_ws=self.ws('Open'))
+                elif axis == 'plan edit':
+                    self.ok('set', str(n), 'next_step=Check a second release')
+                elif axis == 'replaced hold':
+                    self.ok('set', str(n), 'waiting_on=Someone')
+                source = self.ws('Other') if axis == 'source' else self.source
+                key = 'rc 350' if axis == 'key' else 'rc 35'
+                ref = 'ABC1' if axis == 'ref' else 'abc1'
+                revision = cli.row_revision(self.d, n)
+                before = list(self.d.iterdump())
+                error = self.bad('wait', str(n), 'source=%d' % source, 'key=' + key, 'ref=' + ref,
+                                 '--reaffirm', reg['event'], '--if-event', revision, '--as', 'iris')
+                self.assertNotIn('abc1', error)
+                self.assertEqual(list(self.d.iterdump()), before)
+
     def test_receipt_only_does_not_widen_the_reviewed_set_on_release_P1594(self):
         self.wait()
         preview = self.deliver(apply=False)

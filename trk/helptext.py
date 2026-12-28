@@ -24,8 +24,10 @@ HELP = {
               ['Goal, next step, what holds it, a few facts of its part, the last notes, and the commands that write to this board.',
                'Paste it into the prompt of the worker. trk work item:N --brief is the same in one short line.']),
     'wait': ('register a delivery wait and the step after it', [
-        'trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'],
-        ['Give the exact revision. Use on=NAME for a review or decision or on=@NAME for a local inbox notice. See docs/BOARD-SWEEP.md.']),
+        'trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]',
+        'trk wait ID source=ID key=".." ref=REV --reaffirm eBINDING --if-event eID [--as NAME] [--json]'],
+        ['Give the exact revision. Use on=NAME for a review or decision or on=@NAME for a local inbox notice.',
+         'Use --reaffirm only after review of a changed wait with the same plan and no receipt. See docs/BOARD-SWEEP.md.']),
     'deliver': ('preview delivery or record proof and advance matching waits', [
         'trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'],
         ['Only --apply with proof writes. Confirm exact references. A delivery never closes work or decides for someone.']),

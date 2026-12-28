@@ -86,19 +86,20 @@ A late handback stays in the timeline. It cannot replace a registered release wa
 
 ### Review a changed wait
 
-`trk wait` cannot replace an existing hold. Use your own name in place of `iris`.
+Keep the ticket in integration during review. Only the live claim holder can reaffirm the wait. If nobody holds the ticket, the worker who registered the current wait can reaffirm it. Use your own name in place of `iris`.
 
 1. Read `trk brief 42 --as iris --json` and `trk show 42 --json`. Check the edits, `waiting_on` and `waiting_reason`. If `claim.live` is true, check `claim.holder`. Stop if another worker holds the ticket or if a different wait, decision, approval, dependency or open worktree needs attention.
 2. Preview `trk deliver 81 key="Candidate 8" refs=asset-73 --json` without `--apply`. If `receipt` has an event ID, stop. Inspect its proof in `trk timeline 81 --json` and review the next action with the owner. Do not register a delivered revision again.
-3. If `receipt` is null, match the ticket, binding and reference in `pending` to the registration in `trk timeline 42 --json`. Stop on a mismatch. Confirm with the owner that this release wait is the only hold and still applies.
+3. If `receipt` is null, match the ticket, binding and reference in `pending` to the registration in `trk timeline 42 --json`. Check the source, key, next step, stage and reviewer. Confirm with the owner that the same plan still applies. Stop on a mismatch, an ended source or a text-only hold. Review those cases manually.
 
-To resume work, replace `e92` with the current `revision` from the brief for #42. This command clears both wait fields.
+For a `ticket changed` notice after a note, use the reviewed `binding` for `e91` and the target brief's current `revision` for `e92`.
 
 ```sh
-trk set 42 stage=developing --if-event e92 --actor iris
+# Stop if the release already has a receipt for this reference.
+trk wait 42 source=81 key="Candidate 8" ref=asset-73 --reaffirm e91 --if-event e92 --as iris
 ```
 
-Read `trk brief 42 --as iris --json` again. Use its new `revision` in the `trk wait` command above. If a command fails, stop and recheck the ticket and receipt. After registration, preview delivery again to get the new binding.
+This records a fresh binding without clearing the hold or changing the plan. If it fails, stop and recheck the ticket and receipt. Leave the hold in place. After success, release your own claim when finished. Preview delivery again to get the new binding.
 
 ## At handoff
 

@@ -13,13 +13,14 @@ from trk import claims, cli as C, who as W
 from trk.wait_review import decode, key
 
 WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'
+REAFFIRM = 'usage: trk wait ID source=ID key=".." ref=REV --reaffirm eBINDING --if-event eID [--as NAME] [--json]'
 DELIVER = 'usage: trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'
 REF = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,127}')
 EVENT = re.compile(r'e[0-9]{1,19}')
 
 
 def inputs(args, usage, names):
-    pos, opts = C.parse(args, vals=('as', 'if-event', 'bindings') if usage == DELIVER else ('as', 'if-event'),
+    pos, opts = C.parse(args, vals=('as', 'if-event', 'bindings' if usage == DELIVER else 'reaffirm'),
                         bools=('json', 'apply') if usage == DELIVER else ('json',))
     if not pos or not number(pos[0]):
         raise C.UsageError(usage)
@@ -65,6 +66,7 @@ def source_row(db, n, actor=None):
             "AND id>COALESCE((SELECT mail_seen FROM claims WHERE ws_id=?),0) LIMIT 1",
             (n, actor, n)).fetchone():
         raise C.TrkError('unread message on source #%d, have its holder read trk inbox --full' % n)
+    return w
 
 
 def approval(db, n):
@@ -98,14 +100,23 @@ def receipts(db, source, name):
             yield C.event_ref(eid), r
 
 
+def check_undelivered(db, source, name, ref):
+    if any(ref in r['refs'] for _, r in receipts(db, source, name)):
+        raise C.TrkError('already delivered: review the receipt and choose the next stage')
+
+
+def bind(db, n, plan, actor):
+    event = C.add_event(db, n, None, actor, C.default_session(), 'wait_for', json.dumps(plan, sort_keys=True))
+    return dict(ticket=n, event=C.event_ref(event), **{k: v for k, v in plan.items() if k != 'stamp'})
+
+
 def register(db, n, f, actor):
     source, name = int(f['source']), key(f['key'])
     source_row(db, source)
     w = claims.ticket(db, n)
     if n == source or not visible(w) or hold(db, n, actor):
         raise C.TrkError('check the ticket, its holds and its source first')
-    if any(f['ref'] in r['refs'] for _, r in receipts(db, source, name)):
-        raise C.TrkError('already delivered: review the receipt and choose the next stage')
+    check_undelivered(db, source, name, f['ref'])
     if w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
         raise C.TrkError('only active work without an existing hold can register a delivery wait')
     C.update_row(db, 'workstreams', n, {
@@ -113,8 +124,27 @@ def register(db, n, f, actor):
         'status_text': 'Awaiting delivery from #%d' % source, 'next_step': f['next'],
     }, actor)
     plan = dict(source=source, key=name, ref=f['ref'], then=f['then'], on=f.get('on'), stamp=stamp(claims.ticket(db, n)))
-    event = C.add_event(db, n, None, actor, C.default_session(), 'wait_for', json.dumps(plan, sort_keys=True))
-    return dict(ticket=n, event=C.event_ref(event), **{k: v for k, v in plan.items() if k != 'stamp'})
+    return bind(db, n, plan, actor)
+
+
+def reaffirm(db, n, f, actor, binding, expect):
+    """Rebind only the reviewed plan. Never expose active work between two writes."""
+    source, name = int(f['source']), key(f['key'])
+    w, plan = next(registrations(db, n), (None, None))
+    if not w or n == source or source_row(db, source)['status'] == 'done':
+        raise C.TrkError('review the current registration and source first')
+    claim = claims.claim_of(db, n)
+    reviewer = claim['holder'] if claim and claim['live'] else w['registrant']
+    if actor != reviewer:
+        raise C.TrkError('only the current holder or, without a live claim, the last registrant can reaffirm')
+    C.check_revision(db, n, expect, actor)
+    if (binding != C.event_ref(w['binding']) or plan['source'] != source or plan['key'] != name
+            or plan['ref'] != f['ref'] or key(w['waiting_on']) != name or hold(db, n, actor)):
+        raise C.TrkError('check the registration, source, reference and holds before reaffirming')
+    check_undelivered(db, source, name, f['ref'])
+    if stamp(w) != plan.get('stamp') or not changed(db, w, plan):
+        raise C.TrkError('reaffirm only a changed wait with the original instructions intact')
+    return bind(db, n, plan, actor)
 
 
 def check_plan(f):
@@ -127,14 +157,22 @@ def check_plan(f):
 
 def cmd_wait(args):
     n, f, opts = inputs(args, WAIT, 'source key ref then on next')
-    check_plan(f)
+    binding, expect = opts.get('reaffirm'), opts.get('if-event')
+    if binding is None:
+        check_plan(f)
+    elif (set(f) != {'source', 'key', 'ref'} or not number(f['source']) or not REF.fullmatch(f['ref'])
+          or not EVENT.fullmatch(binding) or not EVENT.fullmatch(expect or '')):
+        raise C.UsageError(REAFFIRM)
     actor = W.known(opts.get('as'), 'wait')
     with closing(C.connect()) as db, C.board_change(db):
-        C.check_revision(db, n, opts.get('if-event'), actor)
-        out = register(db, n, f, actor)
+        if binding is None:
+            C.check_revision(db, n, expect, actor)
+            out = register(db, n, f, actor)
+        else:
+            out = reaffirm(db, n, f, actor, binding, expect)
     if opts.get('json'):
         return C.jprint(out)
-    print('%s #%d waits for %s from #%d, then %s' % (out['event'], n, f['key'], out['source'], f['then']))
+    print('%s #%d waits for %s from #%d, then %s' % (out['event'], n, f['key'], out['source'], out['then']))
 
 
 def valid_plan(p):
@@ -144,11 +182,13 @@ def valid_plan(p):
             and (p.get('on') is None if p['then'] == 'ready' else isinstance(p.get('on'), str) and p['on'].strip()))
 
 
-def registrations(db):
+def registrations(db, ticket=None):
     """Only the last registration on a ticket can advance. A note can never be one."""
-    rows = db.execute("""SELECT * FROM (SELECT w.*, e.text AS plan, e.id AS binding FROM workstreams w
+    where = ' AND w.id=?' if ticket is not None else ''
+    rows = db.execute("""SELECT * FROM (SELECT w.*, e.text AS plan, e.id AS binding, e.actor AS registrant FROM workstreams w
         JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE ws_id=w.id AND item_id IS NULL AND kind='wait_for')
-        WHERE w.status='waiting' AND w.stage='integration') ORDER BY """ + C.QUEUE_ORDER_SQL)
+        WHERE w.status='waiting' AND w.stage='integration'""" + where + ') ORDER BY ' + C.QUEUE_ORDER_SQL,
+                      (ticket,) if ticket is not None else ())
     for w in rows:
         if not visible(w):
             continue
