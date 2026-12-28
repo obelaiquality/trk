@@ -39,6 +39,24 @@ Each refusal says in one sentence what to do, and writes nothing:
 
 Saving a fact writes one row and no event. A replaced or retired fact leaves the search index.
 
+## Test a lesson on another task
+
+Use this optional command after you test a current `learned` fact. Give the target workstream, the exact fact ID and a short reference to the result.
+
+```
+trk lesson 42 f12 applied proof="Replay 7 created one order after two retries" --as tester
+trk lesson 57 f12 contradicted proof="Replay 8 created two orders"
+trk lesson 61 f12 unclear proof="The clock stopped before the retry"
+trk lesson summary
+trk lesson summary f12 --json
+```
+
+Use `applied` when the result supports the fact, `contradicted` when the test shows the opposite, and `unclear` when the test cannot decide. The proof can have up to 300 characters. TRK reads no files from it. Both forms accept `--json`. The writer can omit `--as NAME`.
+
+Each observation adds a task event. An exact retry returns its original event reference. The summary uses the latest result per task and fact. It separates the source task, other tasks and facts without a linked source. Different task IDs alone cannot prove independent tests. Use `summary f12` to read the evidence. The results never change a fact or approve a task.
+
+A brief can show the original proof and the latest result for a relevant learned fact. A contradiction on another task remains visible. Parked tasks, tasks with communication restrictions, sensitive data classes and failed data boundaries stay out. A completed task can supply evidence. Only active tasks accept new observations. Replacement and retirement remove a lesson from current results. The task timeline keeps the original events.
+
 ## Many parts: groups
 
 With more than 8 parts the sidebar needs a shape. The optional config key `part_groups` is an ordered object of group name to part names, for example `{"part_groups": {"Money": ["Checkout", "Billing"], "Data": ["Sync"]}}`. A part is in at most one group; a part in no group shows under "Other", and the name "Other" is kept for that. The config check names an unknown part or a part in two groups.
