@@ -3,7 +3,7 @@ import { STAGES } from './state.js';
 import { CFG, isHidden, S, $, $$, esc, icon, slug, VIEWS, OTHER, AUTOPILOT, PORTFOLIO, AP_KINDS, apCount, CATS, STATUSES, STATUS_LABEL, wsById, isLive, onMe, waitChips, waitPeople, isMe, shortDay, wkdays, plural, dueLabel, wsOfKey, keyDom, catIcon, catMarkId, isSnoozed, isOverdue, sortWs, initials,
   statusGlyph, healthGlyph, prioGlyph, relDue, relAge, absDate, relTs, clock, dayLabel, fmtTok, fmtUsd, emptyState, listRows, diffDays } from './state.js';
 import { mdInline, withoutEmbeds } from './md.js';
-import { foldEvents } from './timeline.js';
+import { foldEvents, recordText, shortRecord, refLink } from './timeline.js';
 import { coverHtml } from './story.js';
 import { playing } from './media.js';
 import { portfolioHtml } from './roa.js';
@@ -567,6 +567,12 @@ function renderLog(body) {
   $('.logspacer', body).style.height = flat.length * 32 + 'px';
   paintLog(body);
 }
+// A log row has a fixed height. Its reference opens the full receipt in the timeline.
+function logText(e) {
+  const record = recordText(e);
+  if (record) return `<span class="tx" title="${esc(record)}">${refLink(e.id)} ${esc(shortRecord(record))}</span>`;
+  return `<span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>`;
+}
 function paintLog(body) {
   const flat = body._flat || []; const win = $('.logwin', body); if (!win) return;
   const from = Math.max(0, Math.floor(body.scrollTop / 32) - 10), to = Math.min(flat.length, from + Math.ceil(body.clientHeight / 32) + 20);
@@ -577,7 +583,7 @@ function paintLog(body) {
   win.innerHTML = flat.slice(from, to).map((e) => e.bar ? `<div class="logbar"><button class="btn sm" data-act="log-all" aria-pressed="${S.logAll}">${S.logAll ? 'Group changes' : 'Show every change'}</button></div>` : e.day ? `<div class="daysep">${esc(dayLabel(e.day))}</div>`
     : e.more ? `<div class="logmore"><button class="btn" data-act="log-more"${E.loading ? ' disabled' : ''}>${E.loading ? 'Loading' : E.err ? 'Retry load more' : 'Load more'}</button>${E.err ? `<span class="dim3">${esc(E.err)}</span>` : `<span class="dim3 num">${E.rows.length} events loaded</span>`}</div>`
     : e.fold ? `<div class="logrow is-fold"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><button type="button" class="tx fold" data-act="log-fold" data-fold="${Number(e.ids[0])}" aria-expanded="${S.logOpen.has(e.ids[0])}" title="${esc(e.ids.length + ' changes')}"><span class="n-chev" aria-hidden="true"></span><span class="ft">${esc(e.text)}</span><span class="dim3 num fn">${e.ids.length}</span></button>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || e.rows[0].ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`
-    : `<div class="logrow${e.child ? ' is-child' : ''}"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span><span class="tx" title="${esc(e.text)}">${mdInline(withoutEmbeds(e.text, true))}</span>${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
+    : `<div class="logrow${e.child ? ' is-child' : ''}"><span class="ts num" title="${esc(e.ts)}">${esc(clock(e.ts))}</span><span class="who">${esc(e.actor || '')}</span>${logText(e)}${e.ws_id ? `<a class="wl lk" href="#/view/all?peek=${Number(e.ws_id)}">${esc(e.ws_title || wsById(e.ws_id)?.title || '')}</a>` : ''}</div>`).join('');
   S.logRendered = to - from;
 }
 

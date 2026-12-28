@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 globalThis.location = new URL('http://127.0.0.1:1/');
 globalThis.localStorage = { getItem: () => null };
-const {propsHtml} = await import('./js/panel.js');
+const {propsHtml, wsPageHtml} = await import('./js/panel.js');
+const {renderBody} = await import('./js/list.js');
+const {S, esc} = await import('./js/state.js');
 const panel = (kind,text) => propsHtml({status:'waiting'}, {events:[{kind,text,ts:'2026-01-01T10:00:00Z'}]},true);
 test('a bulk change has a short label and expandable original', () => {
   const h = panel('status','status: in_progress -> waiting; next_step: a -> b; last_activity: x -> x');
@@ -15,4 +17,67 @@ test('notes are escaped and long text remains available', () => {
   assert.doesNotMatch(panel('note','<img onerror=x>'), /<img onerror/);
   assert.match(panel('note','word '.repeat(70)+'finish'), /<details[^]*finish/);
   assert.match(panel('field','next_step: a -> b'), /Changed next step/);
+});
+
+// Exercise the actual fixed-height log and both places where the ticket displays the event.
+function views(kind, text) {
+  const row = {id:72, ws_id:5, ts:'2026-01-01T10:00:00Z', kind, text};
+  S.ws.set(5, {id:5, title:'Example', status:'waiting'});
+  S.tl.set(5, [row]); S.tab = 8; S.details.set(5, {events:[row]});
+  const [history, latest] = wsPageHtml(5).split('<aside');
+  const win = {style:{}};
+  const list = {_mode:'log', scrollTop:0, clientHeight:320, querySelector: () => win};
+  S.route = {name:'log'}; S.events = {loaded:true, rows:[row]};
+  globalThis.document = {querySelector: () => list};
+  try { renderBody(); } finally { delete globalThis.document; }
+  return {history, latest, log:win.innerHTML};
+}
+
+function check(kind, payload, expected) {
+  const text = JSON.stringify(payload);
+  const {history, latest, log} = views(kind, text);
+  for (const h of [history, latest]) {
+    const summary = h.match(/<details[^>]*><summary>([^<]+)<\/summary>/)?.[1];
+    assert.ok(summary && summary.length <= 120);
+    assert.match(summary, expected);
+    assert.doesNotMatch(summary, /[{}]|stamp/);
+    assert.ok(h.includes(esc(text)), 'the original is available in full');
+    assert.doesNotMatch(h, /<img|<script|href="https:/);
+  }
+  assert.match(log, expected);
+  assert.match(latest, /data-act="evref" data-ev="72"/);
+  assert.match(history, /data-act="copy" data-text="e72"/);
+  assert.match(log, /data-act="evref" data-ev="72"/);
+  assert.doesNotMatch(log, /[{}]|<img|<script|href="https:/);
+}
+
+test('lesson proof stays plain text in every view', () => {
+  for (const outcome of ['applied', 'contradicted', 'unclear']) {
+    check('lesson', {fact:12, outcome, proof:'<img> [trial](https://example.test)'}, new RegExp(outcome + '.*f12.*&lt;img&gt;', 'i'));
+  }
+});
+
+test('a wait names the source, artifact, revision and next action', () => {
+  const plan = {source:9, key:'build 4', ref:'abc123', stamp:'a'.repeat(64)};
+  check('wait_for', {...plan, then:'playtest', on:'Lee'}, /#9.*build 4.*abc123.*playtest.*Lee/i);
+  check('wait_for', {...plan, then:'decision', on:'Lee'}, /#9.*build 4.*abc123.*decision.*Lee/i);
+  check('wait_for', {...plan, then:'ready', on:null}, /#9.*build 4.*abc123.*ready/i);
+});
+
+test('a long receipt keeps every revision and the last word of proof', () => {
+  const refs = Array.from({length:500}, (_,i) => 'rev-' + i);
+  check('delivery', {key:'build 4', refs, proof:'Verified ' + 'on device '.repeat(60) + 'finish'}, /Delivered build 4.*500 revisions.*Verified/);
+  check('delivery', {key:'build 4', refs:['abc123'], proof:'Trial 7'}, /Delivered build 4.*abc123.*Trial 7/);
+});
+
+test('a receipt can omit revision information', () => {
+  check('delivery', {key:'build 4', refs:[], proof:'Trial 7'}, /Delivered build 4.*no revisions listed.*Trial 7/);
+});
+
+test('broken records stay inert and a JSON note stays a note', () => {
+  for (const text of ['<img>', 'null', '{"refs":4}']) {
+    const {history, latest, log} = views('delivery', text);
+    for (const h of [history, latest, log]) assert.match(h, /Unreadable delivery/);
+  }
+  assert.doesNotMatch(panel('note', '{"fact":12,"outcome":"applied","proof":"done"}'), /Applied f12/);
 });

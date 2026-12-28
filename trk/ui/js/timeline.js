@@ -8,6 +8,33 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 // field changes are bookkeeping ("next_step: a -> b"): hidden unless the person asks for them (as `trk timeline --all`)
 export const HIDDEN_KINDS = ['field'];
 
+// Only the native event kind gives these fields meaning. A note can contain identical JSON.
+export function recordText({ kind, text }) {
+  if (!['lesson', 'wait_for', 'delivery'].includes(kind)) return null;
+  let r;
+  try { r = JSON.parse(text); } catch { /* preserve the original behind the summary */ }
+  const line = (s) => typeof s === 'string' && s.trim();
+  const id = (n) => Number.isSafeInteger(n) && n > 0;
+  if (kind === 'lesson' && id(r?.fact) && line(r.proof)) {
+    if (r.outcome === 'applied') return `Applied f${r.fact}. ${r.proof}`;
+    if (r.outcome === 'contradicted') return `Evidence contradicted f${r.fact}. ${r.proof}`;
+    if (r.outcome === 'unclear') return `The result was unclear for f${r.fact}. ${r.proof}`;
+  }
+  if (kind === 'wait_for' && id(r?.source) && line(r.key) && line(r.ref)) {
+    const wait = `Waiting for #${r.source} to deliver ${r.key} (${r.ref}).`;
+    if (r.then === 'ready') return wait + ' Then the task is ready.';
+    if (r.then === 'playtest' && line(r.on)) return wait + ` Next is a playtest by ${r.on}.`;
+    if (r.then === 'decision' && line(r.on)) return wait + ` Next is a decision by ${r.on}.`;
+  }
+  if (kind === 'delivery' && line(r?.key) && line(r.proof) && Array.isArray(r.refs) && r.refs.every(line)) {
+    const revisions = !r.refs.length ? 'no revisions listed' : r.refs.length === 1 ? r.refs[0] : `${r.refs.length} revisions`;
+    return `Delivered ${r.key} (${revisions}). ${r.proof}`;
+  }
+  return `Unreadable ${kind === 'wait_for' ? 'wait' : kind} record`;
+}
+
+export const shortRecord = (text) => text.length > 110 ? text.slice(0, 106).trimEnd() + '…' : text;
+
 // ---- references: "e588", also with a leading hash, a whole word. Not part of a longer word (e2e, type588e), a colour, a path or
 // an address (x/e588, a.e588, a-e588), or an HTML entity. Linear: one optional character, then a bounded run of digits.
 const REF_RE = /(?<![\w#&/.:@-])#?e(\d{1,9})(?![\w-])/g;
