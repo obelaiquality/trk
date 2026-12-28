@@ -38,11 +38,13 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 | Command | Effect |
 |---|---|
 | `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |
-| `trk claim --next` | Take the first ready ticket that nobody holds. |
+| `trk claim --next` | Take the first visible ready ticket that nobody holds. Automatic assignment skips restricted rows. |
+| `trk claim --next --brief --as iris` | Take one ticket and receive its current brief, relevant facts and pending mail. Use a ticket number instead of `--next` for an assignment. |
 | `trk release N` | Give it back with no report. |
 | `trk claims` | Who holds what, and which leases have ended. |
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
+- `--brief` reads the brief in the claim transaction. If the brief fails, the claim rolls back. `--brief --json` returns the same fields as `trk brief N --json`, including the new revision. Previewing mail leaves it unread. For a read without a claim, use `trk brief N`.
 - Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
 - For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
 - When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.

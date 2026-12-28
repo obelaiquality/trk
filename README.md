@@ -96,7 +96,7 @@ Give each worker a name and a ticket. `trk brief 42 --as iris` shows the goal, c
 | When you need to… | Run |
 |---|---|
 | Find work that is ready | `trk q ready --limit 5` |
-| Claim the next available ticket | `trk claim --next --as iris` |
+| [Claim the next available ticket](docs/AGENT-BOARD.md#claims) and get its brief in one call | `trk claim --next --brief --as iris` |
 | Check who owns each ticket | `trk claims` |
 | Preview the worker's full messages | `trk inbox --peek --full --as iris` |
 | [Hand back a clean change](docs/AGENT-BOARD.md#hand-back-a-change-that-needs-a-release), release the claim and register a wait | Add `source=81 key="Candidate 8" then=ready` to `trk handback` |

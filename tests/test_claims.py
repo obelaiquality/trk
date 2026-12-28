@@ -271,6 +271,40 @@ class Takeover(Claiming):
 
 
 class ReadyList(Claiming):
+    def test_auto_assignment_uses_the_same_visibility_as_the_worker_queue(self):
+        for restriction, private in [('communications', dict(comms_rules='ask')), ('boundary', dict(boundary_ok=0)),
+                                     ('classification', dict(data_class='finance'))]:
+            with self.subTest(restriction=restriction):
+                protected = self.ws('Restricted', priority='P1', **private)
+                public = self.ws('Visible', priority='P2')
+                self.assertEqual(self.claim_next('w1'), public)
+                self.assertEqual(self.sql('SELECT * FROM claims WHERE ws_id=?', protected), [])
+
+    def test_a_worker_brief_never_takes_a_restricted_row(self):
+        n = self.ws('Private subject', comms_rules='Do not share')
+        status, out, err = self.cli('claim', str(n), '--brief', '--as', 'w1', '--json')
+        self.assertEqual((status, out), (1, ''))
+        self.assertNotIn('Private subject', err)
+        self.assertEqual(self.sql('SELECT * FROM claims'), [])
+        self.claim(n, 'private-holder')
+        self.assertNotIn('private-holder', self.bad('claim', str(n), '--brief', '--as', 'w1'))
+
+    def test_failed_worker_brief_leaves_the_ticket_free(self):
+        n = self.ws('Example')
+        with mock.patch('trk.reads.brief_data', side_effect=cli.TrkError('brief unavailable')):
+            self.assertIn('brief unavailable', self.bad('claim', '--next', '--brief', '--as', 'w1'))
+        self.assertEqual(self.sql('SELECT * FROM claims'), [])
+        self.assertEqual(self.claim_next('w2'), n)
+
+    def test_claim_brief_keeps_the_queue_winner_and_conflict_rules(self):
+        self.ws('Hidden candidate', priority='P1', boundary_ok=0)
+        a, b = self.ws('A', priority='P2'), self.ws('B', priority='P3')
+        result = self.many(4, 'claim', '--next', '--brief', '--json')
+        winners = [json.loads(out) for rc, out, _ in result if rc == 0]
+        self.assertEqual(sorted(row['workstream']['id'] for row in winners), [a, b])
+        self.assertEqual(len({row['claim']['holder'] for row in winners}), 2)
+        self.assertEqual([out.strip() for rc, out, _ in result if rc], ['null', 'null'])
+
     def test_a_ticket_of_another_agent_is_not_ready(self):
         a, b = self.ws('A'), self.ws('B')
         self.claim(a)
