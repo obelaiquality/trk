@@ -308,6 +308,10 @@ def brief_data(db, wid, item_id=None, reader=None):
         own = reader and claim and claim['live'] and reader == claim['holder']
         actor = ' --actor ' + reader if own else ''
         guard = ' --if-event ' + d['revision'] if own and not it else ''
+        if d.get('lessons'):
+            fact = 'f%d' % d['lessons'][0]['fact'] if len(d['lessons']) == 1 else 'fID'
+            d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>"%s' % (
+                run, wid, fact, ' --as ' + reader if own else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + actor]
         if d.get('unapplied_decision'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
@@ -369,9 +373,11 @@ def print_worker_brief(d):
                 if f['id'] in lessons:
                     seen = lessons[f['id']]
                     last = ' · %s %s' % (seen['ref'], seen['last']) if seen['last'] else ''
-                    print('    Evidence  %s%s' % (C.safe(seen['proof']), last))
+                    source = ' from #%d' % seen['source'] if seen.get('source') else ''
+                    print('    Evidence%s  %s%s' % (source, C.safe(seen['proof']), last))
             if lessons and w:
-                print('  Record a result with %s lesson %d fID applied|contradicted|unclear proof="..."' % (C.run_cmd(), w['id']))
+                print('  After testing, choose applied, contradicted or unclear.')
+                print('  ' + d['lesson_command'])
         elif w:
             print('facts: none is clearly about this. To search: %s' % d['search_facts'])
         if d.get('notes'):

@@ -43,6 +43,8 @@ Saving a fact writes one row and no event. A replaced or retired fact leaves the
 
 Use this optional command after you test a current `learned` fact. Give the target workstream, the exact fact ID and a short reference to the result.
 
+Link the fact to the source task with `ws=` when you save it. For example, a camera comparison belongs to the task that supplied the pictures. Another artist can find it with two relevant terms in the new task's title or goal. The worker brief identifies the source, its evidence and a contrary result if there is one. Test the new scene independently before recording a result. Keep unverified guesses out of the evidence.
+
 ```
 trk lesson 42 f12 applied proof="Replay 7 created one order after two retries" --as tester
 trk lesson 57 f12 contradicted proof="Replay 8 created two orders"
