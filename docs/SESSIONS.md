@@ -96,7 +96,19 @@ On eligible tickets, **Conversation history** in the overview shows up to five l
 
 For an indexer, `--anchors --json` gives `trk.trace-anchors/1` with an `events` list. Each entry has `ticket`, `event`, the board's UTC timestamp `ts` and a SHA-256 digest `anchor` of the exact event. Copy the ticket, event and anchor into a link only when you have evidence for that dialogue range. A timestamp alone cannot establish a match.
 
-Set `TRK_TRACE_RECEIPT=1` to identify the event from a successful text write. Use `event`, `set`, `done` or `check` with a workstream number as the first argument. After commit, the last line of standard output gives `trk.trace-receipt/1 TICKET EVENT ANCHOR`. Both numbers are decimal. Match all three values against the visible board anchors. The number after `ok check` identifies a check in a separate table.
+Set `TRK_TRACE_RECEIPT=1` on a single `event`, `set`, `done` or `check` write with the workstream number first. After commit, the final line gives `trk.trace-receipt/2 TICKET EVENT DIGEST`. Both numbers are decimal. `ok check` gives a separate check number.
+
+To verify the digest, look up the exact ticket and event in a fresh `--anchors --json` export. Use the argument array as dispatched to TRK, starting with the verb. Preserve option order, argument boundaries and whitespace inside quoted values. A wrapper may consume its own options before dispatch.
+
+```python
+import hashlib, json
+
+raw = json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+data = b"trk.trace-receipt/2\0" + bytes.fromhex(anchor) + hashlib.sha256(raw).digest()
+expected = hashlib.sha256(data).hexdigest()
+```
+
+Verify privately. Keep arguments and intermediate hashes out of logs. A mismatch, ambiguous invocation or version 1 marker cannot confirm a link. A match detects a copied marker beside different arguments. It cannot establish transcript authorship.
 
 TRK omits the receipt for restricted work, unchanged assignments, item operations, writes with several events and failed commands. Treat a missing receipt as unknown. Never select the latest event as a substitute. The option does not change JSON output or record a conversation.
 

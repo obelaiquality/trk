@@ -37,10 +37,17 @@ def anchor(row):
 
 
 class Receipt:
-    """Keep the exact event inside the transaction. Recheck visibility after commit."""
-    def __init__(self, ticket):
+    """Bind the dispatched arguments to the event that remains visible after commit."""
+    def __init__(self, ticket, argv):
         self.ticket = ticket
         self.saved = []
+        # Keep argument boundaries, Unicode and option order without retaining the command.
+        self.argv_hash = None
+        try:
+            encoded = json.dumps(argv, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            self.argv_hash = hashlib.sha256(encoded).digest()
+        except (TypeError, UnicodeError):
+            pass  # An unrepresentable command cannot supply a receipt.
 
     def visible(self, db):
         return db.execute('SELECT 1 FROM workstreams w WHERE w.id=? AND ' + C.SHARE_SQL, (self.ticket,)).fetchone()
@@ -53,12 +60,13 @@ class Receipt:
         self.saved.append((db, self.read(db, eid)))
 
     def emit(self):
-        if len(self.saved) != 1:
+        if self.argv_hash is None or len(self.saved) != 1:
             return
         db, row = self.saved[0]
         try:
             if row and not db.in_transaction and self.read(db, row['event']) == row:
-                print('trk.trace-receipt/1 {ticket} {event} {anchor}'.format(**row))
+                data = b'trk.trace-receipt/2\0' + bytes.fromhex(row['anchor']) + self.argv_hash
+                print('trk.trace-receipt/2', self.ticket, row['event'], hashlib.sha256(data).hexdigest())
         except sqlite3.Error:
             pass  # An unavailable receipt cannot undo a successful write.
 

@@ -6570,7 +6570,7 @@ def main(argv=None):
             if (name in ('event', 'set', 'done', 'check') and rest and is_id(rest[0]) and '--json' not in rest
                     and os.environ.get('TRK_TRACE_RECEIPT') == '1'):
                 from trk.trace import Receipt
-                receipt = Receipt(int(rest[0]))
+                receipt = Receipt(int(rest[0]), argv)
                 fn(rest, receipt=receipt)
                 receipt.emit()
             else:

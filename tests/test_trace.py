@@ -1,4 +1,5 @@
 """Trace lookups on temporary boards. No real archives, providers or transcripts."""
+import hashlib
 import json
 import os
 import sqlite3
@@ -16,11 +17,29 @@ class WriteReceipts(Base):
         self.addCleanup(env.stop)
         self.w = str(self.ws())
 
-    def confirmed(self, output, event):
+    def confirmed(self, output, event, verb, *args):
         anchors = json.loads(self.ok('trace', '--anchors', '--json'))['events']
         anchor, = [r['anchor'] for r in anchors if r['event'] == event and r['ticket'] == int(self.w)]
-        self.assertEqual(output.splitlines()[-1], 'trk.trace-receipt/1 %s %d %s' % (self.w, event, anchor))
-        self.assertEqual(output.count('trk.trace-receipt/1'), 1)
+        raw = json.dumps([verb, self.w, *args], ensure_ascii=False, separators=(',', ':')).encode()
+        digest = hashlib.sha256(b'trk.trace-receipt/2\0' + bytes.fromhex(anchor) + hashlib.sha256(raw).digest())
+        self.assertEqual(output.splitlines()[-1], 'trk.trace-receipt/2 %s %d %s' % (self.w, event, digest.hexdigest()))
+        self.assertEqual(output.count('trk.trace-receipt/'), 1)
+        self.assertNotIn(anchor, output)
+        return anchor
+
+    def test_same_event_text_different_argument_boundaries(self):
+        other = str(Path(self.tmp) / 'other.db')
+        db = sqlite3.connect(other)
+        self.addCleanup(db.close)
+        self.d.backup(db)
+        with patch.object(cli, 'now_ts', return_value='2026-12-10T09:00:00Z'):
+            first = self.ok('event', self.w, '白猫 gate')
+            with patch.object(cli, 'DB', other):
+                second = self.ok('event', self.w, '白猫', 'gate')
+                self.assertNotEqual(first, second)
+                anchor = self.confirmed(second, 1, 'event', '白猫', 'gate')
+        self.assertEqual(anchor, self.confirmed(first, 1, 'event', '白猫 gate'))
+        self.assertNotIn('白猫', first + second)
 
     def test_direct_writes_use_the_committed_event_not_the_check_number(self):
         for verb, fields in (('event', ['one note']), ('set', ['priority=P1']), ('set', ['next_step+=one line']),
@@ -30,7 +49,7 @@ class WriteReceipts(Base):
                 before = {r[0] for r in self.d.execute('SELECT id FROM events')}
                 out = self.ok(verb, self.w, *fields)
                 event, = {r[0] for r in self.d.execute('SELECT id FROM events')} - before
-                self.confirmed(out, event)
+                self.confirmed(out, event, verb, *fields)
 
     def test_other_writer_after_commit_cannot_steal_the_ref(self):
         def interleave(db):
@@ -39,7 +58,7 @@ class WriteReceipts(Base):
             out = self.ok('set', self.w, 'priority=P1')
         first, second = self.d.execute('SELECT id,text FROM events ORDER BY id')
         self.assertEqual(second['text'], 'another writer')
-        self.confirmed(out, first['id'])
+        self.confirmed(out, first['id'], 'set', 'priority=P1')
 
     def test_same_ticket_event_and_timestamp_on_another_board(self):
         other = str(Path(self.tmp) / 'other.db')
@@ -48,10 +67,10 @@ class WriteReceipts(Base):
         self.d.backup(db)
         with patch.object(cli, 'now_ts', return_value='2026-12-10T09:00:00Z'):
             first = self.ok('event', self.w, 'checked')
-            self.confirmed(first, 1)
+            self.confirmed(first, 1, 'event', 'checked')
             with patch.object(cli, 'DB', other):
                 second = self.ok('event', self.w, 'deferred')
-                self.confirmed(second, 1)
+                self.confirmed(second, 1, 'event', 'deferred')
         self.assertEqual(first.split()[:-1], second.split()[:-1])
         self.assertNotEqual(first.split()[-1], second.split()[-1])
 
@@ -94,7 +113,7 @@ class WriteReceipts(Base):
         self.ok('check', self.w, 'plan', 'state=done', 'via=test', 'source=tracker', 'kind=work_item')
         done = self.ok('done', self.w, 'verified')
         self.assertIn('1 item is still open', done)
-        self.confirmed(done, 2)
+        self.confirmed(done, 2, 'done', 'verified')
         with patch.dict(cli.config(), done_needs_proof=True):
             out = self.ok('check', self.w, 'plan', 'state=open', 'via=test')
         self.assertEqual(self.d.execute('SELECT count(*) FROM events').fetchone()[0], 4)
