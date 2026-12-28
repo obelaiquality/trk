@@ -4720,6 +4720,8 @@ def sweep(db, mode):
             allowed = {r[0] for r in db.execute(
                 'SELECT w.id FROM workstreams w WHERE w.id IN (' + marks + ') AND ' + SHARE_SQL, tuple(keys))}
         visible = {k: [i for i in ids if type(i) is int and i in allowed] for k, ids in groups.items()}
+        from trk import wait_review
+        wait_review.filter_saved(db, visible)
         if visible != groups or report.get('day') != today() or report.get('event') != watermark():
             report['stale'] = True
         report['review'] = {k: ids for k, ids in visible.items() if ids}

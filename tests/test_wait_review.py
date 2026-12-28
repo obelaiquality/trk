@@ -1,14 +1,105 @@
 """Exact wait evidence on a temporary board."""
 import json
+from unittest.mock import patch
 
-from tests.test_today_lint import Base
+from tests.test_today_lint import Base, cli
+from trk import wait_review
 from trk.wait_review import review
 
 
 class WaitReview(Base):
+    def read(self, *words):
+        return json.loads(self.ok(*words, '--json'))
+
+    def register(self):
+        source = self.ws('Release', next_step='Publish')
+        target = self.ws('Verify')
+        self.ok('wait', str(target), 'source=%d' % source, 'key=Package', 'ref=rev1',
+                'then=ready', 'next=Check the copy', '--as', 'worker')
+        return source, target
+
+    def test_wait_change_agrees_with_delivery_preview_and_preserves_the_hold(self):
+        for axis in ('note', 'late handback', 'claim-release'):
+            with self.subTest(axis=axis):
+                source, target = self.register()
+                n = str(target)
+                if axis == 'note':
+                    self.ok('event', n, 'A new failure')
+                elif axis == 'late handback':
+                    self.ok('handback', n, 'head=none', 'proved=new test', 'red=failed', 'lead=inspect', '--as', 'second')
+                else:
+                    self.ok('claim', n, '--as', 'second')
+                    self.ok('release', n, '--as', 'second')
+                before = list(self.d.iterdump())
+                preview = self.read('deliver', str(source), 'key=Package', 'refs=rev1')
+                changed = axis != 'claim-release'
+                self.assertEqual(preview['eligible'], [] if changed else [target])
+                state = preview['pending'][0]['reason'] if changed else 'awaiting receipt'
+                for ticket in (source, target):
+                    row, = self.read('brief', str(ticket))['releases']
+                    self.assertEqual(row['state'], state)
+                    self.assertIn(state, self.ok('brief', str(ticket)))
+                self.assertEqual(target in self.read('q', 'brief').get('release_review', []), changed)
+                self.assertEqual(target in self.read('sweep')['review'].get('changed_wait', []), changed)
+                self.assertEqual(list(self.d.iterdump()), before)
+
+    def test_last_rechecks_saved_links_when_only_the_source_is_restricted(self):
+        for axis in ('source_ended', 'delivered_wait', 'changed_wait'):
+            with self.subTest(axis=axis):
+                source, target = self.register()
+                if axis == 'source_ended':
+                    self.ok('done', str(source), 'Published')
+                else:
+                    self.ok('event', str(target), 'Review another change')
+                    if axis == 'delivered_wait':
+                        self.ok('deliver', str(source), 'key=Package', 'refs=rev1', 'proof=Receipt', '--apply', '--as', 'lead')
+                saved = self.read('sweep', '--enable')
+                self.assertIn(target, saved['review'].get(axis, []))
+                self.assertIn(target, self.read('sweep', '--last')['review'][axis])
+                self.ok('set', str(source), 'boundary_ok=0')
+                before = list(self.d.iterdump())
+                with patch.object(cli, 'sweep_report', side_effect=AssertionError('unexpected full sweep')):
+                    last = self.read('sweep', '--last')
+                self.assertEqual(last['event'], saved['event'])
+                self.assertTrue(last['stale'])
+                for report in (last, self.read('sweep')):
+                    self.assertNotIn(target, report['review'].get(axis, []))
+                self.assertNotIn('releases', self.read('brief', str(target)))
+                self.assertEqual(list(self.d.iterdump()), before)
+
     def receipt(self, source, name='Build 35'):
         self.ins('events', ws_id=source, kind='delivery',
                  text=json.dumps({'key': name, 'proof': 'Package receipt'}))
+
+    def test_past_registrations_do_not_trigger_receipt_reads_in_a_brief(self):
+        source, _ = self.register()
+        self.ok('deliver', str(source), 'key=Package', 'refs=rev1', 'proof=Receipt', '--apply', '--as', 'lead')
+        with patch.object(wait_review, '_deliveries', side_effect=AssertionError('unexpected receipt lookup')):
+            self.assertNotIn('releases', self.read('brief', str(source)))
+            self.assertNotIn('release_review', self.read('q', 'brief'))
+
+    def test_last_checks_only_the_bound_source_receipts(self):
+        source, target = self.register()
+        self.ok('event', str(target), 'Recheck')
+        self.ok('deliver', str(source), 'key=Package', 'refs=rev1', 'proof=Receipt', '--apply', '--as', 'lead')
+        self.receipt(self.ws(status='done'), 'Other delivery')
+        self.read('sweep', '--enable')
+        with patch.object(wait_review, 'decode', wraps=wait_review.decode) as decoded:
+            self.assertIn(target, self.read('sweep', '--last')['review']['delivered_wait'])
+        self.assertFalse(any('Other delivery' in (call.args[0] or '') for call in decoded.call_args_list))
+
+    def test_last_rechecks_a_legacy_name_only_delivery_without_a_new_event(self):
+        source = self.ws(status='done')
+        target = self.ws(status='waiting', waiting_on='Build 35')
+        self.receipt(source)
+        saved = self.read('sweep', '--enable')
+        self.assertEqual(self.read('sweep', '--last')['review']['delivered_wait'], [target])
+        self.d.execute("UPDATE workstreams SET comms_rules='Private' WHERE id=?", (source,))
+        self.d.commit()
+        last = self.read('sweep', '--last')
+        self.assertEqual(last['event'], saved['event'])
+        self.assertTrue(last['stale'])
+        self.assertNotIn('delivered_wait', last['review'])
 
     def test_delivery_needs_the_whole_current_key(self):
         source = self.ws(status='done')

@@ -18,10 +18,11 @@ def decode(text):
         return {}
 
 
-def _deliveries(db):
+def _deliveries(db, source=None):
     # Use the kind index. Ordinary notes and item events cannot prove delivery.
-    rows = db.execute("""SELECT e.ws_id, e.text FROM events e JOIN workstreams w ON w.id=e.ws_id
-        WHERE e.kind='delivery' AND e.item_id IS NULL AND w.status<>'closed' AND """ + cli.SHARE_SQL)
+    query = """SELECT e.ws_id, e.text FROM events e JOIN workstreams w ON w.id=e.ws_id
+        WHERE e.kind='delivery' AND e.item_id IS NULL AND w.status<>'closed' AND """ + cli.SHARE_SQL
+    rows = db.execute(query) if source is None else db.execute(query + ' AND e.ws_id=?', (source,))
     delivered = {}
     for source, text in rows:
         event = decode(text)
@@ -35,15 +36,17 @@ def _deliveries(db):
 
 def links(db, ticket=None):
     """One snapshot, in queue order. Project IDs and state only, even on the source."""
-    from trk.waits import registrations
+    from trk.waits import changed, registrations
     if not db.execute("SELECT 1 FROM events WHERE kind='wait_for' LIMIT 1").fetchone():
         return
-    sources = dict(db.execute('SELECT w.id,w.status FROM workstreams w WHERE ' + cli.SHARE_SQL))
-    delivered = _deliveries(db)
+    sources = None
     for w, plan in registrations(db):
         source, n, name = plan['source'], w['id'], plan['key']
         if ticket is not None and ticket not in (source, n):
             continue
+        if sources is None:
+            sources = dict(db.execute('SELECT w.id,w.status FROM workstreams w WHERE ' + cli.SHARE_SQL))
+            delivered = _deliveries(db)
         if source not in sources or source == n or name != key(w['waiting_on']):
             continue
         state = 'awaiting receipt'
@@ -51,9 +54,66 @@ def links(db, ticket=None):
             state = 'receipt held'
         elif sources[source] in ('done', 'closed'):
             state = 'source ended'
+        elif changed(db, w, plan):
+            state = 'ticket changed'
         elif ticket is None:
             continue
         yield dict(ticket=n, source=source, binding=cli.event_ref(w['binding']), state=state)
+
+
+def _waits(db, tickets=None):
+    """One pass over current waits. When reading a saved report, recheck just the listed targets."""
+    from trk.waits import changed, valid_plan
+    delivered = {} if tickets else _deliveries(db)
+    where = "w.stage='integration'"
+    if delivered or tickets:
+        where += " OR (NOT " + cli.HIDDEN_SQL + " AND w.waiting_on<>'')"
+    args = tuple(tickets or ())
+    if args:
+        where = 'w.id IN (%s) AND (%s)' % (','.join('?' for _ in args), where)
+    rows = db.execute("""SELECT * FROM (SELECT w.*, e.id AS binding, e.text AS plan FROM workstreams w
+        LEFT JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE ws_id=w.id AND item_id IS NULL AND kind='wait_for')
+        WHERE (""" + where + ') AND ' + cli.SHARE_SQL + ') ORDER BY ' + cli.QUEUE_ORDER_SQL, args)
+    sources, receipts = {}, {}
+    for w in rows:
+        i, name, p = w['id'], key(w['waiting_on']), decode(w['plan'])
+        managed = w['stage'] == 'integration' and p.get('key') == name
+        source, ref = p.get('source'), p.get('ref')
+        bound = managed and type(source) is int and isinstance(ref, str) and ref
+        if bound and (source == i or not 0 < source < 2**63):
+            continue
+        if tickets:
+            # Only legacy name-only holds need receipts from unspecified sources.
+            scope = source if bound else None
+            if scope not in receipts:
+                receipts[scope] = _deliveries(db, scope)
+            delivered = receipts[scope]
+        held = name in delivered and (not managed or (bound and (source, ref) in delivered[name]))
+        if held and w['status'] not in ('done', 'closed'):
+            yield 'delivered_wait', i
+        if w['stage'] != 'integration':
+            continue
+        if not bound:
+            yield 'untracked_integration', i
+            continue
+        if source not in sources:
+            row = db.execute('SELECT w.status FROM workstreams w WHERE w.id=? AND ' + cli.SHARE_SQL, (source,)).fetchone()
+            sources[source] = row and row[0]
+        if sources[source] in ('done', 'closed'):
+            yield 'source_ended', i
+        elif sources[source] and not held and w['status'] == 'waiting' and valid_plan(p) and changed(db, w, p):
+            yield 'changed_wait', i
+
+
+def filter_saved(db, groups):
+    """An old target ID alone cannot prove that its source is still visible."""
+    linked = ('source_ended', 'changed_wait', 'delivered_wait')
+    tickets = {n for group in linked for n in groups.get(group, ())}
+    if tickets:
+        live = set(_waits(db, tickets))
+        for group in linked:
+            if group in groups:
+                groups[group] = [n for n in groups[group] if (group, n) in live]
 
 
 def review(db):
@@ -69,23 +129,6 @@ def review(db):
         return db.execute("SELECT " + fields + " FROM workstreams w WHERE " + cli.SHARE_SQL + " AND " + condition +
                           " ORDER BY " + cli.QUEUE_ORDER_SQL)
 
-    last = "(SELECT text FROM events WHERE ws_id=w.id AND item_id IS NULL AND kind='wait_for' ORDER BY id DESC LIMIT 1)"
-    delivered = _deliveries(db)
-    if delivered:
-        def matches():
-            active = rows('id, stage, waiting_on, ' + last, "NOT " + cli.HIDDEN_SQL + " AND waiting_on<>''")
-            for i, stage, wait, plan in active:
-                name = key(wait)
-                if name not in delivered:
-                    continue
-                p = decode(plan)
-                if stage == 'integration' and p.get('key') == name:
-                    if (type(p.get('source')) is not int or not isinstance(p.get('ref'), str)
-                            or (p['source'], p['ref']) not in delivered[name]):
-                        continue
-                yield i
-        collect('delivered_wait', matches())
-
     for field, group in [('waiting_on', 'closed_with_wait'), ('next_step', 'closed_with_next_step')]:
         closed = rows('id, ' + field, "status IN ('done','closed') AND " + field + "<>''")
         collect(group, (i for i, value in closed if value.strip()))
@@ -94,17 +137,7 @@ def review(db):
         SELECT r.ws_id FROM play_question_rows r JOIN play_questions q ON q.id=r.question_id
         JOIN playtests p ON p.id=q.play_id WHERE p.status='ready')""")
     collect('integration_with_ready_card', (i for (i,) in linked))
-    # An unregistered hold has no source to wake it. A completed or cancelled
-    # source alone proves nothing about the release or the next step.
-    ended = {i for (i,) in rows('id', "status IN ('done','closed')")}
-    for i, name, plan in rows('id, waiting_on, ' + last, "stage='integration'"):
-        p = decode(plan)
-        group = None
-        if (p.get('key') != key(name) or type(p.get('source')) is not int
-                or not isinstance(p.get('ref'), str) or not p['ref']):
-            group = 'untracked_integration'
-        elif p['source'] in ended:
-            group = 'source_ended'
-        if group and len(findings.setdefault(group, [])) < 20:
+    for group, i in _waits(db):
+        if len(findings.setdefault(group, [])) < 20:
             findings[group].append(i)
     return findings

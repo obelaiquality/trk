@@ -137,6 +137,13 @@ def cmd_wait(args):
     print('%s #%d waits for %s from #%d, then %s' % (out['event'], n, f['key'], out['source'], f['then']))
 
 
+def valid_plan(p):
+    return (isinstance(p.get('key'), str) and p['key'] and type(p.get('source')) is int
+            and isinstance(p.get('ref'), str) and REF.fullmatch(p['ref'])
+            and p.get('then') in ('ready', 'playtest', 'decision')
+            and (p.get('on') is None if p['then'] == 'ready' else isinstance(p.get('on'), str) and p['on'].strip()))
+
+
 def registrations(db):
     """Only the last registration on a ticket can advance. A note can never be one."""
     rows = db.execute("""SELECT * FROM (SELECT w.*, e.text AS plan, e.id AS binding FROM workstreams w
@@ -146,10 +153,7 @@ def registrations(db):
         if not visible(w):
             continue
         p = decode(w['plan'])
-        if (isinstance(p.get('key'), str) and p['key'] and type(p.get('source')) is int
-                and isinstance(p.get('ref'), str) and REF.fullmatch(p['ref'])
-                and p.get('then') in ('ready', 'playtest', 'decision')
-                and (p.get('on') is None if p['then'] == 'ready' else isinstance(p.get('on'), str) and p['on'].strip())):
+        if valid_plan(p):
             yield w, p
 
 
