@@ -6,7 +6,9 @@ the ticket, whoever writes. trk makes and removes no folder and runs no command 
 import os
 import re
 import shlex
+import stat
 import subprocess
+from contextlib import closing, contextmanager, nullcontext
 
 from trk import cli as C
 from trk import who as W
@@ -15,7 +17,8 @@ GIT_S = 5  # seconds for one git read
 SHOWN = ('path', 'ws_id', 'repo', 'branch', 'base', 'head', 'state', 'reason', 'into', 'how', 'origin', 'holder', 'created_at', 'updated_at', 'removed_at')
 USAGE = ('usage: trk wt [N] [--state open|kept|removed] [--json]\n'
          '       trk wt add N PATH [--repo R] [--branch B] [--base SHA] [--how made|seen] [--as NAME]\n'
-         '       trk wt keep PATH "why" | landed PATH into=REF how=".." | removed PATH | scan REPO [--json]')
+         '       trk wt keep PATH "why" | landed PATH into=REF how=".." | removed PATH | scan REPO [--json]\n'
+         '       trk wt review [ROOT --marker BASENAME] [--json]')
 
 
 # ---------------------------------------------------------------- git, read only
@@ -246,10 +249,139 @@ def scan(pos, opts):
     print('%d worktrees with no ticket%s' % (len(out), '; to record one: trk wt add N PATH' if out else ''))
 
 
+@contextmanager
+def directory(path, parent=None):
+    """Open each component relative to an existing descriptor. Never follow a replaced link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(os.sep, flags) if parent is None else os.dup(parent)
+    try:
+        for part in path.split(os.sep):
+            if part:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def folder_status(path, parent, marker):
+    if not os.path.isabs(path):
+        return 'unchecked'
+    try:
+        with directory(os.path.basename(path) if parent is not None else path, parent) as fd:
+            if marker:
+                try:
+                    if not stat.S_ISREG(os.stat(marker, dir_fd=fd, follow_symlinks=False).st_mode):
+                        return 'no_marker'
+                except FileNotFoundError:
+                    return 'no_marker'
+            return 'present'
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return 'unchecked'
+
+
+def same_folder(path, other):
+    """Case or Unicode variants can be one folder or two. Verify before grouping."""
+    try:
+        with directory(path) as a, directory(other) as b:
+            return os.path.sameopenfile(a, b)
+    except OSError:
+        return False
+
+
+def review(args):
+    """Join the board once, then compare direct children of an optional local folder."""
+    from pathlib import PurePath
+    from trk import claims
+    from unicodedata import normalize
+    pos, opts = C.parse(args, vals=('marker',), bools=('json',))
+    marker = opts.get('marker')
+    if pos or marker is not None:
+        if (len(pos) != 1 or not pos[0] or not marker or marker in ('.', '..')
+                or os.path.basename(marker) != marker or W.harmless(marker) != marker):
+            raise C.UsageError(USAGE)
+    if not hasattr(os, 'O_NOFOLLOW') or os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd:
+        raise C.TrkError('wt review needs support for opening local directories without following links')
+    root = os.path.abspath(os.path.expanduser(pos[0])) if pos else None
+    sql = """SELECT t.path,t.ws_id,t.state,t.landed_into,w.status,c.holder,h.last,(%s) AS visible
+             FROM worktrees t LEFT JOIN workstreams w ON w.id=t.ws_id
+             LEFT JOIN (SELECT ws_id,holder FROM claims WHERE %s) c ON c.ws_id=t.ws_id
+             LEFT JOIN (SELECT ws_id,max(id) AS last FROM events WHERE kind='handback' AND item_id IS NULL
+                        GROUP BY ws_id) h ON h.ws_id=t.ws_id ORDER BY t.ws_id""" % (C.SHARE_SQL, claims.LIVE)
+    records, hidden = [], set()
+
+    def key(path):
+        return normalize('NFC', path.lstrip(os.sep)).casefold()
+
+    def restricted(path):
+        # A child path also names every parent. Suppress aliases on case-insensitive disks.
+        p = PurePath(path)
+        return any(key(str(folder)) in hidden for folder in (p, *p.parents))
+
+    with closing(C.connect(readonly=True)) as db:
+        for r in db.execute(sql, (C.now_ts(),)):
+            path = os.path.normpath(r['path'])
+            if not r['visible']:
+                hidden.add(key(path))
+            elif not root or key(os.path.dirname(path)) == key(root):
+                ticket = dict(ws_id=r['ws_id'], status=r['status'], state=r['state'], claim=r['holder'],
+                              landed=bool(r['landed_into']), handback=r['last'] and C.event_ref(r['last']))
+                records.append((path, ticket))
+    out = []
+    try:
+        with directory(root) if root and not restricted(root) else nullcontext() as fd:
+            groups = {} if fd is None else {os.path.join(root, name): [] for name in os.listdir(fd)}
+            variants = {key(path): path for path in groups}
+            for path, ticket in records:
+                if hidden and restricted(path):
+                    continue
+                if fd is not None:
+                    base, name = os.path.split(path)
+                    if base != root and not same_folder(base, root):
+                        continue
+                    path = os.path.join(root, name)
+                match = variants.setdefault(key(path), path)
+                if path != match and same_folder(path, match):
+                    path = match
+                groups.setdefault(path, []).append(ticket)
+            for path, tickets in sorted(groups.items()):
+                if hidden and restricted(path):
+                    continue
+                finding = folder_status(path, fd, marker)
+                if not any(t['state'] != 'removed' for t in tickets):
+                    if finding != 'present':
+                        continue
+                    finding = 'returned' if tickets else 'unregistered'
+                out.append(dict(path=path, finding=finding, tickets=tickets))
+    except OSError:
+        raise C.TrkError('use a readable local root with no symbolic links')
+    if opts.get('json'):
+        return C.jprint(out)
+    for row in out:
+        labels = []
+        for t in row['tickets']:
+            label = '#%(ws_id)d %(status)s %(state)s' % t
+            if t['claim']:
+                label += ' held by ' + C.safe(t['claim'])
+            if t['landed']:
+                label += ' landing recorded'
+            if t['handback']:
+                label += ' hand-back ' + t['handback']
+            labels.append(label)
+        print('%s  %s  %s' % (row['finding'], C.safe(row['path']), ', '.join(labels)))
+    print('%d paths, %d ticket records, %d unregistered. Work not checked. No changes.' %
+          (len(out), sum(len(r['tickets']) for r in out), sum(not r['tickets'] for r in out)))
+
+
 COMMANDS = {'add': add, 'keep': keep, 'landed': landed, 'removed': removed, 'scan': scan}
 
 
 def cmd_wt(args):
+    if args[:1] == ['review']:
+        return review(args[1:])
     pos, opts = C.parse(args, vals=('repo', 'branch', 'base', 'how', 'as', 'state'), bools=('json',))
     if pos and pos[0] in COMMANDS:
         return COMMANDS[pos[0]](pos[1:], opts)

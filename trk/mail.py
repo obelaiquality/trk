@@ -13,6 +13,7 @@ from trk.claims import claim_of
 MAX = 4000
 SHORT = 140  # characters of a message on its line
 PAGE = 50    # messages of one look; the next look goes on after them
+PREVIEW = 3  # pending messages in a worker brief
 USAGE = 'usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek] [--full] [--json] | trk inbox ID [ID ...]'
 
 
@@ -48,16 +49,23 @@ def cmd_tell(args):
     print('ok %s to %s%s' % (C.event_ref(eid), to, more))
 
 
-def new_for(db, who):
-    """The events that who has not read, oldest first, at most PAGE."""
+def new_for(db, who, *, brief_for=None):
+    """The next page, oldest first. A brief can reorder pending mail because it never moves a cursor."""
     to = '@%s: ' % who
-    return db.execute(
-        "SELECT * FROM (SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='tell' AND e.ws_id IS NULL "
+    # An address is a whole line. LIKE would also give a hand-back to a name that differs only in case.
+    pending = (
+        "SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='tell' AND e.ws_id IS NULL "
         " AND e.id>? AND substr(e.text,1,?)=? "
         "UNION ALL SELECT e.*, w.title FROM claims c JOIN events e ON e.ws_id=c.ws_id JOIN workstreams w ON w.id=e.ws_id "
         " WHERE c.holder=? AND c.ended_at IS NULL AND e.kind='tell' AND e.id>c.mail_seen AND e.actor<>? "
-        "UNION ALL " + H.SELECT + " AND e.id>? AND ('\n'||e.text||'\n' LIKE ? ESCAPE '\\' OR (?=? AND '\n'||e.text NOT LIKE '%\nto: %'))) ORDER BY id LIMIT ?",
-        (H.seen(db, who, 'mail'), len(to), to, who, who, H.seen(db, who, 'handbacks'), '%\nto: ' + C.like_escape(who) + '\n%', who, W.LEAD, PAGE)).fetchall()
+        "UNION ALL " + H.SELECT + " AND e.id>? AND (instr('\n'||e.text||'\n', ?) OR (?=? AND NOT instr('\n'||e.text, '\nto: ')))")
+    params = (H.seen(db, who, 'mail'), len(to), to, who, who, H.seen(db, who, 'handbacks'), '\nto: ' + who + '\n', who, W.LEAD)
+    if brief_for is None:
+        return db.execute(pending + ' ORDER BY id LIMIT ?', params + (PAGE,)).fetchall()
+    # Filter and rank before the limit. A long backlog on other tickets must not hide this ticket's mail.
+    return db.execute("SELECT p.* FROM (" + pending + ") p LEFT JOIN workstreams w ON w.id=p.ws_id "
+                      "WHERE p.ws_id IS NULL OR (NOT " + C.HIDDEN_SQL + " AND " + C.SHARE_SQL + ") "
+                      "ORDER BY p.ws_id IS ? DESC, p.id DESC LIMIT ?", params + (brief_for, PREVIEW + 1)).fetchall()
 
 
 def mark(db, who, rows):
@@ -72,6 +80,26 @@ def mark(db, who, rows):
 
 def body(e):
     return e['text'].split(': ', 1)[1] if e['kind'] == 'tell' and e['ws_id'] is None else e['text']
+
+
+def preview(db, who, wid, run):
+    """Read-only. Fetch by id because the first inbox page may not include the selected messages."""
+    rows = new_for(db, who, brief_for=wid)
+    if not rows:
+        return None
+    messages = []
+    for e in rows[:PREVIEW]:
+        if e['kind'] == 'handback':
+            f = H.read_text(e['text'])
+            text = 'red: %s, lead: %s' % (W.line(f['red'], 50), W.line(f['lead'], 76))
+        else:
+            text = W.line(body(e), SHORT)
+        messages.append({'id': e['id'], 'ref': C.event_ref(e['id']), 'kind': e['kind'], 'ws_id': e['ws_id'],
+                         'from': W.line(e['actor'], 60), 'preview': text})
+    inbox = '%s inbox --as %s' % (run, who)
+    return {'for': who, 'read_only': True, 'more': len(rows) > PREVIEW, 'mail': messages,
+            'fetch': '%s inbox %s' % (run, ' '.join(e['ref'] for e in messages)),
+            'peek': inbox + ' --peek --full', 'advance': inbox + ' --full'}
 
 
 def print_row(e, full):

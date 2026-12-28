@@ -5,6 +5,18 @@ from trk import cli
 
 
 class Sweep(Ready):
+    def test_legacy_integration_waits_surface_without_changing_any_hold_P1578(self):
+        for build in ("Preview 12", "Candidate 35"):
+            with self.subTest(build=build):
+                n = self.ws('Check the release', status='waiting', stage='integration', waiting_on=build)
+                self.ws('Ask first', status='waiting', stage='decision', waiting_on=build)
+                self.ws('Look at it', status='waiting', stage='playtest', waiting_on=build)
+                found = json.loads(self.ok('sweep', '--json'))['review']
+                self.assertIn(n, found.get('untracked_integration', []))
+                self.assertEqual([tuple(row) for row in self.d.execute(
+                    'SELECT status,stage,waiting_on FROM workstreams WHERE waiting_on=? ORDER BY id', (build,))],
+                    [('waiting', stage, build) for stage in ('integration', 'decision', 'playtest')])
+
     def test_preview_enable_and_repeat(self):
         done = self.ws('Shipped', status='done')
         live = self.ws('Investigate', waiting_on='Pat')

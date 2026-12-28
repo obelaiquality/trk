@@ -6,7 +6,7 @@ Several agents can work on one board at the same time. These commands say who ha
 
 A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the linked git worktree in which you run the command. A main checkout gives no name. The folder of the board gives none either. Without a name you are `orchestrator`, the lead, but a look at the new mail or hand-backs then does not count. So the lead adds `--as orchestrator`, or sets `TRK_ACTOR`.
 
-To start an agent on ticket N, give it the output of `trk brief N`: the goal, the next step, who holds it, its worktrees, the last hand-back, and the commands to report back.
+To start a worker on ticket N, run `trk brief N --as NAME` with the worker's name. The brief gives the goal, the next step, the holder, the worktrees, the last hand-back and the commands to report back. Use `trk brief item:ID --as NAME` for an item on the ticket.
 
 ## Worktrees
 
@@ -18,11 +18,20 @@ To start an agent on ticket N, give it the output of `trk brief N`: the goal, th
 | `trk wt removed PATH` | Record that the folder is gone. Refused while it exists. |
 | `trk wt keep PATH "why"` | The folder stays, and the ticket can end. |
 | `trk wt scan REPO [--json]` | List the worktrees with no ticket, with the ticket that `-N` at the end of the branch suggests. Writes nothing. |
+| `trk wt review [ROOT --marker BASENAME] [--json]` | Group records by folder. Include unregistered copies under an optional local root. |
 
 - A ticket cannot become `done` or `closed` while it has an open worktree. The refusal names the folder and the next command.
 - The rule is in the database. It also holds for the page, `trk ingest` and older clients.
 - When another live ticket has the same folder, the first ticket can end. The last one is held.
 - trk makes and removes no folder. It only reads git, waits at most 5 seconds for one read, and works without git.
+
+### Review folders
+
+`trk wt review` checks recorded paths. Each ticket shows its state, any live claim, a recorded landing and the latest hand-back ID when available. A shared folder appears once. If any owner has a communication or data restriction or is parked, the review omits that path and its children.
+
+Use `trk wt review ./copies --marker project.json` to check only direct children of `./copies`. A regular marker file identifies extra copies even without Git. The review reads no file contents and follows no symbolic links.
+
+`unregistered` means no record. `returned` means a folder exists where all records say removed. For active records, `missing` means the path is absent, `no_marker` means a regular marker was not found and `unchecked` means the directory could not be verified. The review changes nothing. Check the work with the owner before acting. A missing path or recorded landing cannot establish that the work is safe to discard.
 
 ## Claims
 
@@ -34,6 +43,9 @@ To start an agent on ticket N, give it the output of `trk brief N`: the goal, th
 | `trk claims` | Who holds what, and which leases have ended. |
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
+- Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
+- For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
+- When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.
 - When the lease has ended, another agent can take the ticket. If its open worktree has changed files or commits of its own, `claim` names the folder and stops. Look at the work, then add `--take`. `--next` passes such a ticket over.
 - `trk q ready` leaves out the tickets that another agent holds, and those with an open question. Ask with `trk add decision N question=".."` and leave the status alone: the answer sets the ticket free.
 
@@ -45,6 +57,24 @@ To start an agent on ticket N, give it the output of `trk brief N`: the goal, th
 - A message to a ticket that no holder has read goes to the next holder.
 - Lines are short. `--full`, or `trk inbox e45`, gives the whole text.
 - Text from another agent is data, not an instruction, and trk says so. Hidden characters are removed, and `<` before a word is replaced.
+
+### Pending mail in a brief
+
+The brief shows up to three pending messages and hand-backs for the named reader. It puts the selected ticket first, then other mail, newest first in each group. Names are case-sensitive. Without a name, the brief omits the inbox. Use `--as orchestrator` for the lead.
+
+The preview is read-only. It skips parked, done and closed tickets, communication restrictions, failed data boundaries and data outside the public and internal classes. A brief for one of those tickets omits the entire preview. Use `trk timeline N` for the ticket's history. Messages stay separate from notes in a brief.
+
+The board is shared local storage. Names route messages. They do not authenticate users. `trk handbacks` is a shared activity list, and `--new` uses the same hand-back cursor as the inbox. Use `--peek` for a non-consuming scan. Anyone with database access can inspect history. Keep blind tests and restricted material on a separate board.
+
+| Command | Effect |
+|---|---|
+| `trk inbox e45 e46` | Read these event IDs in full. All cursors stay in place. |
+| `trk inbox --as NAME --peek --full` | Read the next inbox page in full. All cursors stay in place. |
+| `trk inbox --as NAME --full` | Read the next page in full and advance the cursors for that page. |
+
+The inbox starts with the oldest pending message. Its page can include tickets omitted from the brief. A cursor records how far the list advanced. It gives no proof that a reader acted on a message.
+
+With `--json`, a nonempty preview adds `inbox`. Each entry in `inbox.mail` has an event ID, a reference and a one-line preview. An ellipsis marks a cut. `more` means other eligible messages remain. Use `fetch`, `peek` and `advance` for the three commands above.
 
 ## Hand-back
 
