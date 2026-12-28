@@ -44,8 +44,15 @@ class Worker(Board):
         item = self.ins('items', ws_id=secret, title='Private item', status='open')
         self.ok('event', str(secret), 'Not clear: Confidential')
         self.ins('decisions', ws_id=secret, status='open', question='Private decision')
+        # A restricted brief is redacted. Preparing a worker session is refused,
+        # even in preview mode. Check both output streams and the session table.
+        code, out, err = self.cli('work', str(item), '--brief')
+        self.assertEqual(code, 1)
+        self.assertEqual(out, '')
+        self.assertIn('not available to this worker', err)
+        self.assertFalse(self.sql('SELECT * FROM sessions WHERE ws_id=?', secret))
         for view in (self.ok('brief', str(secret), '--json'), self.ok('brief', 'item:%d' % item),
-                     self.ok('q', 'brief', '--json'), self.ok('work', str(item), '--brief')):
+                     self.ok('q', 'brief', '--json'), out, err):
             for term in ('Restricted', 'Do not forward', 'Private item', 'Internal report',
                          'Local only', 'Confidential', 'Private decision'):
                 self.assertNotIn(term, view)
