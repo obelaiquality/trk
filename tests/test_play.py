@@ -13,6 +13,11 @@ X = '<img src=x onerror=alert(1)>'
 
 
 class Base(T.Base):
+    def cli_db(self):
+        db = cli.connect()
+        self.addCleanup(db.close)
+        return db
+
     def config(self, **kw):
         with open(os.path.join(self.tmp, 'c.json'), 'w') as f:
             json.dump(dict({'me': 'Alex'}, **kw), f)
@@ -67,6 +72,7 @@ class Migration(Base):
             db.commit()
             db.close()
         self.d = sqlite3.connect(self.db_file)
+        self.addCleanup(self.d.close)
         self.d.row_factory = sqlite3.Row
         self.assertIn('was v13', self.ok('init'))
         self.assertIn('schema v%d' % cli.SCHEMA_VERSION, self.ok('init'))  # the second time changes nothing
@@ -102,16 +108,16 @@ class Rules(Base):
     def test_rule3_want_stays_hidden_until_done(self):
         pid, rows = self.card(want='Yes')
         q = self.qids(pid)[0]
-        self.assertNotIn('want', json.dumps(play.card_json(cli.connect(), pid)))
+        self.assertNotIn('want', json.dumps(play.card_json(self.cli_db(), pid)))
         out = self.ok('play', str(pid))
         self.assertNotIn('want', out)
         self.assertIn('want Yes', self.ok('play', str(pid), '--all'))
         self.assertNotIn('"want"', self.ok('play', str(pid), '--json'))
         self.assertIn('"want": "Yes"', self.ok('play', str(pid), '--json', '--all'))
-        self.assertNotIn('want', json.dumps(play.for_ws(cli.connect(), rows[0])))
+        self.assertNotIn('want', json.dumps(play.for_ws(self.cli_db(), rows[0])))
         self.relay(q)
         self.ok('play', 'finish', str(pid))
-        d = play.card_json(cli.connect(), pid)
+        d = play.card_json(self.cli_db(), pid)
         self.assertEqual(d['questions'][0]['want'], 'Yes')
         self.assertTrue(d['questions'][0]['answers'][0]['as_hoped'])
         self.assertIn('want Yes', self.ok('play', str(pid)))
@@ -144,7 +150,7 @@ class Rules(Base):
         self.relay(q, 'Yes', 'good', 'player=P1')
         self.relay(q, 'No', 'bad', 'player=P2')
         self.relay(q, 'No', 'on second thought no', 'player=P1')
-        d = play.card_json(cli.connect(), pid)['questions'][0]
+        d = play.card_json(self.cli_db(), pid)['questions'][0]
         self.assertEqual(d['counts'], {'No': 2})
         self.assertEqual(d['players'], 2)
         self.assertEqual(self.n('play_answers'), 3, 'the earlier answer stays stored')
@@ -155,7 +161,7 @@ class Rules(Base):
         q = self.qids(pid)[0]
         self.relay(q, 'Not sure', 'cannot tell')
         self.ok('play', 'finish', str(pid))
-        a = play.card_json(cli.connect(), pid)['questions'][0]['answers'][0]
+        a = play.card_json(self.cli_db(), pid)['questions'][0]['answers'][0]
         self.assertIsNone(a.get('as_hoped'))
 
     def test_the_same_answer_again_stores_nothing_new(self):
@@ -208,7 +214,7 @@ class Rules(Base):
         self.assertEqual(play.word(), 'Acceptance check')
         self.config(stage_profile='game')
         self.assertEqual(play.word(), 'Playtest')
-        self.assertEqual(self.ok('init') and play.api_list(cli.connect())['word'], 'Playtest')
+        self.assertEqual(self.ok('init') and play.api_list(self.cli_db())['word'], 'Playtest')
 
 
 class Finish(Base):
@@ -253,11 +259,11 @@ class Finish(Base):
         self.assertIn('done', self.ok('play'))
 
     def test_the_preview_and_the_finish_agree(self):
-        d = play.card_json(cli.connect(), self.pid)
+        d = play.card_json(self.cli_db(), self.pid)
         self.assertEqual(d['plan'], {'moves': 2, 'event_only': 2, 'open_questions': 1})
         out = self.ok('play', str(self.pid))
         self.assertIn('finish would move 2 rows, write an event on 2, and leave 1 questions open', out)
-        rep = play.tx(cli.connect(), play.do_finish, self.pid, 'tester')
+        rep = play.tx(self.cli_db(), play.do_finish, self.pid, 'tester')
         self.assertEqual((len(rep['moved']), len(rep['event_only']), rep['unanswered']), (2, 2, 1))
 
     def test_a_row_that_another_open_card_asks_about_gets_the_event_only(self):
@@ -314,46 +320,47 @@ class Reports(Base):
     def test_gaps_and_the_single_lint_line(self):
         a, b = self.row('A'), self.row('B')
         self.ws('Not waiting', status='in_progress')
-        self.assertEqual([r['id'] for r in play.gaps(cli.connect())], [a, b])
-        findings = [f for f in cli.lint_findings(cli.connect(), T.TODAY) if f['rule'] == 'play_gap']
+        self.assertEqual([r['id'] for r in play.gaps(self.cli_db())], [a, b])
+        findings = [f for f in cli.lint_findings(self.cli_db(), T.TODAY) if f['rule'] == 'play_gap']
         self.assertEqual(len(findings), 1)
         self.assertIn('2 rows wait for play', findings[0]['detail'])
         self.card(rows=[a], ready=False)  # a draft card already asks about A
-        self.assertEqual([r['id'] for r in play.gaps(cli.connect())], [b])
-        self.assertIn('1 row wait', [f for f in cli.lint_findings(cli.connect(), T.TODAY) if f['rule'] == 'play_gap'][0]['detail'])
+        self.assertEqual([r['id'] for r in play.gaps(self.cli_db())], [b])
+        self.assertIn('1 row wait', [f for f in cli.lint_findings(self.cli_db(), T.TODAY) if f['rule'] == 'play_gap'][0]['detail'])
         self.assertIn(str(b), self.ok('play', 'gaps'))
         self.assertEqual(json.loads(self.ok('play', 'gaps', '--json'))[0]['id'], b)
 
     def test_no_lint_line_when_nothing_waits(self):
-        self.assertEqual([f for f in cli.lint_findings(cli.connect(), T.TODAY) if f['rule'] == 'play_gap'], [])
+        self.assertEqual([f for f in cli.lint_findings(self.cli_db(), T.TODAY) if f['rule'] == 'play_gap'], [])
 
     def test_today_shows_a_ready_card_as_one_action(self):
         r1, r2 = self.row('A'), self.row('B')
         pid, _ = self.card(build='Build 5', rows=[r1, r2], n=3)
-        acts = cli.today_actions(cli.connect(), T.TODAY)['actions']
+        acts = cli.today_actions(self.cli_db(), T.TODAY)['actions']
         a = [x for x in acts if x['ref'] == 'play:%d' % pid][0]
         self.assertEqual((a['verb'], a['title'], a['why']), ('Check', 'Build 5', '3 questions (2 rows wait)'))
         self.config(stage_profile='game')
-        self.assertEqual([x for x in cli.today_actions(cli.connect(), T.TODAY)['actions'] if x['ref'] == 'play:%d' % pid][0]['verb'], 'Play')
+        self.assertEqual([x for x in cli.today_actions(self.cli_db(), T.TODAY)['actions'] if x['ref'] == 'play:%d' % pid][0]['verb'], 'Play')
         for q in self.qids(pid):
             self.relay(q)
-        a = [x for x in cli.today_actions(cli.connect(), T.TODAY)['actions'] if x['ref'] == 'play:%d' % pid][0]
+        a = [x for x in cli.today_actions(self.cli_db(), T.TODAY)['actions'] if x['ref'] == 'play:%d' % pid][0]
         self.assertEqual(a['verb'], 'Finish')
 
     def test_the_row_panel_data_lists_the_questions_of_a_row(self):
         pid, rows = self.card()
         q = self.qids(pid)[0]
-        self.assertEqual(cli.api_ws(cli.connect(), rows[0])['play'][0]['answer'], None)
+        self.assertEqual(cli.api_ws(self.cli_db(), rows[0])['play'][0]['answer'], None)
         self.relay(q, 'No', 'too short')
-        p = cli.api_ws(cli.connect(), rows[0])['play'][0]
+        p = cli.api_ws(self.cli_db(), rows[0])['play'][0]
         self.assertEqual((p['play_id'], p['ask'], p['answer'], p['words']), (pid, 'Question 1 fine?', 'No', 'too short'))
-        self.assertEqual(cli.api_ws(cli.connect(), self.ws('No play'))['play'], [])
+        self.assertEqual(cli.api_ws(self.cli_db(), self.ws('No play'))['play'], [])
 
     def test_the_demo_has_a_ready_card_and_a_done_card(self):
         self.d.close()
         os.remove(self.db_file)
         self.ok('demo')
         d = sqlite3.connect(self.db_file)
+        self.addCleanup(d.close)
         self.assertEqual(d.execute("SELECT status FROM playtests ORDER BY id").fetchall(), [('done',), ('ready',)])
         self.assertEqual(d.execute("SELECT count(*) FROM play_questions WHERE play_id=2").fetchone()[0], 4)
         self.assertEqual(d.execute("SELECT count(*) FROM play_answers WHERE question_id IN (SELECT id FROM play_questions WHERE play_id=2)").fetchone()[0], 0)
@@ -365,9 +372,9 @@ class Reports(Base):
         self.assertNotIn('play_gap', self.ok('lint'))
 
     def test_the_board_config_names_the_word_for_a_game(self):
-        self.assertNotIn('play_word', cli.api_board(cli.connect())['config'])
+        self.assertNotIn('play_word', cli.api_board(self.cli_db())['config'])
         self.config(stage_profile='game')
-        self.assertEqual(cli.api_board(cli.connect())['config']['play_word'], 'Playtest')
+        self.assertEqual(cli.api_board(self.cli_db())['config']['play_word'], 'Playtest')
 
 
 class Api(Base):

@@ -1,6 +1,7 @@
 """Tests for the worktrees of a ticket (docs/AGENT-BOARD.md): schema 15 and its migration, the gate, trk wt, names and the busy message.
 Temp folders, throw-away repositories and invented data only. Run: python3 -m unittest tests.test_worktrees"""
 import http.client, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, unittest
+from contextlib import closing
 from unittest import mock
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -403,7 +404,7 @@ class Busy(Board):
     def test_a_locked_board_says_run_it_again(self):
         w = self.ws('A')
         self.assertGreaterEqual(cli.BUSY_S, 15)
-        with cli.connect() as db:
+        with closing(cli.connect()) as db:
             self.assertEqual(db.execute('PRAGMA busy_timeout').fetchone()[0], cli.BUSY_S * 1000)
         self.d.execute('BEGIN IMMEDIATE')
         try:

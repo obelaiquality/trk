@@ -1,6 +1,7 @@
 """Tests for facts: schema v11, `trk fact`, `trk facts`, search, the crowded_part lint, the redacted export and the two GET endpoints.
 Temp folders and invented data only. Run: python3 -m unittest tests.test_facts"""
 import http.client, json, os, socket, sqlite3, sys, threading, unittest
+from contextlib import closing
 from unittest import mock
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -232,6 +233,7 @@ class Migration(Base):
             db.commit()
             db.close()
         self.d = sqlite3.connect(self.db_file)
+        self.addCleanup(self.d.close)
         self.d.row_factory = sqlite3.Row
 
     def snapshot(self):
@@ -297,10 +299,8 @@ class Search(Base):
             code, out, err = self.cli('search', q, '--json')
             self.assertEqual(code, 0, (q, err))
             json.loads(out)
-            self.assertIsInstance(cli.do_search(self.cli_db(), q), list)
-
-    def cli_db(self):
-        return cli.connect()
+            with closing(cli.connect()) as db:
+                self.assertIsInstance(cli.do_search(db, q), list)
 
     def test_a_board_without_facts_loses_no_result(self):
         self.ws('Billing revamp plan')
@@ -309,6 +309,7 @@ class Search(Base):
         self.item(1, 'Billing check')
         qs = ('billing', 'billing plan', 'plan', 'bill*', 'wording billing', 'zzz')
         db = cli.connect()
+        self.addCleanup(db.close)
         for q in qs:
             old = {(r['kind'], r['ref']) for r in db.execute(
                 "SELECT kind, ref FROM search WHERE search MATCH ? ORDER BY rank LIMIT 30", (cli.fts_query(q),))}
