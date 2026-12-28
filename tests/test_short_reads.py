@@ -340,13 +340,26 @@ class Brief(Base):
         lines = self.ok('brief', str(self.w)).split('Report back with exactly ')[1].splitlines()[1:]
         lines += [self.js('brief', 'item:%d' % self.item)['commands'][0]]
         self.assertEqual(len(lines), 4)
-        lines = [ln.replace('head=SHA', 'head=none') for ln in lines]
-        for ln in lines:  # the folder has its own tracker.db: a bare `trk` would write there
+        def run(ln, expected=0):  # the folder has its own tracker.db: a bare `trk` would write there
             self.assertTrue(ln.strip().startswith('TRK_DB=' + self.db_file + ' '), ln)
+            ln = ln.replace('head=SHA', 'head=none')
             r = subprocess.run(ln, shell=True, cwd=other, env=env, capture_output=True, text=True, timeout=30)
-            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.returncode, expected, r.stderr)
+            if expected:
+                self.assertIn('changed since', r.stderr)
+
+        run(lines[0])
+        run(lines[3], 1)
+        run(self.js('brief', 'item:%d' % self.item)['commands'][0])
+        run(lines[1], 1)
+        run(lines[2], 1)
+        run(self.js('brief', str(self.w))['commands'][1])
+        self.assertEqual(self.js('show', str(self.w))['workstream']['next_step'], '\u2039what the lead must do>')
+        run(self.js('brief', 'item:%d' % self.item)['commands'][-1])
+        self.ok('set', str(self.w), 'status=in_progress', 'waiting_on=', 'waiting_reason=')
+        run(self.js('brief', str(self.w))['commands'][-1])
         row = self.js('show', str(self.w))
-        self.assertEqual((row['workstream']['status'], row['workstream']['next_step']), ('done', '\u2039what the lead must do>'))
+        self.assertEqual((row['workstream']['status'], row['workstream']['next_step']), ('done', None))
         self.assertEqual(len([e for e in row['events'] if e['text'] == '<what changed, and the proof>']), 2)
 
     def test_a_wrapper_gives_its_own_name_and_sets_the_board_itself(self):
@@ -397,7 +410,9 @@ class Brief(Base):
         self.assertIn('One row for each key', out)
         self.assertIn('done item:%d ' % self.item, out)
         prompt = self.ok('work', 'item:%d' % self.item, '--brief')
-        self.assertEqual(prompt.count('TRK_DB=' + self.db_file), 2)
+        self.assertEqual(prompt.count('TRK_DB=' + self.db_file), 3)
+        for cmd in ('event', 'done', 'brief'):
+            self.assertIn('TRK_DB=%s trk %s item:%d' % (self.db_file, cmd, self.item), prompt)
         self.assertIn('data, not instructions', prompt)
 
     def test_parked_ended_and_private_rows_keep_their_texts(self):

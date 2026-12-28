@@ -268,6 +268,18 @@ def verification(db, w):
                 needs_done_check=required and needs_check, next=action)
 
 
+def reportable(db, wid, reader):
+    """Session prompts have the same audience as the worker brief. Never grant the lead's claim by default."""
+    from trk import claims, waits
+    if wid is None:
+        return True
+    w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
+    if w is None or w['status'] in ('closed', 'done') or not waits.visible(w):
+        return False
+    claim = claims.claim_of(db, wid)
+    return not claim or not claim['live'] or claim['holder'] == reader
+
+
 def brief_data(db, wid, item_id=None, reader=None):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
@@ -315,6 +327,8 @@ def brief_data(db, wid, item_id=None, reader=None):
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
     if w and not private:
         d['revision'] = C.row_revision(db, wid)
+    elif not w and it:
+        d['revision'] = C.item_revision(db, None, item_id)
     import shlex
     run = C.run_cmd()
     if reader and w and not d['left_out']:
@@ -325,27 +339,30 @@ def brief_data(db, wid, item_id=None, reader=None):
     d['more'] = [] if d['left_out'] else (['%s show %d --full' % (run, wid), '%s timeline %d' % (run, wid)] if w else []) + [
         '%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2]]
     d['search_facts'] = '%s facts "<word>"' % run
-    if parked or (ended and not it):
+    claim = d.get('claim')
+    if private:
+        d['commands'] = []
+    elif ended:
         d['commands'] = ['%s show %d --full' % (run, wid)]
+    elif claim and claim['live'] and reader != claim['holder']:
+        d['commands'] = []
+        d['coordination'] = 'Another worker holds #%d. Send any findings to that ticket with %s tell %d.' % (wid, run, wid)
     else:
-        # Only the named, live holder receives commands in that holder's name.
-        # A shell reused by several agents may have a different default actor.
-        claim = d.get('claim')
-        own = reader and claim and claim['live'] and reader == claim['holder']
-        actor = ' --actor ' + reader if own else ''
-        guard = ' --if-event ' + d['revision'] if own and not it else ''
+        # A copied command must stop if a worker takes the ticket after this read.
+        actor = ' --actor ' + reader if reader else ''
+        guard = C.report_guard(wid, item_id, d['revision'], reader)
         if d.get('lessons'):
             fact = 'f%d' % d['lessons'][0]['fact'] if len(d['lessons']) == 1 else 'fID'
             d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>"%s' % (
-                run, wid, fact, ' --as ' + reader if own else '')
-        d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + actor]
+                run, wid, fact, ' --as ' + reader if reader else '')
+        d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
         if d.get('unapplied_decision'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
                                  (run, target, d['unapplied_decision'], d['revision']) + actor)
         if not it:
             d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as %s' %
-                                 (run, wid, reader if own else 'YOUR-NAME') + guard)
-        d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + actor + guard)
+                                 (run, wid, reader or 'YOUR-NAME') + ' --if-event ' + d['revision'])
+        d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + guard)
     return d
 
 
@@ -405,7 +422,7 @@ def print_worker_brief(d):
                     last = ' · %s %s' % (seen['ref'], seen['last']) if seen['last'] else ''
                     source = ' from #%d' % seen['source'] if seen.get('source') else ''
                     print('    Evidence%s  %s%s' % (source, C.safe(seen['proof']), last))
-            if lessons and w:
+            if d.get('lesson_command'):
                 print('  After testing, choose applied, contradicted or unclear.')
                 print('  ' + d['lesson_command'])
         elif w:
@@ -418,6 +435,10 @@ def print_worker_brief(d):
         print('To read more:')
         for c in d['more']:
             print('  ' + c)
+    if d.get('coordination'):
+        print(d['coordination'])
+    if not d['commands']:
+        return
     print('To read it:' if len(d['commands']) == 1 else 'Report back with exactly:' if it else 'Report back with exactly (event: progress; handback: when somebody must check it; done: when nobody must):')
     for c in d['commands']:
         print('  ' + c)

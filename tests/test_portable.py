@@ -1,5 +1,6 @@
 """Exercise the standalone skill copy and the CLI example in a temporary board."""
 from pathlib import Path
+import json
 import re
 import shlex
 import shutil
@@ -34,6 +35,27 @@ class PortableSkill(unittest.TestCase):
 
 
 class PortableExample(Base):
+    def test_worker_skill_claims_and_reads_a_brief_with_usable_guarded_commands(self):
+        page = ROOT / 'skills/trk-work/SKILL.md'
+        sample = re.search(r'```sh\n(trk claim .*?)\n```', page.read_text(encoding='utf-8'), re.S)
+        self.assertIsNotNone(sample)
+        replies = {}
+        for line in sample[1].splitlines():
+            exe, cmd, *args = shlex.split(line)
+            self.assertEqual(exe, 'trk')
+            self.assertIn(cmd, ('claim', 'inbox', 'brief'))
+            replies[cmd] = self.ok(cmd, *('1' if arg == '12' else arg for arg in args))
+        self.assertEqual(list(replies), ['claim', 'inbox', 'brief'])
+        brief = json.loads(replies['brief'])
+        self.assertEqual(brief['claim']['holder'], 'iris')
+        for line in brief['commands']:
+            self.assertIn(' iris ', line)
+            self.assertIn('--if-event ' + brief['revision'], line)
+        note, = [line for line in brief['commands'] if ' event ' in line]
+        args = shlex.split(note)
+        self.ok(*args[args.index('event'):])
+        self.assertEqual(self.q("select actor from events where ws_id=1 order by id desc limit 1")[0]['actor'], 'iris')
+
     def test_skill_records_a_first_reference(self):
         page = ROOT / 'skills/trk-work/references/review.md'
         example = next(line for line in page.read_text(encoding='utf-8').splitlines()

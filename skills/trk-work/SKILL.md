@@ -19,15 +19,19 @@ Read only the reference needed for this request.
 
 Replace example IDs, paths and facts with verified values. Read `trk show ID`. `trk facts` lists the parts: read `trk facts "PART"` before work, or `trk facts WORD` to search. If no part matches, keep sourced evidence in row events. Skip fact writes and leave configuration alone. Use `trk q ready --json` for available work and follow the project's queue. Check `trk search "TOPIC"` before adding a duplicate. Use `trk add ws "TITLE"` for a new workstream and `trk add item ID "TASK"` with its returned ID.
 
-After a result, record its source and update the row in the same pass. Keep history in events. Give the next action an owner and a date when known. Use `target_date` on workstreams and `due` on items. Use ISO dates for date fields.
+### Work with a team
+
+Use one stable name per worker. Take the assigned ticket once, read your mail, then refresh the brief before writing. For unassigned queue work, use `--next` in place of the ticket number on the claim.
 
 ```sh
-trk event 12 "Local test run passed. Review of PR-17 remains open."
-trk set 12 status=in_progress next_step="Alex to review PR-17"
-trk show 12
+trk claim 12 --brief --as iris
+trk inbox --full --as iris
+trk brief 12 --json --as iris
 ```
 
-Use `trk attach ID FILE "CAPTION"` for requested evidence. Save a decision, verified finding or discarded attempt with `trk fact add "FACT" part="PART" kind=learned proof="SOURCE"`. Choose `decided` or `dropped` when applicable. Use `replaces=ID` to correct a fact. Report results, missing evidence and next action.
+Choose one command from `commands`. Replace the example evidence and keep the worker name and `--if-event`. For `brief item:ID` keep `--parent` too. Record progress with `event`. When someone else must verify, use `handback` with the tested revision, results, remaining failures and the next action. Use `done` only after acceptance. Refresh after each write or stale result. If another worker holds the ticket, coordinate with the holder before starting.
+
+Record the source and update the next action in the same pass. Use ISO dates for `target_date` on tickets and `due` on items. Use `trk attach ID FILE "CAPTION"` for requested evidence. Save a verified finding with `trk fact add "FACT" part="PART" kind=learned proof="SOURCE"`. Choose `decided` or `dropped` when applicable. Use `replaces=ID` to correct a fact. If you tested a suggested lesson, use the brief's `lesson_command` with `applied`, `contradicted` or `unclear` and an observation. See [review](references/review.md) for delivery waits and evidence.
 
 ## Safeguards
 
