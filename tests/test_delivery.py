@@ -481,6 +481,28 @@ class Release(Board):
         self.assertEqual(self.status(self.source), 'done')
         self.assertEqual(self.sql('SELECT 1 FROM claims WHERE ws_id=?', self.source), [])
 
+    def test_recover_mail_with_or_without_past_holders_P1649(self):
+        for history in ('never claimed', 'returned to queue', 'expired claim'):
+            with self.subTest(history=history):
+                n = str(self.ws('Release'))
+                if history != 'never claimed':
+                    self.ok('claim', n, '--as', 'maker')
+                    self.ok('tell', n, 'Already read', '--as', 'reviewer')
+                    self.ok('inbox', '--as', 'maker', '--full')
+                    if history == 'returned to queue':
+                        self.ok('release', n, '--as', 'maker')
+                    else:
+                        self.d.execute("UPDATE claims SET until='2022-01-01T00:00:00Z' WHERE ws_id=?", (n,))
+                        self.d.commit()
+                self.ok('tell', n, 'Review the manifest', '--as', 'reviewer')
+                self.ok('set', n, 'status=done', 'status_reason=Already shipped')
+                self.assertIn('--finished', self.bad('deliver', n, 'key=batch', 'proof=manifest',
+                                                      'refs=abc', '--apply', '--as', 'lead'))
+                rows = json.loads(self.ok('inbox', '--finished', n, '--full', '--as', 'lead', '--json'))
+                self.assertEqual([row['text'] for row in rows['mail']], ['Review the manifest'])
+                self.assertTrue(self.deliver('--as', 'lead', source=n, key='batch', refs='abc',
+                                             proof='manifest')['receipt'])
+
     def test_finished_mail_reads_each_page_in_full_and_keeps_the_old_chain_closed(self):
         from trk import mail
         n = str(self.source)
