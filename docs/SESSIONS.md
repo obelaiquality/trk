@@ -92,7 +92,9 @@ The text view gives the event number and a selector, `provider:session:version:f
 
 The text view lists up to 30 links. The `trk.trace-links/1` JSON response gives the requested `ticket` and all matching rows in `links`. An empty list means unknown. TRK checks the event and its visibility again on each lookup. A completed ticket can supply evidence. Missing, parked or restricted tickets cannot.
 
-On eligible tickets, **Conversation history** in the overview shows up to five links and a command to copy.
+On eligible tickets, **Conversation history** shows up to five links. Its copy button adds `--if-board HEX` to the lookup. Keep that option. It checks the local database and index files used by the preview. If a different default board is active or the index changed, check the board and refresh the ticket before copying again.
+
+Pair each index with its intended board. An event can be identical in two database copies. Setting `TRK_TRACE_INDEX` trusts that pairing. The copied command checks the selected files locally and cannot verify the original project or grant access.
 
 For an indexer, `--anchors --json` gives `trk.trace-anchors/1` with an `events` list. Each entry has `ticket`, `event`, the board's UTC timestamp `ts` and a SHA-256 digest `anchor` of the exact event. Copy the ticket, event and anchor into a link only when you have evidence for that dialogue range. A timestamp alone cannot establish a match.
 

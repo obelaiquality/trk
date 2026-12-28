@@ -5416,7 +5416,7 @@ def _trace_preview(db, wid):
     """Leave session, version and anchor digests in the local CLI lookup."""
     from trk import trace
     try:
-        links = trace.links(wid, db)
+        links, context = trace.guarded_links(wid, db)
     except TrkError:
         return {}  # An unavailable index or anchor cannot block ticket detail.
     if not links:
@@ -5424,7 +5424,7 @@ def _trace_preview(db, wid):
     # Decimal text retains exact 64-bit ordinals in the browser.
     rows = [dict(provider=r['provider'], event=str(r['event']), first=str(r['first']),
                  last=str(r['last']), basis=r.get('basis', 'receipt')) for r in links[:5]]
-    return {'traces': dict(count=len(links), rows=rows)}
+    return {'traces': dict(count=len(links), rows=rows), 'trace_context': context}
 
 
 def api_ws(db, wid, *, history=True):

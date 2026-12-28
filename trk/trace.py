@@ -128,9 +128,47 @@ def record(raw, ticket):
         return row
 
 
-def indexed(ticket):
+def _index_path(board=None):
+    return os.environ.get('TRK_TRACE_INDEX', (board or C.db_path()) + '.traces.jsonl')
+
+
+def _stamp(info):
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _pairing(db):
+    """Bind to SQLite's main file, not a fresh search for the default board."""
+    selected = C.db_path()
+    index = _stamp(os.lstat(_index_path(selected)))
+    path = next((r[2] for r in db.execute('PRAGMA database_list') if r[1] == 'main'), '')
+    board = os.stat(path)
+    if 'TRK_TRACE_INDEX' not in os.environ and not os.path.samestat(board, os.stat(selected)):
+        raise ValueError
+    # Ordinary board writes change its size and times. The index is a published snapshot.
+    data = json.dumps((board.st_dev, board.st_ino, index)).encode('ascii')
+    return hashlib.sha256(data).hexdigest(), index
+
+
+def guarded_links(ticket, db=None, expected=None):
+    """Preview and copied lookup use the same pair of local files and a single index read."""
+    try:
+        if db is None:
+            db = C.connect(readonly=True)
+        context, index = _pairing(db)
+        if expected is None or expected == context:
+            rows = links(ticket, db, index=index)
+            if _pairing(db)[0] == context:
+                return rows, context
+    except (C.TrkError, sqlite3.Error, OSError, ValueError):
+        pass
+    raise C.TrkError('Cannot confirm the board or index. Refresh the ticket and copy the lookup again.')
+
+
+def indexed(ticket, index=None):
     """Skip malformed records, reject an oversized or non-regular index as a whole."""
-    path = os.environ.get('TRK_TRACE_INDEX', C.db_path() + '.traces.jsonl')
+    path = _index_path()
     links = {}
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -140,6 +178,8 @@ def indexed(ticket):
             info = os.fstat(src.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
                 return []
+            if index is not None and _stamp(info) != index:
+                raise C.TrkError('Trace index changed.')
             for i, raw in enumerate(src):
                 if i == MAX_ROWS:
                     return []
@@ -153,9 +193,9 @@ def indexed(ticket):
     return [links[key] for key in sorted(links)]
 
 
-def links(ticket, db=None):
+def links(ticket, db=None, *, index=None):
     """The board detail can reuse its connection and skip an empty lookup."""
-    candidates = indexed(ticket)
+    candidates = indexed(ticket, index)
     if db is not None and not candidates:
         return []
     live = {e['event']: e['anchor'] for e in anchors(ticket, db)}
@@ -163,14 +203,21 @@ def links(ticket, db=None):
 
 
 def cmd_trace(args):
+    expected = None
+    if '--if-board' in args:
+        i = args.index('--if-board')
+        if i + 1 == len(args) or not HASH.fullmatch(args[i + 1]):
+            raise C.UsageError('supply the complete --if-board value from the ticket')
+        expected = args[i + 1]
+        args = args[:i] + args[i + 2:]
     pos = [a for a in args if a != '--json']
     arg = pos[0] if len(pos) == 1 and len(args) <= 2 else ''
-    if arg == '--anchors' and '--json' in args:
+    if arg == '--anchors' and '--json' in args and expected is None:
         return C.jprint(dict(schema='trk.trace-anchors/1', events=anchors()))
     ticket = int(arg) if C.is_id(arg) and len(arg) <= 19 else 0
     if not positive(ticket):
-        raise C.UsageError('usage: trk trace ID [--json] | trk trace --anchors --json')
-    rows = links(ticket)
+        raise C.UsageError('usage: trk trace ID [--json] [--if-board HEX] | trk trace --anchors --json')
+    rows = links(ticket) if expected is None else guarded_links(ticket, expected=expected)[0]
     if '--json' in args:
         return C.jprint(dict(schema='trk.trace-links/1', ticket=ticket, links=rows))
     if not rows:

@@ -165,7 +165,9 @@ function conversationHistory(w, d) {
   const {count, rows} = d.traces;
   const shown = count > rows.length ? `${rows.length} of ${esc(count)}` : esc(count);
   const line = r => `<div class="li">${esc(r.provider)} · e${esc(r.event)} · messages ${esc(r.first)}–${esc(r.last)} · ${esc(r.basis)}</div>`;
-  const command = `trk trace ${w.id} --json`;
+  const guard = d.trace_context;
+  if (typeof guard !== 'string' || !/^[0-9a-f]{64}$/.test(guard)) return '';
+  const command = esc(`trk trace ${w.id} --json --if-board ${guard}`);
   return `<details class="event-preview"><summary>Conversation history · ${shown}</summary>${rows.map(line).join('')}
     <div><code class="mono" data-selectable>${command}</code> <button type="button" class="btn sm" data-act="copy" data-text="${command}" aria-label="Copy conversation history command">${icon('copy')}Copy command</button></div></details>`;
 }
