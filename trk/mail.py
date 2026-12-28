@@ -64,7 +64,7 @@ def new_for(db, who, *, brief_for=None):
         return db.execute(pending + ' ORDER BY id LIMIT ?', params + (PAGE,)).fetchall()
     # Filter and rank before the limit. A long backlog on other tickets must not hide this ticket's mail.
     return db.execute("SELECT p.* FROM (" + pending + ") p LEFT JOIN workstreams w ON w.id=p.ws_id "
-                      "WHERE p.ws_id IS NULL OR (NOT " + C.HIDDEN_SQL + " AND COALESCE(w.comms_rules,'')='') "
+                      "WHERE p.ws_id IS NULL OR (NOT " + C.HIDDEN_SQL + " AND " + C.SHARE_SQL + ") "
                       "ORDER BY p.ws_id IS ? DESC, p.id DESC LIMIT ?", params + (brief_for, PREVIEW + 1)).fetchall()
 
 

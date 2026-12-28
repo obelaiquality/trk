@@ -34,6 +34,9 @@ To start a worker on ticket N, run `trk brief N --as NAME` with the worker's nam
 | `trk claims` | Who holds what, and which leases have ended. |
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
+- Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
+- For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
+- When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.
 - When the lease has ended, another agent can take the ticket. If its open worktree has changed files or commits of its own, `claim` names the folder and stops. Look at the work, then add `--take`. `--next` passes such a ticket over.
 - `trk q ready` leaves out the tickets that another agent holds, and those with an open question. Ask with `trk add decision N question=".."` and leave the status alone: the answer sets the ticket free.
 
@@ -50,7 +53,9 @@ To start a worker on ticket N, run `trk brief N --as NAME` with the worker's nam
 
 The brief shows up to three pending messages and hand-backs for the named reader. It puts the selected ticket first, then other mail, newest first in each group. Names are case-sensitive. Without a name, the brief omits the inbox. Use `--as orchestrator` for the lead.
 
-The preview is read-only. It skips parked, done and closed tickets and tickets with `comms_rules`. A brief for one of those tickets omits the entire preview. Use `trk timeline N` for the ticket's message history. Messages stay separate from notes in a brief.
+The preview is read-only. It skips parked, done and closed tickets, communication restrictions, failed data boundaries and data outside the public and internal classes. A brief for one of those tickets omits the entire preview. Use `trk timeline N` for the ticket's history. Messages stay separate from notes in a brief.
+
+The board is shared local storage. Names route messages. They do not authenticate users. `trk handbacks` is a shared activity list, and `--new` uses the same hand-back cursor as the inbox. Use `--peek` for a non-consuming scan. Anyone with database access can inspect history. Keep blind tests and restricted material on a separate board.
 
 | Command | Effect |
 |---|---|

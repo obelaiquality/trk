@@ -119,6 +119,9 @@ CATEGORY_ICONS = ['circle', 'circle_fill', 'square', 'rsquare', 'triangle', 'dia
 # notes keys that hold settings or caches, not prose: render skips them
 SETTING_NOTES = ('legend', 'autopilot', 'prices', 'usage_cache', 'me', 'category_icons', 'last_tick', 'tick_schedule', 'autopilot.last_run', 'roa')
 HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
+# Eligibility for sharing a reference across rows. Completed work can still supply evidence.
+SHARE_DATA_SQL = "COALESCE(w.data_class,'public') IN ('public','internal') AND COALESCE(w.boundary_ok,1)=1"
+SHARE_SQL = "w.parked=0 AND w.status<>'parked' AND trim(COALESCE(w.comms_rules,''))='' AND " + SHARE_DATA_SQL
 # An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
 # Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
 QUEUE_ORDER_SQL = "COALESCE(priority,'P3'), queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
@@ -3192,7 +3195,7 @@ def work_context(db, wid):
     if not wid:
         return ''
     w = db.execute('SELECT problem, outcome, next_step FROM workstreams w WHERE id=? '
-                   "AND NOT %s AND COALESCE(comms_rules,'')=''" % HIDDEN_SQL, (wid,)).fetchone()
+                   "AND NOT %s AND %s" % (HIDDEN_SQL, SHARE_SQL), (wid,)).fetchone()
     if not w:
         return ''
     from trk import media
@@ -3254,7 +3257,8 @@ def cmd_work(args):
     actor = opts.get('actor') or default_actor()
     db = connect(readonly=preview)
     try:
-        it = db.execute('SELECT i.title, i.status, i.ws_id, w.repo FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id WHERE i.id=?',
+        it = db.execute("SELECT CASE WHEN " + SHARE_DATA_SQL + " THEN i.title ELSE '[restricted]' END AS title, "
+                        'i.status, i.ws_id, w.repo FROM items i LEFT JOIN workstreams w ON w.id=i.ws_id WHERE i.id=?',
                         (item_id,)).fetchone()
         if not it:
             raise TrkError('item %d not found' % item_id)
@@ -3605,11 +3609,19 @@ def short_names(t, f):
     return f
 
 
+def row_revision(db, wid):
+    """Latest ticket event including fields. The display note can be older."""
+    return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE ws_id=?', (wid,)).fetchone()[0])
+
+
 def cmd_set(args):
-    pos, opts = parse(args, vals=('actor', 'session'))
+    pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
     if len(pos) < 2:
         raise UsageError('usage: trk set <id|table:id> field=value ... (field+="text" adds to the end)')
     t, rid = target(pos[0])
+    expect = opts.get('if-event')
+    if expect is not None and (t != 'workstreams' or not re.fullmatch('e[0-9]{1,19}', expect)):
+        raise UsageError('use --if-event eID on a workstream, with the revision from trk brief ID --json')
     add = {}
     if any('+=' in a for a in pos[1:]):
         from trk import writes
@@ -3622,6 +3634,14 @@ def cmd_set(args):
     actor, session = get_actor(opts)
     db = connect()
     with Tx(db):
+        if expect:
+            from trk import claims
+            actual = row_revision(db, rid)
+            if expect != actual:
+                raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
+            lease = claims.claim_of(db, rid)
+            if lease and lease['live'] and lease['holder'] != actor:
+                raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
         if add:
             writes.append(db, t, rid, f, add, actor, session)
         else:
@@ -4452,32 +4472,35 @@ def cmd_spec(args):
 
 
 def sweep_report(db):
-    """P648. Only ids, no event text, file reads or global backlog mutations."""
-    live = "coalesce(parked,0)=0 and status not in ('done','closed','parked')"
+    """P648. Only ids in the report. No file reads or global backlog mutations."""
+    from trk import wait_review
+    live = SHARE_SQL + " AND w.status NOT IN ('done','closed')"
     rules = {
         'missing_next_step': ("status='in_progress' and trim(coalesce(next_step,''))=''", ()),
         'missing_wait': ("status='waiting' and trim(coalesce(waiting_on,''))=''", ()),
         'inactive_dependency': ("""id in (select d.ws_id from dependencies d join workstreams b
              on b.id=d.blocked_by_ws where b.status in ('done','closed') and coalesce(d.resolved_on,'')='')""", ()),
-        'shared_job_status': ("""status_text in (select status_text from workstreams where """ + live +
+        'shared_job_status': ("""status_text in (select status_text from workstreams w where """ + live +
             """ and (status_text like '% failed:%' or status_text like '% running')
                 group by status_text having count(*)>=3)""", ()),
     }
     review = {}
     overdue = db.execute("SELECT id FROM (" + BACKLOG_SQL + ") WHERE next_review < ? AND next_review <> '' "
+                         "AND id IN (SELECT w.id FROM workstreams w WHERE " + SHARE_SQL + ") "
                          "ORDER BY " + BACKLOG_ORDER_SQL + " LIMIT 20", (today(),))
     ids = [r[0] for r in overdue]
     if ids:
         review['overdue_review'] = ids
     order = " ORDER BY " + QUEUE_ORDER_SQL + " LIMIT 20"
     for kind, (test, args) in rules.items():
-        rows = db.execute('select id from workstreams where ' + live + ' and ' + test + order, args)
+        rows = db.execute('select id from workstreams w where ' + live + ' and ' + test + order, args)
         ids = [r[0] for r in rows]
         if ids:
             review[kind] = ids
+    review.update(wait_review.review(db))
     obsolete = db.execute("""select s.id from suggestions s join workstreams w on s.ws_id=w.id
         where s.source='tick' and s.status='open' and coalesce(s.snooze_until,'')=''
-        and w.status in ('done','closed') order by s.id limit 50""").fetchall()
+        and w.status in ('done','closed') and """ + SHARE_SQL + " order by s.id limit 50").fetchall()
     return review, [r[0] for r in obsolete]
 
 
@@ -4593,10 +4616,11 @@ def cmd_q(args):
     short = reads.Short(opts, width=60)
     db = connect()
     if pos[0] == 'brief' and opts.get('json'):
-        # One consistent snapshot, without loading events, facts or unrelated decisions.
+        # One snapshot. A named worker also sees a bounded set of inbox ids, never message text.
         try:
             db.execute('BEGIN')
-            waits = run_view(db, 'needs_me')
+            allowed = {r[0] for r in db.execute('SELECT w.id FROM workstreams w WHERE ' + SHARE_SQL)}
+            waits = [w for w in run_view(db, 'needs_me') if w['ws_id'] is None or w['ws_id'] in allowed]
             held = {w['ws_id'] for w in waits}
             decisions = []
             if held:
@@ -4605,9 +4629,19 @@ def cmd_q(args):
                 held_sql = views_sql['needs_me'][0]
                 decisions = [dict(d) for d in db.execute(
                     'SELECT ws_id, status, question, quote FROM decisions WHERE ws_id IN '
-                    '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY id', params)]
-            return jprint({'ready': run_view(db, 'ready')[:7], 'needs_me': waits,
-                           'unclear': run_view(db, 'unclear'), 'decisions': decisions})
+                    '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY id', params) if d['ws_id'] in held]
+            from trk import who
+            ready = [r for r in run_view(db, 'ready') if r['id'] in allowed][:7]
+            unclear = [u for u in run_view(db, 'unclear') if u['ws_id'] in allowed]
+            report = {'ready': ready, 'needs_me': waits, 'unclear': unclear, 'decisions': decisions}
+            actor, known = who.whoami()
+            if known and who.NAME.fullmatch(actor):
+                from trk import mail
+                rows = mail.new_for(db, actor, brief_for=ready[0]['id'] if ready else 0)
+                if rows:
+                    report['pending'] = {'for': actor, 'refs': [event_ref(r['id']) for r in rows[:mail.PREVIEW]],
+                                         'more': len(rows) > mail.PREVIEW}
+            return jprint(report)
         finally:
             db.close()
     if pos[0] == 'brief':
@@ -4668,25 +4702,42 @@ def board_export(db, redact=False):
     if not redact and db.execute("SELECT 1 FROM sqlite_master WHERE name='event_values'").fetchone():
         out['event_values'] = [dict(r) for r in db.execute('SELECT * FROM event_values')]  # private prose: not in a redacted export
     if redact:
-        drop = {w['id'] for w in out['workstreams'] if w.get('parked') == 1 or w.get('comms_rules')}
+        from trk import handback
+        allowed = {r[0] for r in db.execute('SELECT w.id FROM workstreams w WHERE ' + SHARE_SQL)}
+        drop = {w['id'] for w in out['workstreams'] if w['id'] not in allowed}
         out['workstreams'] = [w for w in out['workstreams'] if w['id'] not in drop]
+        # A hand-back also sets next_step and sometimes status_reason. Their old/new
+        # values appear in later field events even after the work has moved on.
+        copied = {}
+        for e in out['events']:
+            if e['kind'] == 'handback':
+                f = handback.read_text(e['text'] or '')
+                copied.setdefault(e['ws_id'], set()).add(f.get('next') or f.get('lead'))
         for w in out['workstreams']:
             w.pop('details', None)
+            if w['id'] in copied:
+                if w.get('next_step') in copied[w['id']]:
+                    w.pop('next_step', None)
+                if (w.get('status_reason') or '').startswith('hand-back e'):
+                    w.pop('status_reason', None)
         for t in ALL_TABLES:
             if t in ('workstreams', 'notes'):
                 continue
             if t == 'dependencies':
                 out[t] = [r for r in out[t] if r['ws_id'] not in drop and r.get('blocked_by_ws') not in drop]
-            elif t != 'sessions' or True:
+            else:
                 out[t] = [r for r in out[t] if r.get('ws_id') not in drop]
         for m in out['messages']:
             m.pop('body_path', None)
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
-        out['events'] = [r for r in out['events'] if r['kind'] not in ('handback', 'tell')]  # what agents write to each other names local paths
+        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery')
+        out['events'] = [r for r in out['events'] if r['kind'] not in private_kinds and not
+                         (r['kind'] in ('field', 'status') and r['ws_id'] in copied and
+                          any(k in (r['text'] or '') for k in ('next_step:', 'status_reason:')))]
         out['facts'] = []  # facts are private prose (text, proof, words): the redacted export has none
-        out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES]
+        out['notes'] = [r for r in out['notes'] if r['key'] not in SETTING_NOTES and not r['key'].startswith('sweep.')]
         out['sessions'] = [r for r in out['sessions'] if r.get('ws_id') is not None]
         for r in out['sessions']:
             r.pop('uuid', None)
@@ -6194,7 +6245,7 @@ help <command>: its options and values | help --all: every command | exit codes:
 read
   ls [--cat X] [--status S] [--pri P1] [--all]       live workstreams, one line each
   show <id> [<id> ...] [--brief | --full]            one or more workstreams; --brief: six short lines each
-  brief <id|item:id>                                 what a worker needs to start, and the commands to report back
+  brief <id|item:id> [--as NAME]                     worker notes, inbox preview and evidence
   q <view>                                           ready backlog needs_me due_soon waiting_on_others stale parked
                                                      unclear drafts_pending sent_no_reply approvals_pending
                                                      decisions_open commitments_open my_backlog review_rows
@@ -6217,7 +6268,7 @@ write
   fact add "<text>" part=.. kind=decided|learned|dropped proof=".."
   nudge msg:<id>                                     record that you nudged a sent message (sends nothing)
 several agents on one board (docs/AGENT-BOARD.md)
-  claim <id> | claim --next | release <id> | claims  take a ticket | give it back | who holds what
+  claim <id>|--next [--for 4h] | release <id> | claims    take a ticket | return it | who holds what
   tell <id>|@NAME "<text>" | inbox                   a message to a ticket or a name | what is new for you
   handback <id> head=SHA proved=".." red=".." lead=".." | handbacks      give a ticket back to its lead
   wt [<id>] | wt add <id> PATH | wt removed PATH     the worktrees of a ticket; an open one holds it
@@ -6226,7 +6277,7 @@ work and setup
   play [<id>] | play new | ask | answer | finish     a card of questions about one build
   ui [--open] | doctor | init                        the web page | check the setup | make or upgrade the database
 rare (help --all): demo dupes export groom history hook ingest learn link render roa route session-usage sessions spec
-                   stats sweep tick usage-sync
+                   stats sweep tick usage-sync wait deliver lesson
 options of write commands: --actor NAME, --session ID"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
@@ -6240,6 +6291,9 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'fact': lambda a: __import__('trk.facts', fromlist=['x']).cmd_fact(a),
             'facts': lambda a: __import__('trk.facts', fromlist=['x']).cmd_facts(a),
             'brief': lambda a: __import__('trk.reads', fromlist=['x']).cmd_brief(a),
+            'wait': lambda a: __import__('trk.waits', fromlist=['x']).cmd_wait(a),
+            'deliver': lambda a: __import__('trk.waits', fromlist=['x']).cmd_deliver(a),
+            'lesson': lambda a: __import__('trk.learning', fromlist=['x']).cmd_lesson(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
             'tell': lambda a: __import__('trk.mail', fromlist=['x']).cmd_tell(a),
             'inbox': lambda a: __import__('trk.mail', fromlist=['x']).cmd_inbox(a),

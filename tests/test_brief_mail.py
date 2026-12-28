@@ -81,7 +81,8 @@ class BriefMail(Mail):
     def test_hidden_sources_and_hidden_targets_do_not_share_mail(self):
         visible = self.ws()
         self.tell('@tester', 'addressed to me')
-        for fields in ({'comms_rules': 'internal'}, {'parked': 1}, {'status': 'parked'}, {'status': 'closed'}, {'status': 'done'}):
+        for fields in ({'comms_rules': 'internal'}, {'parked': 1}, {'status': 'parked'}, {'status': 'closed'},
+                       {'status': 'done'}, {'boundary_ok': 0}, {'data_class': 'finance'}):
             w = self.ws('Reserved')
             self.claim(w, 'tester')
             self.tell(w, 'hidden message')

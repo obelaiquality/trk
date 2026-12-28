@@ -91,14 +91,16 @@ trk ui --open
 
 ## Work with agents
 
-An agent that can run terminal commands can work on the same board. For a ready ticket, give it the output of `trk brief ID`. The brief includes the goal, recent notes and commands to report back.
+Give each worker a name and a ticket. `trk brief 42 --as iris` shows the goal, current claim, open worktrees, pending messages, last handoff and evidence for relevant lessons. Reading the brief leaves the inbox untouched.
 
 | When you need to… | Run |
 |---|---|
 | Find work that is ready | `trk q ready --limit 5` |
 | Claim the next available ticket | `trk claim --next --as iris` |
 | Check who owns each ticket | `trk claims` |
-| Read new messages for that worker | `trk inbox --as iris` |
+| Preview the worker's full messages | `trk inbox --peek --full --as iris` |
+| [Preview a release](docs/BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action) and see which waits it affects | `trk deliver 81 key="Candidate 8" refs=asset-73` |
+| [See where a lesson held up or failed](docs/FACTS.md#test-a-lesson-on-another-task) | `trk lesson summary f12` |
 
 Use one name per worker. The [agent board guide](docs/AGENT-BOARD.md) covers worktrees, claims and how to hand back a change with its revision, test results and open questions.
 

@@ -8,13 +8,11 @@ OUTCOMES = ('applied', 'contradicted', 'unclear')
 USAGE = ('usage: trk lesson ID FACT applied|contradicted|unclear proof=".." [--as NAME] [--json]\n'
          '       trk lesson summary [FACT] [--json]')
 # A completed task can still supply evidence. A communications or data boundary takes precedence.
-VISIBLE = """parked=0 AND status<>'parked' AND COALESCE(comms_rules,'')=''
-             AND COALESCE(data_class,'public') IN ('public','internal') AND COALESCE(boundary_ok,1)=1"""
 
 
 def visible_facts(db, rows):
     """Filter before matching, so a private source cannot influence a brief through word counts."""
-    allowed = {r[0] for r in db.execute('SELECT id FROM workstreams WHERE ' + VISIBLE)}
+    allowed = {r[0] for r in db.execute('SELECT w.id FROM workstreams w WHERE ' + C.SHARE_SQL)}
     return [f for f in rows if f['ws_id'] is None or f['ws_id'] in allowed]
 
 
@@ -27,19 +25,19 @@ def current(db, ids=None):
 
 
 def active(db, wid):
-    return db.execute("SELECT 1 FROM workstreams WHERE id=? AND status NOT IN ('done','closed') AND " + VISIBLE, (wid,)).fetchone()
+    return db.execute("SELECT 1 FROM workstreams w WHERE w.id=? AND w.status NOT IN ('done','closed') AND " + C.SHARE_SQL, (wid,)).fetchone()
 
 
 def observations(db, ids, target=None):
     """Read only the dedicated kind. A pasted note is never an observation."""
     sql = """SELECT e.id, e.ws_id, e.actor, e.text FROM events e WHERE e.kind='lesson' AND e.item_id IS NULL
-             AND e.ws_id IN (SELECT id FROM workstreams WHERE %s)""" % VISIBLE
+             AND e.ws_id IN (SELECT w.id FROM workstreams w WHERE %s)""" % C.SHARE_SQL
     if target is not None:
         sql += ' AND e.ws_id=?'
     for e in db.execute(sql + ' ORDER BY e.id DESC', (target,) if target is not None else ()):
         try:
             item = json.loads(e['text'])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(item, dict) or type(item.get('fact')) is not int or item['fact'] not in ids:
             continue
@@ -151,7 +149,7 @@ def cmd_lesson(args):
     proof = ' '.join(W.harmless(pos[3][6:]).split())
     if not proof or len(proof) > 300:
         raise C.UsageError('proof must have 1 to 300 characters. Name the test or observation.')
-    actor = W.whoami(opts.get('as'))[0]
+    actor = W.known(opts.get('as'), 'lesson')
     with closing(C.connect()) as db, C.Tx(db):
         receipt = record(db, wid, fid, pos[2], proof, actor)
     if opts.get('json'):

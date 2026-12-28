@@ -208,7 +208,8 @@ def strong_facts(db, w, item_title=''):
     words with the title and the goal. Rare is measured on this board: few facts have the word."""
     from collections import Counter
     from trk import facts
-    current = [dict(r) for r in db.execute('SELECT * FROM facts WHERE %s ORDER BY ts DESC, id DESC' % facts.CURRENT)]
+    from trk import learning
+    current = learning.visible_facts(db, [dict(r) for r in db.execute('SELECT * FROM facts WHERE %s ORDER BY ts DESC, id DESC' % facts.CURRENT)])
     has = {f['id']: roots('%s %s' % (f['text'], f['words'] or '')) for f in current}
     seen, inside = Counter(x for v in has.values() for x in v), Counter((f['part'], x) for f in current for x in has[f['id']])
     topic = [t for t in (w['title'], w['outcome'], item_title) if t]
@@ -244,19 +245,31 @@ def brief_data(db, wid, item_id=None, reader=None):
     target = 'item:%d' % item_id if it else str(wid)
     parked = w is not None and bool(w['parked'] or w['status'] == 'parked')
     ended = parked or (w is not None and w['status'] in ('done', 'closed'))
-    private = w is not None and bool((w['comms_rules'] or '').strip())
+    private = w is not None and bool((w['comms_rules'] or '').strip() or w['boundary_ok'] not in (None, 1) or
+                                     w['data_class'] not in (None, 'public', 'internal'))
     d = {'target': target, 'notice': DATA, 'item': it and {k: it[k] for k in ('id', 'title', 'status', 'priority', 'due', 'owner', 'kind')},
          'workstream': w and {k: w[k] for k in ('id', 'title', 'status', 'stage', 'priority', 'health', 'parked')},
          'left_out': 'parked' if parked else w['status'] if ended else 'comms_rules' if private else None}
+    if private:
+        d['workstream']['title'] = '[restricted]'
+        if it:
+            d['item']['title'] = '[restricted]'
+            d['item']['owner'] = None
     if w and not ended and not private:
+        from trk import learning
         few, parts = strong_facts(db, w, it['title'] if it else '')
+        lessons = learning.for_brief(db, wid, few)
+        if lessons:
+            d['lessons'] = lessons
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
-        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell') "
+        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell','lesson','wait_for','delivery') "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
+    if w and not private:
+        d['revision'] = C.row_revision(db, wid)
     import shlex
     run = C.run_cmd()
     if reader and w and not d['left_out']:
@@ -285,7 +298,7 @@ def print_worker_brief(d):
     if w:
         print('#%d %s [%s]' % (w['id'], C.safe(w['title']), state_words(w)))
     if d['left_out'] == 'comms_rules':
-        print('This row has comms_rules, so its goal, notes and facts are left out. Ask the person who gave you the work.')
+        print('This row has comms_rules or a data restriction. Its goal, notes and facts are left out. Ask the person who gave you the work.')
     elif d['left_out']:
         print('This row is %s: %s' % (d['left_out'], 'its goal and notes are left out.' if it and d['left_out'] != 'parked' else 'do not start work on it without a go.'))
     else:
@@ -315,9 +328,16 @@ def print_worker_brief(d):
             for i in d['items']:
                 print('  item:%d [%s] %s' % (i['id'], i['priority'] or '-', C.clip(i['title'], 110)))
         if d.get('facts'):
+            lessons = {r['fact']: r for r in d.get('lessons', [])}
             print('facts (%s):' % ', '.join('%s has %d' % (C.safe(p['name']), p['facts']) for p in d['parts']))
             for f in d['facts']:
                 print('  f%d %s, %s: %s' % (f['id'], C.safe(f['part']), f['kind'], C.safe(f['text'])))
+                if f['id'] in lessons:
+                    seen = lessons[f['id']]
+                    last = ' · %s %s' % (seen['ref'], seen['last']) if seen['last'] else ''
+                    print('    Evidence  %s%s' % (C.safe(seen['proof']), last))
+            if lessons and w:
+                print('  Record a result with %s lesson %d fID applied|contradicted|unclear proof="..."' % (C.run_cmd(), w['id']))
         elif w:
             print('facts: none is clearly about this. To search: %s' % d['search_facts'])
         if d.get('notes'):
@@ -343,8 +363,9 @@ def cmd_brief(args):
     name, known = who.whoami(opts.get('as'))
     # An anonymous reader must not get the lead's inbox. Never put unchecked TRK_ACTOR text in a command.
     reader = name if known and who.NAME.fullmatch(name) else None
-    db = C.connect()
+    db = C.connect(readonly=True)
     try:
+        db.execute('BEGIN')
         wid, item_id = rid, None
         if t == 'items':
             it = db.execute('SELECT ws_id, status FROM items WHERE id=?', (rid,)).fetchone()

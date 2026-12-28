@@ -70,10 +70,11 @@ class WaitReview(Base):
         found = staged()
         link('ready', found, staged('playtest'), staged(parked=1), staged(comms_rules='Private'))
         link('ready', found)
-        link('draft', staged())
-        link('done', staged())
-        staged()
-        self.assertEqual(review(self.d), {'integration_with_ready_card': [found]})
+        draft, done, unlinked = staged(), staged(), staged()
+        link('draft', draft)
+        link('done', done)
+        self.assertEqual(review(self.d), {'integration_with_ready_card': [found],
+                                          'untracked_integration': [found, draft, done, unlinked]})
 
     def test_queue_order_and_limit_apply_after_matching(self):
         self.receipt(self.ws(status='done'))

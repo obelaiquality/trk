@@ -1,0 +1,265 @@
+"""A receipt can change the specific wait it proves. It cannot accept the work."""
+import json
+import os
+from unittest import mock
+
+from tests.test_worktrees import Board
+from trk import cli
+
+
+class Release(Board):
+    def setUp(self):
+        super().setUp()
+        self.source = self.ws('Deploy')
+        self.n = self.ws('Check images', priority='P1', queue_rank=7, outcome='Inspect at normal size')
+
+    def wait(self, n=None, after='ready', ref='abc1', key='rc 35', extra=()):
+        args = ['wait', str(n or self.n), 'source=%s' % self.source, 'key=' + key, 'ref=' + ref,
+                'then=' + after, 'next=Inspect at normal size', '--json']
+        return json.loads(self.ok(*args, *extra))
+
+    def deliver(self, *extra, source=None, key='rc 35', refs='abc1', apply=True, proof='release manifest at 51'):
+        args = ['deliver', str(source or self.source), 'key=' + key, '--json']
+        if apply:
+            args += ['--apply']
+        if refs:
+            args += ['refs=' + refs]
+        if proof:
+            args += ['proof=' + proof]
+        return json.loads(self.ok(*args, *extra))
+
+    def row(self, n=None):
+        return dict(self.sql('SELECT * FROM workstreams WHERE id=?', n or self.n)[0])
+
+    def count(self):
+        return self.sql('SELECT COUNT(*) FROM events')[0][0]
+
+    def test_deliver_only_the_declared_transition_P1578(self):
+        for stage, who in [('ready', None), ('playtest', 'Reviewer'), ('decision', 'Owner')]:
+            with self.subTest(stage=stage):
+                n = self.ws('Inspect ' + stage, priority='P1', queue_rank=100 + len(stage))
+                self.wait(n, stage, stage, extra=('on=' + who,) if who else ())
+                count, w = self.count(), self.row(n)
+                self.assertEqual((w['stage'], w['waiting_on']), ('integration', 'rc 35'))
+                preview = self.deliver(refs=stage, apply=False)
+                self.assertEqual(self.count(), count)
+                self.assertEqual(preview['eligible'], [n])
+                self.assertEqual(self.deliver(refs=stage)['advanced'], [n])
+                now = self.row(n)
+                self.assertEqual((now['stage'], now['waiting_on'], now['status']),
+                                 (stage, who, 'waiting' if who else 'in_progress'))
+                self.assertEqual(now['next_step'], 'Inspect at normal size')
+                self.assertEqual((now['priority'], now['queue_rank']), ('P1', w['queue_rank']))
+                self.assertEqual(now['outcome'], w['outcome'])
+                count = self.count()
+                self.assertEqual(self.deliver(refs=stage)['advanced'], [])
+                self.assertEqual(self.count(), count, 'a retry has no side effects')
+
+    def test_exact_source_key_and_reference_including_missed_receipts(self):
+        self.wait()
+        self.assertEqual(self.deliver(source=self.ws('Other'))['advanced'], [])
+        self.assertNotIn('delivered_wait', json.loads(self.ok('sweep', '--json'))['review'])
+        self.assertEqual(self.deliver(key='rc 350')['advanced'], [])
+        self.assertEqual(self.deliver(refs='abc10')['advanced'], [])
+        self.assertEqual(self.deliver(refs=None)['advanced'], [])
+        self.assertNotIn('delivered_wait', json.loads(self.ok('sweep', '--json'))['review'])
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertEqual(self.deliver(key=' RC   35 ')['advanced'], [self.n])
+        self.assertIn(self.n, [r['id'] for r in json.loads(self.ok('q', 'ready', '--json'))])
+        self.assertFalse(self.row()['waiting_reason'])
+
+    def test_manual_holds_and_concurrent_work_win(self):
+        prior = {}
+        for reason in ('claimed', 'decision', 'approval', 'parked', 'worktree', 'dependency', 'user edit', 'private', 'human'):
+            with self.subTest(reason=reason):
+                n = self.ws(reason)
+                self.wait(n)
+                if reason == 'claimed':
+                    self.ok('claim', str(n), '--as', 'elsewhere')
+                elif reason == 'parked':
+                    self.ok('park', str(n), 'Pause')
+                elif reason == 'approval':
+                    self.ins('approvals', ws_id=n, item='Release', status='pending')
+                elif reason == 'decision':
+                    self.ins('decisions', ws_id=n, question='Go?', status='open')
+                elif reason == 'worktree':
+                    self.ins('worktrees', ws_id=n, path='/tmp/dev', holder='agent', branch='dev', state='open')
+                elif reason == 'dependency':
+                    self.ins('dependencies', ws_id=n, blocked_by_ws=self.ws('Still working'))
+                else:
+                    self.ok('set', str(n), {'user edit': 'next_step=Investigate crash', 'private': 'comms_rules=ask',
+                                           'human': 'stage=decision'}[reason])
+                prior[n] = self.row(n)
+        self.assertEqual(self.deliver()['advanced'], [])
+        for n, before in prior.items():
+            self.assertEqual(self.row(n), before)
+        self.ok('release', str(self.n + 1), '--as', 'elsewhere')
+        self.assertIn(self.n + 1, self.deliver()['advanced'])
+
+    def test_unguarded_legacy_wait_is_reviewed_only(self):
+        self.ok('set', str(self.n), 'stage=integration', 'waiting_on=rc 35')
+        self.assertEqual(self.deliver()['advanced'], [])
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertFalse(self.sql("SELECT 1 FROM events WHERE kind='wait_for'"))
+        self.assertTrue(self.sql("SELECT 1 FROM events WHERE kind='delivery'"))
+
+    def test_a_reverted_edit_or_new_failure_invalidates_an_old_binding(self):
+        for kind in ('reverted', 'decision', 'failure note', 'deploy', 'review'):
+            with self.subTest(edit=kind):
+                n = self.ws('Check ' + kind)
+                ref = 'commit-%s' % n
+                self.wait(n, ref=ref)
+                if kind == 'reverted':
+                    for text in ['Changed', 'Inspect at normal size']:
+                        self.ok('set', str(n), 'next_step=' + text)
+                elif kind == 'decision':
+                    self.ok('set', str(n), 'stage=decision', 'waiting_on=Reviewer')
+                    self.ok('set', str(n), 'stage=integration', 'waiting_on=rc 35')
+                elif kind == 'failure note':
+                    self.ok('event', str(n), 'The reproduction still fails')
+                else:
+                    self.ok('set', str(n), 'last_deploy_sha=other' if kind == 'deploy' else 'security_review=waiting')
+                self.assertEqual(self.deliver(refs=ref)['advanced'], [])
+                self.assertEqual(self.row(n)['stage'], 'integration')
+
+    def test_internal_references_are_never_projected_on_other_rows(self):
+        ref = 'local/range-822'
+        self.wait(ref=ref)
+        self.ok('set', str(self.source), 'comms_rules=private')
+        self.assertNotIn(ref, self.ok('brief', str(self.n)))
+        self.assertNotIn(ref, self.ok('export', '--json', '--redact'))
+        self.bad('deliver', str(self.source), 'key=rc 35', 'proof=log', 'refs=' + ref, '--apply')
+        self.assertNotIn('delivered_wait', json.loads(self.ok('sweep', '--json'))['review'])
+
+    def test_an_unregistered_wait_or_finished_source_is_visible_without_a_receipt(self):
+        self.wait()
+        old = self.ws('Legacy', status='waiting', stage='integration', waiting_on='Earlier release')
+        self.ws('Private', status='waiting', stage='integration', waiting_on='Secret', boundary_ok=0)
+        report = lambda: json.loads(self.ok('sweep', '--json'))['review']
+        self.assertEqual(report()['untracked_integration'], [old])
+        self.assertNotIn('source_ended', report())
+        self.ok('set', str(self.source), 'status=closed', 'status_reason=Cancelled')
+        self.assertEqual(report()['source_ended'], [self.n])
+        self.assertEqual(self.row()['stage'], 'integration')
+
+    def test_newer_ticket_changes_and_redacted_delivery_exports(self):
+        self.wait(ref='unique-revision')
+        self.ok('set', str(self.n), 'next_step=A new issue')
+        self.assertEqual(self.deliver(refs='unique-revision', proof='sensitive local path')['advanced'], [])
+        self.assertNotIn('sensitive local path', self.ok('export', '--json', '--redact'))
+        self.assertEqual(self.row()['next_step'], 'A new issue')
+        self.assertIn(self.n, json.loads(self.ok('sweep', '--json'))['review']['delivered_wait'])
+
+    def test_claimed_release_owner_and_target_rechecks(self):
+        self.wait()
+        other = self.ws('Second')
+        self.wait(other, ref='abc2')
+        self.ok('claim', str(self.source), '--as', 'lead')
+        self.ok('claim', str(self.n), '--as', 'editor')
+        self.bad('deliver', str(self.source), 'key=rc 35', 'refs=abc1,abc2', 'proof=rc', '--apply')
+        self.assertEqual(self.deliver('--as', 'lead', refs='abc1,abc2')['advanced'], [other])
+        self.ok('release', str(self.n), '--as', 'editor')
+        self.assertEqual(self.deliver('--as', 'lead')['advanced'], [self.n])
+        self.assertEqual(len(self.sql("SELECT * FROM events WHERE kind='delivery'")), 1)
+
+    def test_a_receipt_cannot_launder_an_older_decision_or_reuse_another_proof(self):
+        self.wait()
+        self.deliver()
+        self.bad('deliver', str(self.source), 'key=rc 35', 'proof=changed', 'refs=abc1', '--apply')
+        self.bad('wait', str(self.n), 'source=%d' % self.source, 'key=rc 35', 'ref=abc1', 'then=ready', 'next=Later')
+        self.ok('set', str(self.n), 'stage=decision', 'waiting_on=Owner')
+        self.bad('wait', str(self.n), 'source=%d' % self.source, 'key=Owner', 'ref=something', 'then=ready', 'next=Later')
+        self.assertEqual(self.row()['stage'], 'decision')
+
+    def test_no_proof_or_recipient_or_malformed_fields(self):
+        for args in (('deliver', str(self.source), 'key=a', '--apply'),
+                     ('wait', str(self.n), 'source=1', 'key=a', 'ref=x', 'then=playtest', 'next=Review'),
+                     ('wait', str(self.n), 'source=1', 'key=a', 'ref=x', 'then=verified', 'next=Ship'),
+                     ('wait', str(self.n), 'source=1', 'key=a', 'ref=x', 'then=ready', 'next=x', 'status=done'),
+                     ('wait', str(self.n), 'source=1', 'key=a', 'ref=x', 'then=ready', 'next=x', 'next=y'),
+                     ('event', str(self.source), 'a', '--kind', 'delivery')):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.cli(*args)[0], 0)
+        self.assertEqual(self.count(), 0)
+
+    def test_source_revision_and_unread_stop_message_both_guard_apply(self):
+        self.wait()
+        self.ok('claim', str(self.source), '--as', 'lead')
+        seen = self.deliver(apply=False)
+        self.assertIn('revision', seen)
+        self.ok('tell', str(self.source), 'Stop release', '--as', 'worker')
+        args = ['deliver', str(self.source), 'key=rc 35', 'proof=ok', 'refs=abc1', '--apply', '--as', 'lead']
+        count = self.count()
+        self.assertIn('changed', self.bad(*args, '--if-event', seen['revision']))
+        self.assertIn('unread', self.bad(*args))
+        self.assertEqual(self.count(), count)
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertIn('Stop release', self.ok('inbox', '--as', 'lead', '--full'))
+        latest = self.deliver(apply=False)['revision']
+        self.assertEqual(self.deliver('--as', 'lead', '--if-event', latest)['advanced'], [self.n])
+
+    def test_new_wait_on_same_ref_cannot_join_an_already_reviewed_delivery(self):
+        known = self.wait()
+        preview = self.deliver(apply=False)
+        self.assertEqual(preview.get('bindings'), [known['event']])
+        later = self.ws('Registered later')
+        self.wait(later)
+        committed = self.deliver('--if-event', preview['revision'], '--bindings', known['event'])
+        self.assertEqual(committed['advanced'], [self.n])
+        self.assertEqual(committed['pending'][0]['reason'], 'not in preview')
+        self.assertEqual(self.row(later)['stage'], 'integration')
+        self.assertEqual(self.deliver()['advanced'], [later])
+
+    def test_unresolved_source_decision_blocks_release(self):
+        self.wait()
+        self.ins('approvals', ws_id=self.source, item='Ship it', status='pending')
+        self.assertIn('approval', self.bad('deliver', str(self.source), 'key=rc 35',
+                                          'refs=abc1', 'proof=ok', '--apply'))
+        self.assertEqual(self.row()['stage'], 'integration')
+
+    def test_manual_areas_cannot_be_auto_started_P1578(self):
+        with mock.patch.dict(os.environ, TRK_MANUAL_READY_AREAS='prototype,trial'):
+            for area in ('prototype', 'trial'):
+                with self.subTest(area=area):
+                    n = self.ws('Approval first', plan_area=area)
+                    self.wait(n, ref=area)
+                    self.assertEqual(self.deliver(refs=area)['advanced'], [])
+                    self.assertEqual(self.row(n)['stage'], 'integration')
+                    self.assertIn('manual', next(v['reason'] for v in self.deliver(refs=area)['pending'] if v['ticket'] == n))
+            self.wait()
+            self.assertEqual(self.deliver()['advanced'], [self.n])
+            review = self.ws('Return for review', plan_area='prototype')
+            self.wait(review, 'decision', 'review', extra=('on=Person',))
+            self.assertEqual(self.deliver(refs='review')['advanced'], [review])
+
+    def test_only_an_explicit_board_address_requests_a_message(self):
+        self.wait(after='playtest', extra=('on=@Reviewer',))
+        self.wait(self.ws('Person'), 'decision', 'person', extra=('on=Person',))
+        for apply in (False, True, True):
+            self.deliver(refs='abc1,person', apply=apply)
+            view = self.ok('inbox', '--as', 'Reviewer', '--peek', '--json')
+            self.assertEqual(len(json.loads(view)['mail']), int(apply))
+            if apply:
+                self.assertIn('#%d' % self.n, view)
+            self.assertNotIn('release manifest', view)
+            self.assertEqual(json.loads(self.ok('inbox', '--as', 'Person', '--peek', '--json'))['mail'], [])
+        self.assertNotIn('release manifest', self.ok('export', '--redact'))
+        self.usage('wait', str(self.ws('Invalid')), 'source=%d' % self.source, 'key=other', 'ref=jj',
+                   'then=playtest', 'on=@not valid', 'next=Inspect')
+
+    def test_apply_is_atomic(self):
+        self.wait()
+        n = self.ws('Second')
+        self.wait(n)
+        before = self.count()
+        update = cli.update_row
+
+        def fail(db, table, rid, *args, **kw):
+            if table == 'workstreams' and rid == n:
+                raise cli.TrkError('injected')
+            return update(db, table, rid, *args, **kw)
+        with mock.patch.object(cli, 'update_row', side_effect=fail):
+            self.assertIn('injected', self.bad('deliver', str(self.source), 'key=rc 35', 'refs=abc1', 'proof=log', '--apply'))
+        self.assertEqual(self.count(), before)
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertEqual(self.deliver()['advanced'], [self.n, n])

@@ -15,16 +15,43 @@ The sweep expires up to 50 open, unsnoozed tick suggestions for completed or clo
 
 ## Check waits
 
-These groups show IDs only. They skip parked workstreams and workstreams with communication restrictions. The sweep does not change a wait, a stage or a next step.
+These groups show IDs only. The sweep omits parked work, communication restrictions, failed data boundaries and data outside the public and internal classes. It leaves waits, stages and next steps alone.
 
 | Group | What to check |
 |---|---|
 | `delivered_wait` | An active workstream still waits for a delivery with recorded proof. Check that the receipt covers this wait. |
+| `untracked_integration` | No matching registered release wait. Check the source or use a ticket dependency. |
+| `source_ended` | The source ticket ended while the integration wait remained. Look for proof or cancellation. |
 | `closed_with_wait` | A done or closed workstream still has a value in `waiting_on`. |
 | `closed_with_next_step` | A done or closed workstream still has a next step. Check for unfinished work. |
 | `integration_with_ready_card` | A question on a ready [playtest card](PLAYTESTS.md) links to work still in integration. Check the target before you change the stage. |
 
-The delivery check compares all of `waiting_on` with the recorded delivery key. It ignores case and extra spaces. It checks both old and managed waits. A note, a different build number or a longer request does not match. A receipt does not confirm a playtest or grant approval.
+The sweep compares the entire wait with the delivery key, ignoring case and extra spaces. Registered waits also require the same source ticket and an exact revision in its receipt. Older waits can match by name for review only. A note, a different build number or a longer request does not match. A receipt does not confirm a playtest or grant approval.
+
+## Replace a build wait with the next action
+
+Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. For example, a worker changes a platform on #42 and the release is tracked on #81.
+
+```sh
+trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --as iris
+trk release 42 --as iris
+trk deliver 81 key="Candidate 8" refs=asset-73 --json
+trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-73" --if-event e90 --bindings e91 --as lead --apply
+```
+
+Release your claim only when you hold one and have handed off the work. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records supplied evidence. It does not inspect a package or guess from a version number. An adapter can prove inclusion and pass a comma-separated list of exact references.
+
+Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits. The source holder should read new ticket mail with `trk inbox --as lead --full` before delivering. Resolve any open decisions and approvals first.
+
+The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
+
+`on=@reviewer` requests one local inbox notice with the ticket and receipt IDs. `on=Reviewer` is a label only. Neither sends anything outside this board. Reviewers keep their own decision.
+
+For a software release use `then=ready next="Run the external smoke check"`. The ticket returns to the queue at its old priority and rank. For acceptance use `then=decision on=Approver` and name the question in `next`. Review stages remain waiting. Nothing here approves, finishes or changes a person's decision.
+
+An integration with its own start checks can set `TRK_MANUAL_READY_AREAS` to a comma-separated list of `plan_area` values. Matching tickets require the integration's usual manual start check. Delivery can still send them for review.
+
+Registration accepts active, unblocked work. To replace an existing hold, first review it with its owner. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends. Read the latest brief before correcting a changed ticket. A matching name alone never rewrites an old wait.
 
 ## At handoff
 

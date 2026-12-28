@@ -1,6 +1,5 @@
 """A result belongs to one task and one version of a fact. Temporary boards only."""
 import json
-from unittest import mock
 
 from tests.test_facts import Base, cli
 from trk import learning, reads
@@ -9,11 +8,6 @@ from trk import learning, reads
 class Lessons(Base):
     def setUp(self):
         super().setUp()
-        # The handler also runs in isolation before the CLI registration lands.
-        if 'lesson' not in cli.COMMANDS:
-            dispatch = mock.patch.dict(cli.COMMANDS, lesson=learning.cmd_lesson)
-            dispatch.start()
-            self.addCleanup(dispatch.stop)
         self.source = self.ws('Checkout formats')
         self.target = self.ws('Checkout retries')
         self.fact = self.save('A repeated payment needs a stable key', 'Checkout', 'learned', 'Replay 7', 'ws=%d' % self.source)
@@ -59,6 +53,14 @@ class Lessons(Base):
         self.assertIn('contradicted', selected['last'])
         self.assertNotIn('<tag>', str(rows))
         self.assertLessEqual(max(len(x['proof']) for x in rows), 120)
+        actual = json.loads(self.ok('brief', str(self.target), '--json'))
+        self.assertEqual(actual['lessons'], rows)
+        self.assertNotIn('lesson', [e['kind'] for e in actual['notes']])
+        text = self.ok('brief', str(self.target))
+        self.assertIn('contradicted', text)
+        self.assertIn('Replay 7', text)
+        self.assertNotIn('Do not include', text)
+        self.assertNotIn('Different result', self.ok('export', '--redact', '--json'))
         self.ok('fact', 'retire', str(self.fact), 'why=updated')
         self.assertEqual(len(learning.for_brief(self.d, self.target, few)), 1)
 
