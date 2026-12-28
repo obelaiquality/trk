@@ -51,15 +51,26 @@ def end_items(db, wid, to, reason, actor, session):
     return len(ids)
 
 
+def finish(db, wid, fields, actor, session, keep_ended=False):
+    """An explicit finish ends the writer's own lease in the same transaction."""
+    from trk import claims
+    change = not ended(db, wid)
+    if change or not keep_ended:
+        C.update_row(db, 'workstreams', wid, fields, actor, session)
+    if change:
+        claim = claims.claim_of(db, wid)
+        if claim and claim['holder'] == actor:
+            C.update_row(db, 'claims', wid, {'ended_at': C.now_ts()}, actor, session, event=False)
+    return change
+
+
 def done_with_items(wid, fields, items, reason, actor, session):
     """`trk done N --items ..`: the row and its items in one transaction, so a gate that refuses the row leaves the items alone too.
     A row that has ended already keeps its status and reason. -> True when the row itself was changed"""
     to = items_option(items, wid)
     db = C.connect()
     with C.Tx(db):
-        change = not ended(db, wid)
-        if change:
-            C.update_row(db, 'workstreams', wid, fields, actor, session)
+        change = finish(db, wid, fields, actor, session, keep_ended=True)
         n = end_items(db, wid, to, reason, actor, session)
     print('ok: %d item%s %s' % (n, '' if n == 1 else 's', 'dropped' if to is None else 'moved to workstream %d' % to))
     return change

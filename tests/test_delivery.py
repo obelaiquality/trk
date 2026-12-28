@@ -144,6 +144,24 @@ class Release(Board):
             self.assertEqual((self.count(), self.row()), before)
         self.bad('claim', str(self.n), '--as', 'someone')
 
+    def test_resuming_after_handoff_clears_its_generated_reason_only_P1578(self):
+        for hold in ('waiting', 'blocked'):
+            with self.subTest(hold=hold):
+                n = self.ws()
+                self.ok('handback', str(n), 'head=none', 'proved=ok', 'red=none', 'lead=review',
+                        'to=lead', 'status=' + hold, '--as', 'worker')
+                reason = self.row(n)['waiting_reason']
+                self.assertTrue(reason.startswith('hand-back e'))
+                self.ok('set', str(n), 'status=in_progress', 'waiting_on=', '--actor', 'lead')
+                self.assertFalse(self.row(n)['waiting_reason'])
+                self.wait(n)
+                for why in ('Investigate the crash', reason):
+                    m = self.ws(status='waiting', waiting_on='lead', waiting_reason=why)
+                    self.ok('set', str(m), 'status=in_progress', 'waiting_on=')
+                    self.assertEqual(self.row(m)['waiting_reason'], why)
+                    self.bad('wait', str(m), 'source=%d' % self.source, 'key=rc', 'ref=a',
+                             'then=ready', 'next=Check')
+
     def test_deliver_only_the_declared_transition_P1578(self):
         for stage, who in [('ready', None), ('playtest', 'Reviewer'), ('decision', 'Owner')]:
             with self.subTest(stage=stage):

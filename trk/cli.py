@@ -1581,6 +1581,16 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     ev_kind = kind or 'field'
     sent_now = False
     if table == 'workstreams':
+        if (not old['stage'] and old['status'] in ('waiting', 'blocked') and fields.get('status') == 'in_progress'
+                and 'waiting_on' in fields and not fields['waiting_on'] and 'waiting_reason' not in fields):
+            # An explicit resume clears only the generated hold from this ticket's own hand-back.
+            ref = re.fullmatch('hand-back e([0-9]{1,19})', old['waiting_reason'] or '')
+            if ref:
+                from trk import handback
+                report = db.execute("SELECT text FROM events WHERE id=? AND ws_id=? AND kind='handback'",
+                                    (ref[1], rid)).fetchone()
+                if report and handback.read_text(report[0])['to'] == old['waiting_on']:
+                    fields['waiting_reason'] = None
         apply_stage(fields, old)
         if set(fields) != {'queue_rank'}:
             fields.setdefault('last_activity', today())
@@ -3756,7 +3766,11 @@ def cmd_done(args):
         return writes.done_with_items(rid, f, opts['items'], reason, actor, session)
     db = connect()
     with Tx(db):
-        update_row(db, t, rid, f, actor, session)
+        if t == 'workstreams':
+            from trk import writes
+            writes.finish(db, rid, f, actor, session)
+        else:
+            update_row(db, t, rid, f, actor, session)
     print('ok')
     if t == 'workstreams':
         items_left(db, rid)
