@@ -81,7 +81,7 @@ def done_with_items(wid, fields, items, reason, actor, session, expect=None):
     A row that has ended already keeps its status and reason. -> True when the row itself was changed"""
     to = items_option(items, wid)
     db = C.connect()
-    with C.Tx(db):
+    with C.board_change(db):
         change = finish(db, wid, fields, actor, session, with_items=True, expect=expect)
         n = end_items(db, wid, to, reason, actor, session)
     print('ok: %d item%s %s' % (n, '' if n == 1 else 's', 'dropped' if to is None else 'moved to workstream %d' % to))

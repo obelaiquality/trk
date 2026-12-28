@@ -129,7 +129,7 @@ def cmd_wait(args):
     n, f, opts = inputs(args, WAIT, 'source key ref then on next')
     check_plan(f)
     actor = W.known(opts.get('as'), 'wait')
-    with closing(C.connect()) as db, C.Tx(db):
+    with closing(C.connect()) as db, C.board_change(db):
         C.check_revision(db, n, opts.get('if-event'), actor)
         out = register(db, n, f, actor)
     if opts.get('json'):
@@ -231,7 +231,7 @@ def cmd_deliver(args):
     actor = W.known(opts.get('as'), 'deliver') if opts.get('apply') else None
     with closing(C.connect(readonly=not actor)) as db:
         if actor:
-            with C.Tx(db):
+            with C.board_change(db):
                 d = deliver(db, source, key(f['key']), f['proof'], refs, actor, expect, bindings)
         else:
             db.execute('BEGIN')

@@ -1156,6 +1156,16 @@ class Tx:
         return False
 
 
+@contextlib.contextmanager
+def board_change(db):
+    """Check for a due review only after a successful commit that wrote to this connection."""
+    with Tx(db):
+        before = db.total_changes
+        yield db
+    if db.total_changes != before:
+        sweep_after_write(db)
+
+
 # ---------------------------------------------------------------- core write logic (shared by CLI, ingest, API)
 
 _cols_cache = {}
@@ -3758,7 +3768,7 @@ def cmd_set(args):
         f['to_person'] = f.pop('to')
     actor, session = get_actor(opts)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         check_revision(db, rid, expect, actor)
         if add:
             writes.append(db, t, rid, f, add, actor, session)
@@ -3813,7 +3823,7 @@ def cmd_add(args):
             f['to_person'] = f.pop('to')
     short_names(t, f)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         new = create_row(db, t, f, actor, session)
     print('ok %s %s' % (t, new))
     warn_closed(t, new, f)
@@ -3846,7 +3856,7 @@ def cmd_done(args):
         from trk import writes
         return writes.done_with_items(rid, f, opts['items'], reason, actor, session, expect=expect)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         if t == 'workstreams':
             from trk import writes
             writes.finish(db, rid, f, actor, session, expect=expect)
@@ -3866,7 +3876,7 @@ def cmd_park(args):
         raise UsageError('usage: trk park <id> "<reason>"')
     actor, session = get_actor(opts)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         update_row(db, 'workstreams', int(pos[0]), {'parked': 1, 'parked_reason': ' '.join(pos[1:]),
                                                     'parked_by': opts.get('by') or me(db), 'parked_on': today()},
                    actor, session)
@@ -3879,7 +3889,7 @@ def cmd_unpark(args):
         raise UsageError('usage: trk unpark <id>')
     actor, session = get_actor(opts)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         w = db.execute('SELECT status FROM workstreams WHERE id=?', (int(pos[0]),)).fetchone()
         if not w:
             raise TrkError('workstream %s not found' % pos[0])
@@ -3913,7 +3923,7 @@ def cmd_event(args):
         raise TrkError('kind: %r is not one of %s%s' % (kind, ', '.join(en), helptext.value_hint('events', 'kind', kind, en)))
     actor, session = get_actor(opts)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         if t == 'items':
             r = db.execute('SELECT ws_id FROM items WHERE id=?', (rid,)).fetchone()
             if not r:
@@ -3944,7 +3954,6 @@ def cmd_event(args):
             closed = match_reply(db, ws_id, text, db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], actor, session)
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
-    sweep_after_write(db)
     print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
 
 
@@ -4231,7 +4240,7 @@ def cmd_check(args):
         raise TrkError('a check needs state="<the tool\'s own word>"')
     actor, session = get_actor(opts)
     db = connect()
-    with Tx(db):
+    with board_change(db):
         r = record_check(db, int(pos[0]), pos[1], f['state'], f['via'], f.get('source'), f.get('kind'), f.get('url'),
                          f.get('title'), actor, session)
         raw = db.execute('SELECT raw_state FROM checks WHERE id=?', (r['check_id'],)).fetchone()[0]
@@ -4659,14 +4668,14 @@ def sweep_report(db):
 def sweep(db, mode):
     def state():
         row = db.execute("select body from notes where key='sweep.enabled_since_pass'").fetchone()
-        return int(row[0]) if row and str(row[0]).isdigit() else None
+        return int(row[0]) if row and re.fullmatch(r'[0-9]{1,19}', str(row[0])) else None
 
     def previous():
         r = db.execute("select body from notes where key='sweep.report'").fetchone()
         try:
             report = json.loads(r[0]) if r else {}
             return report if isinstance(report, dict) else {}
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return {}
 
     def watermark():
@@ -4682,7 +4691,24 @@ def sweep(db, mode):
         return report.get('day') != today() or report.get('event') != watermark()
 
     if mode == 'last':
-        return previous() or {'skipped': True}
+        report = previous()
+        groups = report.get('review')
+        if not isinstance(groups, dict) or len(groups) > 32 or any(
+                not isinstance(ids, list) or len(ids) > 20 for ids in groups.values()):
+            return {'skipped': True}
+        # A saved report can predate a boundary change. Check just the listed keys.
+        keys = {i for ids in groups.values() for i in ids if type(i) is int and 0 < i < 2**63}
+        allowed = set()
+        if keys:
+            marks = ','.join('?' for _ in keys)
+            allowed = {r[0] for r in db.execute(
+                'SELECT w.id FROM workstreams w WHERE w.id IN (' + marks + ') AND ' + SHARE_SQL, tuple(keys))}
+        visible = {k: [i for i in ids if type(i) is int and i in allowed] for k, ids in groups.items()}
+        if visible != groups or report.get('day') != today() or report.get('event') != watermark():
+            report['stale'] = True
+        report['review'] = {k: ids for k, ids in visible.items() if ids}
+        report['enabled'] = state() is not None
+        return report
 
     if mode == 'due' and not due():
         return {'skipped': True}
@@ -5115,7 +5141,7 @@ def ingest_check(table, fields):
 
 def _ingest_rows(db, data, actor, session):
     n = {k: 0 for k in INGEST_KEYS}
-    with Tx(db):
+    with board_change(db):
         for e in data.get('events', []):
             e = dict(e)
             ev = {k: e.pop(k, None) for k in ('ws_id', 'item_id', 'actor', 'session_id', 'kind', 'text')}
@@ -5966,13 +5992,13 @@ def serve(port, open_browser=False):
                 return self.err(404, 'not found')
             res, rid = parts[1], parts[2] if len(parts) > 2 else None
             if res == 'ws' and m == 'POST' and rid is None:
-                with Tx(db):
+                with board_change(db):
                     new = create_row(db, 'workstreams', data, A)
                 return self.jsend(201, api_ws(db, new)['workstream'])
             if res == 'ws' and m == 'PATCH' and rid and is_id(rid):
                 if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (int(rid),)).fetchone():
                     return self.err(404, 'workstream not found')
-                with Tx(db):
+                with board_change(db):
                     update_row(db, 'workstreams', int(rid), data, A)
                 return self.jsend(200, api_ws(db, int(rid))['workstream'])
             if res == 'items' and m == 'POST' and rid is None:

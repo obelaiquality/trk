@@ -183,7 +183,7 @@ def cmd_handback(args):
         raise C.UsageError(USAGE)
     f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
     db = C.connect()
-    with C.Tx(db):
+    with C.board_change(db):
         C.check_revision(db, n, opts.get('if-event'), who)
         eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session())
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.

@@ -5,11 +5,15 @@ Run `trk sweep` for a read-only review. Each group shows up to 20 workstream IDs
 | Command | Effect |
 |---|---|
 | `trk sweep --enable` | Check this board now and enable periodic checks. |
-| `trk sweep --last --json` | Read the last saved report without scanning. |
+| `trk sweep --last --json` | Read the last saved report. Check visibility only for the listed IDs. |
 | `trk sweep --due` | Check only if enabled and due. |
 | `trk sweep --disable` | Stop future checks. Keep the previous report. |
 
-After a CLI event or a non-preview CLI tick, TRK checks whether six hours have passed. It skips an unchanged event number on the same day. No daemon, model, provider API or network request is needed. An idle board uses no resources. The automatic check starts after the original write commits. It uses zero lock wait and a 25 ms SQLite progress budget. It can retry after contention. The time budget applies to SQL work, not disk latency. Manual sweeps run to completion.
+When enabled, TRK checks whether six hours have passed after a successful board change. This includes `add`, `set`, `check`, `event`, `done`, `park`, `unpark`, `ingest`, handbacks, waits, deliveries, playtest card changes, workstream edits in the app and non-preview ticks. It skips an unchanged event number on the same day. Reading a brief or previewing a delivery does not start a sweep.
+
+The check starts after the write commits. It uses zero lock wait and a 25 ms SQLite progress budget. Disk latency can add time. If the database is busy, the next write can retry. An idle board does no work. There is no background process or model call.
+
+The saved report keeps its original day and event number. `stale=true` in JSON means the day, board event or visibility changed. The report omits IDs that are now parked or restricted. Use `trk sweep` for a current view before acting. Manual sweeps run to completion.
 
 The sweep expires up to 50 open, unsnoozed tick suggestions for completed or closed workstreams. It leaves decisions, human waits, priority, queue rank and dependencies intact. A reopened dependency can block work again. Suggestions from other sources stay intact.
 

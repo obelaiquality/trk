@@ -330,7 +330,7 @@ def do_finish(db, pid, actor):
 
 
 def tx(db, fn, *a, **k):
-    with C.Tx(db):
+    with C.board_change(db):
         return fn(db, *a, **k)
 
 
@@ -412,7 +412,7 @@ def api_answer(db, data, actor):
     for k in ('words', 'player'):
         if data.get(k) is not None and not isinstance(data[k], str):
             raise C.TrkError('%s must be text' % k)
-    with C.Tx(db):
+    with C.board_change(db):
         q = question_row(db, qid)
         do_answer(db, qid, answer, data.get('words'), data.get('player'), 'ui', actor)  # the page writes via ui, and only the page
     return card_json(db, q['play_id'])
@@ -423,7 +423,7 @@ def api_patch(db, pid, data, actor):
     if extra or data.get('status') not in ('done', 'ready'):
         raise C.TrkError('PATCH /api/play/<id> takes status: "done" or "ready"')
     report = None
-    with C.Tx(db):
+    with C.board_change(db):
         card = card_row(db, pid)
         if data['status'] == 'done':
             report = do_finish(db, pid, actor)
@@ -558,7 +558,7 @@ def run(opts, fn, *a, **k):
     actor, _ = C.get_actor(opts)
     db = C.connect()
     try:
-        with C.Tx(db):
+        with C.board_change(db):
             return fn(db, *a, actor=actor, **k) if 'actor' in fn.__code__.co_varnames else fn(db, *a, **k)
     finally:
         db.close()
