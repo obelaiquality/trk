@@ -32,8 +32,9 @@ HELP = {
     'lesson': ('record what happened when using a learned fact', [
         'trk lesson ID FACT applied|contradicted|unclear proof=".." [--as NAME] [--json]',
         'trk lesson summary [FACT] [--json]'], ['A contradiction prompts review. Only an explicit fact can replace another.']),
-    'q': ('a view: a ready-made list', ['trk q <view> ' + LIST, 'trk q brief --json'],
-          ['views: needs_me my_backlog due_soon waiting_on_others stale parked ready backlog unclear',
+    'q': ('a view: a ready-made list', ['trk q <view> ' + LIST, 'trk q brief --json', 'trk q run:ID --json'],
+          ['A run gives its ID, name, attempt and outcome. Missing or restricted runs give {}.',
+           'views: needs_me my_backlog due_soon waiting_on_others stale parked ready backlog unclear',
            '  drafts_pending sent_no_reply approvals_pending decisions_open commitments_open',
            '  review_rows checks_due autopilot cost_by_ws', 'what to work on next: trk q ready --limit 5', LIST_NOTE]),
     'search': ('find rows, facts and events by words', ['trk search "<text>" ' + LIST],

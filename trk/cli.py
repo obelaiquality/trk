@@ -4635,6 +4635,8 @@ def cmd_q(args):
     pos, opts = parse(args, vals=LIST_VALS, bools=('json',))
     if len(pos) != 1:
         raise UsageError('usage: trk q <view> [--limit N] [--fields a,b] [--width N] [--json]  (views: %s)' % ' '.join(view_names()))
+    if pos[0].startswith('run:'):
+        return reads.one_run(pos[0][4:], opts)
     short = reads.Short(opts, width=60)
     db = connect()
     if pos[0] == 'brief' and opts.get('json'):
