@@ -91,7 +91,7 @@ trk ui --open
 
 ## Work with agents
 
-Give each worker a name and a ticket. `trk brief 42 --as iris` shows the goal, current claim, open worktrees, pending messages, last handoff and evidence for relevant lessons. Reading the brief leaves the inbox untouched.
+Workers in Claude Code, Codex or Pi can use the same shell commands without a session hook. Give each worker a stable name. `trk brief 42 --json --as iris` shows the goal, claim, open worktrees, pending messages, last handoff and evidence for relevant lessons. Reading the brief leaves the inbox untouched.
 
 | When you need to… | Run |
 |---|---|
@@ -102,8 +102,19 @@ Give each worker a name and a ticket. `trk brief 42 --as iris` shows the goal, c
 | [Hand back a clean change](docs/AGENT-BOARD.md#hand-back-a-change-that-needs-a-release), release the claim and register a wait | Add `source=81 key="Candidate 8" then=ready` to `trk handback` |
 | [Preview a release](docs/BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action) and see which waits it affects | `trk deliver 81 key="Candidate 8" refs=asset-73` |
 | [See where a lesson held up or failed](docs/FACTS.md#test-a-lesson-on-another-task) | `trk lesson summary f12` |
+| Look up [conversation history](docs/SESSIONS.md#local-archive-links) for one ticket | `trk trace 42` |
 
-Use one name per worker. The [agent board guide](docs/AGENT-BOARD.md) covers worktrees, claims and how to hand back a change with its revision, test results and open questions.
+### Report a result after a handoff
+
+Read a [fresh brief](docs/AGENT-BOARD.md#claims) and choose one of its `commands`. Keep any board prefix, the worker name and `--if-event`. Substitute your own evidence. In this example, Iris verified the upload fix on ticket `42` at revision `e91` and requested a receipt.
+
+```sh
+TRK_TRACE_RECEIPT=1 trk event 42 "Build 42 returned file ID 73 on both retries." --actor iris --if-event e91
+```
+
+For a game, report how many players spotted the landing in fog on that build. If a teammate moves an item onto the ticket, TRK rejects the stale command. Refresh the brief after a write or refusal and review what changed.
+
+With `TRK_TRACE_RECEIPT=1`, an eligible write prints `trk.trace-receipt/2 TICKET EVENT DIGEST` for a [private indexer](docs/SESSIONS.md#local-archive-links). The receipt alone records no conversation. **Conversation history** on the ticket shows up to five verified links from the index. Use `trk trace 42 --json` for all matches. An empty lookup means unknown.
 
 - [Set up Codex, OpenCode or Claude Code](docs/AGENT-INTEGRATIONS.md) · [Portable skill](skills/trk-work/SKILL.md) · [Compatibility](docs/COMPATIBILITY.md)
 - [Link sessions](docs/SESSIONS.md) · [Track usage](docs/SESSION-USAGE.md) · [Route work by capability](docs/ROUTING.md)
