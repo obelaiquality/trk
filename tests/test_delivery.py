@@ -449,6 +449,97 @@ class Release(Board):
                 self.assertNotEqual(self.cli(*args)[0], 0)
         self.assertEqual(self.count(), 0)
 
+    def test_a_completed_source_has_a_scoped_inbox_for_a_held_receipt_P1649(self):
+        source, target = str(self.source), str(self.n)
+        binding = self.wait()['event']
+        self.ok('claim', target, '--as', 'inspector')
+        held = self.deliver('--as', 'lead', '--if-event', self.deliver(apply=False)['revision'],
+                            '--bindings', 'none')
+        self.ok('tell', source, 'Check the draft', '--as', 'checker')
+        self.ok('tell', '@lead', 'Other review', '--as', 'checker')
+        # An old board has a finished, unclaimed source with unread mail.
+        self.ok('set', source, 'status=done', 'status_reason=Released')
+        self.ok('release', target, '--as', 'inspector')
+        plan = self.deliver('--as', 'lead', apply=False)
+        self.assertEqual(plan['receipt'], held['receipt'])
+        apply = ['deliver', source, 'key=rc 35', 'proof=release manifest at 51', 'refs=abc1',
+                 '--apply', '--if-event', plan['revision'], '--bindings', binding, '--as', 'lead']
+        self.assertIn('inbox --finished', self.bad(*apply))
+        self.assertEqual(plan.get('source_mail'), dict(finished=self.source, reader='lead'))
+        self.assertIn('inbox --finished', self.ok('deliver', source, 'key=rc 35', '--as', 'lead'))
+        review = ['inbox', '--finished', source, '--full']
+        self.assertIn('Check the draft', self.ok(*review, '--peek', '--as', 'lead'))
+        self.assertIn('Check the draft', self.ok(*review, '--as', 'someone-else'))
+        self.assertIn('unread', self.bad(*apply))
+        self.assertEqual(self.row()['stage'], 'integration')
+        page = json.loads(self.ok(*review, '--as', 'lead', '--json'))
+        self.assertEqual([item['text'] for item in page['mail']], ['Check the draft'])
+        self.assertEqual(json.loads(self.ok(*review, '--as', 'lead', '--json'))['mail'], [])
+        self.assertIn('Other review', self.ok('inbox', '--as', 'lead'))
+        result = json.loads(self.ok(*apply, '--json'))
+        self.assertEqual((result['receipt'], result['advanced']), (held['receipt'], [self.n]))
+        self.assertEqual(self.status(self.source), 'done')
+        self.assertEqual(self.sql('SELECT 1 FROM claims WHERE ws_id=?', self.source), [])
+
+    def test_finished_mail_reads_each_page_in_full_and_keeps_the_old_chain_closed(self):
+        from trk import mail
+        n = str(self.source)
+        for text in ('first', 'second'):
+            self.ok('tell', n, text, '--as', 'iris')
+        self.ok('set', n, 'status=done', 'status_reason=Released')
+        read = ['inbox', '--finished', n, '--as', 'lead']
+        self.usage(*read)
+        self.usage(*read, 'e7', '--full')
+        self.usage('inbox', '--finished', '42' * 100, '--full', '--as', 'lead')
+        read.extend(['--full', '--json'])
+        with mock.patch.object(mail, 'PAGE', 1):
+            self.assertEqual([r['text'] for r in json.loads(self.ok(*read))['mail']], ['first'])
+            self.assertIn('unread', self.bad('deliver', n, 'key=rc 35', 'proof=manifest', '--apply', '--as', 'lead'))
+            self.assertEqual([r['text'] for r in json.loads(self.ok(*read))['mail']], ['second'])
+        self.assertNotIn('source_mail', self.deliver('--as', 'lead', apply=False))
+        self.assertEqual(json.loads(self.ok(*read))['mail'], [])
+        self.assertEqual(self.status(self.source), 'done')
+
+    def test_finished_mail_respects_visibility_and_a_reopen(self):
+        for restriction in ('status=closed', 'status=in_progress', 'data_class=customer_pii', 'comms_rules=No copies'):
+            with self.subTest(restriction=restriction):
+                n = str(self.ws('Draft'))
+                self.ok('tell', n, 'unpublished', '--as', 'iris')
+                self.ok('set', n, 'status=done', 'status_reason=Reviewed')
+                self.ok('set', n, restriction, 'status_reason=Changed')
+                error = self.bad('inbox', '--finished', n, '--as', 'lead', '--full')
+                self.assertNotIn('unpublished', error)
+                if restriction == 'status=closed':
+                    self.assertIn('@NAME', self.bad('tell', n, 'Late', '--as', 'iris'))
+                if restriction == 'status=in_progress':
+                    self.ok('claim', n, '--as', 'iris-two')
+                    self.assertIn('unpublished', self.ok('inbox', '--as', 'iris-two', '--full'))
+
+    def test_a_failed_display_does_not_take_a_finished_message(self):
+        from trk import mail
+        n = str(self.source)
+        self.ok('tell', n, 'Confirm delivery', '--as', 'iris')
+        self.ok('set', n, 'status=done', 'status_reason=Reviewed')
+        read = ['inbox', '--finished', n, '--full', '--as', 'lead']
+        with mock.patch.object(mail, 'show', side_effect=cli.TrkError('interrupted')):
+            self.assertIn('interrupted', self.bad(*read))
+        self.assertIn('Confirm delivery', self.ok(*read))
+
+    def test_read_before_guarded_finish_and_address_late_mail_by_name_P1649(self):
+        n = str(self.source)
+        self.ok('claim', n, '--as', 'lead')
+        self.ok('tell', n, 'Review this', '--as', 'checker')
+        self.bad('inbox', '--finished', n, '--full', '--as', 'lead')
+        done = ['done', n, 'Manifest passed', '--actor', 'lead', '--if-event',
+                json.loads(self.ok('brief', n, '--as', 'lead', '--json'))['revision']]
+        self.assertIn('unread', self.bad(*done))
+        self.assertIn('Review this', self.ok('inbox', '--full', '--as', 'lead'))
+        self.ok(*done)
+        self.assertIn('@NAME', self.bad('tell', n, 'One more check', '--as', 'checker'))
+        self.assertNotIn('Review this', self.ok('inbox', '--finished', n, '--full', '--as', 'lead'))
+        self.ok('tell', '@lead', 'One more check', '--as', 'checker')
+        self.assertIn('One more check', self.ok('inbox', '--as', 'lead'))
+
     def test_source_revision_and_unread_stop_message_both_guard_apply(self):
         self.wait()
         self.ok('claim', str(self.source), '--as', 'lead')

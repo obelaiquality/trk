@@ -9,7 +9,7 @@ import os
 import re
 from contextlib import closing
 
-from trk import claims, cli as C, who as W
+from trk import claims, cli as C, mail, who as W
 from trk.wait_review import decode, key
 
 WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'
@@ -60,13 +60,14 @@ def source_row(db, n, actor=None):
         raise C.TrkError('source #%d has an open decision or approval' % n)
     if actor and C.open_dependencies(db, n):
         raise C.TrkError('source #%d has an open dependency' % n)
-    # The ticket keeps its inbox position across releases. An unclaimed ticket starts at zero.
-    if actor and db.execute(
-            "SELECT 1 FROM events WHERE kind='tell' AND ws_id=? AND actor<>? "
-            "AND id>COALESCE((SELECT mail_seen FROM claims WHERE ws_id=?),0) LIMIT 1",
-            (n, actor, n)).fetchone():
-        raise C.TrkError('unread message on source #%d, have its holder read trk inbox --full' % n)
+    if actor and mail.ticket_pending(db, n, actor, finished=w['status'] == 'done'):
+        hint = review_mail(n, actor) if w['status'] == 'done' else 'have its holder read trk inbox --full'
+        raise C.TrkError('unread message on source #%d, %s' % (n, hint))
     return w
+
+
+def review_mail(n, actor):
+    return C.as_run('trk inbox --finished %d --full --as %s' % (n, W.checked(actor)))
 
 
 def approval(db, n):
@@ -280,6 +281,10 @@ def cmd_deliver(args):
         else:
             db.execute('BEGIN')
             d = deliver(db, source, key(f['key']), f.get('proof'), refs, None, expect, bindings)
+            reader, known = W.whoami(opts.get('as'))
+            if (known and source_row(db, source)['status'] == 'done'
+                    and mail.ticket_pending(db, source, reader, finished=True)):
+                d['source_mail'] = dict(finished=source, reader=W.checked(reader))
     if opts.get('json'):
         return C.jprint(d)
     print('%s · %s %s' % (d['receipt'] or 'preview', 'advanced' if actor else 'would advance',
@@ -287,6 +292,8 @@ def cmd_deliver(args):
     for p in d['pending']:
         print('#%(ticket)d (%(ref)s) %(reason)s' % p)
     if not actor:
+        if d.get('source_mail'):
+            print('Review unread source mail before applying. Run ' + review_mail(source, d['source_mail']['reader']))
         print('No changes. Confirm the included references and proof before using --apply.')
         if d['bindings']:
             print('To apply only this review: --if-event %s --bindings %s' % (d['revision'], ','.join(d['bindings'])))

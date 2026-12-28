@@ -68,6 +68,8 @@ These reads leave the queue, claims and inbox unchanged. They omit parked and re
 
 Unread messages from other workers on the source block delivery, even when nobody holds the ticket. The source holder reads them with `trk inbox --as lead --full` using their own name. Releasing the claim or using `--peek` leaves unread messages pending. Resolve open source dependencies, decisions and approvals before applying a receipt.
 
+If the source is already done, nobody can claim it. A named delivery preview shows `source_mail` when that reader still has messages to review. Use `trk inbox --finished 81 --full --as lead` with the source number and the same reader name. Read each page. Resolve any concerns before you preview and apply the receipt again. This review only moves that reader's position on the finished ticket. Looking up individual events or using `--peek` leaves the position unchanged. No claim, ticket, receipt or other inbox changes.
+
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
 
 A write can renew your own expired claim between preview and delivery. If the result says `claimed`, check the holder before doing anything else. Only release your own claim when finished. Refresh the preview and retry with the same proof.

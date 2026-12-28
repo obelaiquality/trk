@@ -5,6 +5,9 @@ A message is an event of kind `tell`: on a ticket, or with no ticket and `@NAME:
 clock does not. A reader has one place for the mail to its name and one for the hand-backs. A ticket has its own place (claims.mail_seen),
 so that mail which no holder has read goes to the next holder.
 """
+from contextlib import closing
+import sys
+
 from trk import cli as C
 from trk import who as W
 from trk import handback as H
@@ -14,7 +17,8 @@ MAX = 4000
 SHORT = 140  # characters of a message on its line
 PAGE = 50    # messages of one look; the next look goes on after them
 PREVIEW = 3  # pending messages in a worker brief
-USAGE = 'usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek] [--full] [--json] | trk inbox ID [ID ...]'
+USAGE = ('usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek] [--full] [--json] | '
+         'trk inbox ID [ID ...] | trk inbox --finished N --full --as NAME [--peek] [--json]')
 
 
 def cmd_tell(args):
@@ -33,8 +37,11 @@ def cmd_tell(args):
             to, more = '@' + name, '' if known else ' (nobody of that name has read mail or held a ticket yet)'
         else:
             n = int(pos[0])
-            if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (n,)).fetchone():
+            ticket = db.execute('SELECT status FROM workstreams WHERE id=?', (n,)).fetchone()
+            if not ticket:
                 raise C.TrkError('workstream %d not found' % n)
+            if ticket['status'] in ('done', 'closed'):
+                raise C.TrkError('#%d is %s and cannot be claimed. Use trk tell @NAME instead' % (n, ticket['status']))
             eid, claim = C.add_event(db, n, None, who, C.default_session(), 'tell', text), claim_of(db, n)
             to = '#%d' % n
             if not claim:
@@ -117,9 +124,45 @@ def print_row(e, full):
     return len(' '.join(text.split())) > SHORT
 
 
+def ticket_pending(db, n, who, *, finished=False, limit=1):
+    """The holder's position is shared. A reviewer of a finished source can only speak for themselves."""
+    reviewed = H.seen(db, who, 'finished:%d' % n) if finished else 0
+    return db.execute(
+        "SELECT e.*, w.title FROM events e JOIN workstreams w ON w.id=e.ws_id "
+        "WHERE e.kind='tell' AND e.ws_id=? AND e.actor<>? "
+        "AND e.id>max(?, COALESCE((SELECT mail_seen FROM claims WHERE ws_id=?),0)) ORDER BY e.id LIMIT ?",
+        (n, who, reviewed, n, limit)).fetchall()
+
+
+def finished_inbox(opts, ids):
+    """Review mail left on an unclaimable ticket. No claim changes and no other mailbox moves."""
+    from trk import waits
+    if ids or not waits.number(opts['finished']) or not opts.get('full'):
+        raise C.UsageError(USAGE)
+    n = int(opts['finished'])
+    who = W.known(opts.get('as'), 'inbox --finished')
+    box = 'finished:%d' % n
+    with closing(C.connect(readonly=bool(opts.get('peek')))) as db:
+        db.execute('BEGIN')
+        if waits.source_row(db, n)['status'] != 'done':
+            raise C.TrkError('use the ordinary holder inbox for an active ticket')
+        rows = ticket_pending(db, n, who, finished=True, limit=PAGE)
+        db.rollback()
+        show(rows, who, ids, opts)
+        if not rows or opts.get('peek'):
+            return
+        # Write only after displaying the entire page. A slow terminal must not hold the board lock.
+        sys.stdout.flush()
+        with C.Tx(db):
+            if waits.source_row(db, n)['status'] == 'done' and rows[-1]['id'] > H.seen(db, who, box):
+                H.move_to(db, who, box, rows[-1]['id'])
+
+
 def cmd_inbox(args):
-    pos, opts = C.parse(args, vals=('as',), bools=('peek', 'full', 'json'))
+    pos, opts = C.parse(args, vals=('as', 'finished'), bools=('peek', 'full', 'json'))
     ids = [p[1:] if p[:1] == 'e' else p for p in pos]
+    if 'finished' in opts:
+        return finished_inbox(opts, ids)
     if not all(C.is_id(i) for i in ids):
         raise C.UsageError(USAGE)
     who, counts = W.whoami(opts.get('as')) if ids or opts.get('peek') else W.reader(opts.get('as'))
@@ -137,6 +180,10 @@ def cmd_inbox(args):
             if counts:
                 mark(db, who, rows)
     db.close()
+    return show(rows, who, ids, opts)
+
+
+def show(rows, who, ids, opts):
     if opts.get('json'):
         return C.jprint({'for': who, 'notice': W.NOTICE, 'more': len(rows) == PAGE, 'mail': [
             {'id': e['id'], 'ref': C.event_ref(e['id']), 'ts': e['ts'], 'kind': e['kind'], 'from': e['actor'], 'ws_id': e['ws_id'],

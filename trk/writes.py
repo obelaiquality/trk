@@ -63,6 +63,9 @@ def finish(db, wid, fields, actor, session, with_items=False, expect=None, recei
         hold = waits.hold(db, wid, actor)
         if hold:
             raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
+        from trk import mail
+        if mail.ticket_pending(db, wid, actor):
+            raise C.TrkError('unread message on #%d. Have its holder read trk inbox --full before finishing' % wid)
         if not with_items and db.execute(OPEN, (wid,)).fetchone():
             raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
         fields = dict(fields, next_step=None)
