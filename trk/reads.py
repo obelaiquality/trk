@@ -267,8 +267,11 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['item']['title'] = '[restricted]'
             d['item']['owner'] = None
     if w and not ended and not private:
-        from trk import learning, wait_review
+        from trk import decisions, learning, wait_review
         from itertools import islice
+        decision = decisions.unapplied(db, wid) if not it else None
+        if decision:
+            d['unapplied_decision'] = decision
         releases = list(islice(wait_review.links(db, wid), 4))
         if releases:
             d['releases'] = releases[:3]
@@ -300,6 +303,9 @@ def brief_data(db, wid, item_id=None, reader=None):
         d['commands'] = ['%s show %d --full' % (run, wid)]
     else:
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target)]
+        if d.get('unapplied_decision'):
+            d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
+                                 (run, target, d['unapplied_decision'], d['revision']))
         if not it:
             d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as YOUR-NAME' % (run, wid))
         d['commands'].append('%s done %s "<the check that passed>"' % (run, target))

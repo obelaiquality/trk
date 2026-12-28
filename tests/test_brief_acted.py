@@ -2,6 +2,7 @@
 import json
 
 from tests.test_today_lint import Base
+from trk import cli
 
 
 class BriefActed(Base):
@@ -25,6 +26,79 @@ class BriefActed(Base):
         view = self.brief()
         self.assertEqual(view.get('acted'), [])
         self.assertEqual(view['decisions'], [dict(ws_id=w, status='decided', question='Which gate?', quote='East')])
+
+    def test_administration_is_not_evidence_of_using_an_answer_P1591(self):
+        for action in ('claim', 'release', 'tell'):
+            with self.subTest(action=action):
+                w = self.ticket()
+                self.answer(w)
+                self.event(w, 'lead', 'Which gate? East', 'decision')
+                if action != 'tell':
+                    self.ok('claim', str(w), '--as', 'builder')
+                    if action == 'release':
+                        self.ok('release', str(w), '--as', 'builder')
+                else:
+                    self.ok('tell', str(w), 'Review this', '--as', 'builder')
+                self.assertNotIn(w, self.brief()['acted'])
+
+    def test_an_explicit_receipt_survives_a_later_hold_but_not_a_changed_answer(self):
+        w = self.ticket()
+        d = self.answer(w)
+        self.event(w, 'lead', 'Which gate? East', 'decision')
+        row = lambda: json.loads(self.ok('brief', str(w), '--json'))
+        before = row()
+        self.assertEqual(before['unapplied_decision'], d)
+        proof = 'The east gate opens in the two door checks'
+        self.ok('event', str(w), proof, '--decision', str(d), '--if-event', before['revision'], '--actor', 'artist')
+        self.assertEqual(self.brief()['acted'], [w])
+        self.assertNotIn('unapplied_decision', row())
+        self.assertNotIn(proof, json.dumps(self.brief()))
+        self.assertNotIn(proof, self.ok('export', '--json', '--redact'))
+        self.assertIn(proof, self.ok('brief', str(w)))
+        self.assertEqual(before['holds'], row()['holds'])
+        self.ok('set', str(w), 'waiting_on=Alex plays build 7', 'stage=playtest')
+        self.assertEqual(self.brief()['acted'], [w])
+        cli.patch_decision(self.d, d, dict(quote='West'), 'lead')
+        self.assertEqual(self.brief()['acted'], [])
+        self.assertEqual(row()['unapplied_decision'], d)
+        self.assertEqual(row()['workstream']['stage'], 'playtest')
+
+    def test_receipts_only_apply_to_the_exact_current_decision(self):
+        w = self.ticket()
+        old = self.answer(w)
+        current = self.answer(w)
+        rev = lambda: cli.row_revision(self.d, w)
+        def apply(n, at):
+            return self.cli('event', str(w), 'Checked', '--decision', str(n), '--if-event', at, '--actor', 'worker')[0]
+        stale = rev()
+        self.event(w, 'lead', 'A correction')
+        self.assertNotEqual(apply(current, stale), 0)
+        self.assertNotEqual(apply(old, rev()), 0)
+        self.assertNotEqual(apply(self.answer(self.ticket()), rev()), 0)
+        self.ok('claim', str(w), '--as', 'another')
+        self.assertNotEqual(apply(current, rev()), 0)
+        self.ok('release', str(w), '--as', 'another')
+        self.ok('set', str(w), 'comms_rules=restricted')
+        self.assertNotEqual(apply(current, rev()), 0)
+        self.ok('set', str(w), 'comms_rules=')
+        self.answer(w, status='open')
+        self.assertNotEqual(apply(current, rev()), 0)
+        self.assertEqual(self.d.execute("SELECT count(*) FROM events WHERE kind='decision_used'").fetchone()[0], 0)
+
+    def test_receipt_must_be_guarded_and_cannot_be_forged_as_a_note(self):
+        w = self.ticket()
+        d = self.answer(w, day=None)
+        self.event(w, 'other', 'Applied decision %d. old evidence' % d)
+        self.assertEqual(self.brief()['acted'], [])
+        self.assertNotEqual(self.cli('event', str(w), 'evidence', '--kind', 'decision_used')[0], 0)
+        self.assertNotEqual(self.cli('event', str(w), 'evidence', '--decision', str(d))[0], 0)
+        args = ['--decision', str(d), '--if-event', cli.row_revision(self.d, w)]
+        self.assertNotEqual(self.cli('event', str(w), '  ', *args)[0], 0)
+        self.assertNotEqual(self.cli('event', str(w), '\x00', *args)[0], 0)
+        self.ok('event', str(w), 'Passed level check', *args)
+        self.assertEqual(self.brief()['acted'], [w])
+        self.answer(w)
+        self.assertEqual(self.brief()['acted'], [])
 
     def test_last_matching_answer_then_later_owner_event_by_id(self):
         w = self.ticket('MÜLLER')

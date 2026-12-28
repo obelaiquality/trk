@@ -3808,7 +3808,7 @@ def cmd_unpark(args):
 
 
 def cmd_event(args):
-    pos, opts = parse(args, vals=('actor', 'session', 'kind'))
+    pos, opts = parse(args, vals=('actor', 'session', 'kind', 'decision', 'if-event'))
     if pos[:1] == ['add']:  # `trk event add 5 "x"` can only mean `trk event 5 "x"`
         pos = pos[1:]
     if len(pos) < 2:
@@ -3817,6 +3817,10 @@ def cmd_event(args):
     if t not in ('workstreams', 'items'):
         raise UsageError('events attach to workstreams or items')
     kind = opts.get('kind', 'note')
+    if 'decision' in opts or 'if-event' in opts:
+        if (t != 'workstreams' or 'kind' in opts or 'if-event' not in opts
+                or not re.fullmatch('[1-9][0-9]{0,17}', opts.get('decision', ''))):
+            raise UsageError('use trk event ID "change and proof" --decision NUMBER --if-event eID')
     if kind not in ENUMS[('events', 'kind')]:
         from trk import helptext
         en = ENUMS[('events', 'kind')]
@@ -3834,6 +3838,12 @@ def cmd_event(args):
                 raise TrkError('workstream %s not found' % rid)
             ws_id, item_id = rid, None
         text = ' '.join(pos[1:])
+        if 'decision' in opts:
+            from trk import decisions, who
+            actor = who.known(opts.get('actor'), 'a decision receipt')
+            check_revision(db, ws_id, opts['if-event'], actor)
+            text = decisions.receipt(db, ws_id, int(opts['decision']), text)
+            kind = 'decision_used'
         eid = add_event(db, ws_id, item_id, actor, session, kind, text)
         closed = []
         if kind == 'reply' and ws_id:
@@ -4683,22 +4693,9 @@ def cmd_q(args):
                         last[d['ws_id']] = d
                         if d['status'] == 'open':
                             unanswered.add(d['ws_id'])
-                # Match Studio's acted(): the latest literal answer marker wins. Only
-                # without a marker does an owner event on a strictly later day count.
+                from trk.decisions import used
                 for ticket, d in last.items():
-                    if ticket in unanswered or d['status'] != 'decided' or not d['owner']:
-                        continue
-                    answered = db.execute(
-                        "SELECT max(id) FROM events WHERE ws_id=? AND (instr(text,?)=1 OR "
-                        "(kind='decision' AND instr(coalesce(text,'None'),?)>0))",
-                        (ticket, 'decisions %s:' % d['id'], d['question'])).fetchone()[0]
-                    if not (answered or d['decided_on']):
-                        continue
-                    after = 'id>?' if answered else 'substr(ts,1,10)>?'
-                    actors = db.execute('SELECT actor FROM events WHERE ws_id=? AND ' + after,
-                                        (ticket, answered or d['decided_on']))
-                    owner = d['owner'].lower()  # SQLite lower() only handles ASCII.
-                    if any(str(row[0]).lower() == owner for row in actors):
+                    if ticket not in unanswered and d['status'] == 'decided' and used(db, d):
                         acted.append(ticket)
             from trk import who
             ready = [r for r in run_view(db, 'ready') if r['id'] in allowed][:7]
@@ -4811,7 +4808,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
-        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery')
+        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery', 'decision_used')
         out['events'] = [r for r in out['events'] if r['kind'] not in private_kinds and not
                          (r['kind'] in ('field', 'status') and r['ws_id'] in copied and
                           any(k in (r['text'] or '') for k in ('next_step:', 'status_reason:')))]

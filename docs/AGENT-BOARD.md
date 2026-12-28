@@ -76,6 +76,18 @@ The inbox starts with the oldest pending message. Its page can include tickets o
 
 With `--json`, a nonempty preview adds `inbox`. Each entry in `inbox.mail` has an event ID, a reference and a one-line preview. An ellipsis marks a cut. `more` means other eligible messages remain. Use `fetch`, `peek` and `advance` for the three commands above.
 
+## Use an earlier answer
+
+An old answer can stay in the queue when the worker and ticket owner have different names. Read `trk brief 12 --json`. Check the exact answer, the change and its evidence. Use the `unapplied_decision` number and `revision` from the brief in your next note.
+
+```sh
+trk event 12 "Used the east gate in both passing route checks at 4be1c07" --decision 7 --if-event e90 --actor iris
+```
+
+The note tells the queue that someone used this answer. A new answer or correction needs fresh evidence. An open question, another holder or a changed ticket stops the write. The note cannot approve a decision, clear a wait or complete a ticket.
+
+`trk q brief --json` includes `acted` when it lists decisions. It contains ticket IDs for the latest answered questions with evidence or subsequent work by the owner. A claim, release or message is insufficient. For old decisions without an answer event, TRK counts owner work only on a later day. The list can be empty. Workers on older trackers can still use the usual event history.
+
 ## Hand-back
 
 ```sh
