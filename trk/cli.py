@@ -6477,7 +6477,7 @@ work and setup
   play [<id>] | play new | ask | answer | finish     a card of questions about one build
   ui [--open] | doctor | init                        the web page | check the setup | make or upgrade the database
 rare (help --all): demo dupes export groom history hook ingest learn link render roa route session-usage sessions spec
-                   stats sweep tick usage-sync wait deliver lesson
+                   stats sweep tick trace usage-sync wait deliver lesson
 options of write commands: --actor NAME, --session ID"""
 
 COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set,
@@ -6494,6 +6494,7 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'wait': lambda a: __import__('trk.waits', fromlist=['x']).cmd_wait(a),
             'deliver': lambda a: __import__('trk.waits', fromlist=['x']).cmd_deliver(a),
             'lesson': lambda a: __import__('trk.learning', fromlist=['x']).cmd_lesson(a),
+            'trace': lambda a: __import__('trk.trace', fromlist=['x']).cmd_trace(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
             'tell': lambda a: __import__('trk.mail', fromlist=['x']).cmd_tell(a),
             'inbox': lambda a: __import__('trk.mail', fromlist=['x']).cmd_inbox(a),

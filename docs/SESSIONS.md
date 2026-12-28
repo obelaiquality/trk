@@ -78,6 +78,33 @@ trk link <session_id> --clear           unlink; the hook and the backfill leave 
 
 In the UI, an item in the Items tab lists its sessions and has a "Copy start command" button (`trk work <id>`). A workstream's Overview shows unlinked sessions whose evidence points at it, each with a Link button. The same data is at `GET /api/sessions?unlinked=1`, and `PATCH /api/sessions/<id>` takes only `item_id` and `ws_id`.
 
+## Local archive links
+
+```
+trk trace 42
+trk trace 42 --json
+trk trace --anchors --json
+```
+
+To opt in, use your local archive tool to put an index at `<database path>.traces.jsonl`. For example, use `tracker.db.traces.jsonl` next to `tracker.db`. To select another private file, set `TRK_TRACE_INDEX`. Keep the index out of source control. These commands read only the board and index. They do not open an archive or change session links.
+
+The text view gives the event number and a selector, `provider:session:version:first-last`. Give that selector to your local archive reader. Match the provider and both hashes exactly. Read only the indicated range of dialogue in that version. The first and last numbers start at 1 and include both ends. A session can cover several tickets. If the reader cannot verify the version or range, treat the link as unknown.
+
+The text view lists up to 30 links. The `trk.trace-links/1` JSON response gives the requested `ticket` and all matching rows in `links`. An empty list means unknown. TRK checks the event and its visibility again on each lookup. A completed ticket can supply evidence. Missing, parked or restricted tickets cannot.
+
+For an indexer, `--anchors --json` gives `trk.trace-anchors/1` with an `events` list. Each entry has `ticket`, `event`, the board's UTC timestamp `ts` and a SHA-256 digest `anchor` of the exact event. Copy the ticket, event and anchor into a link only when you have evidence for that dialogue range. A timestamp alone cannot establish a match.
+
+Write one UTF-8 JSON object per line with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `trk.trace/1` |
+| `ticket`, `event`, `first`, `last` | Positive integers. Use `last` greater than or equal to `first`. |
+| `anchor`, `session`, `version` | 64 lowercase hexadecimal characters each |
+| `provider` | A lowercase ASCII letter followed by up to 23 lowercase ASCII letters, digits, hyphens or underscores |
+
+TRK skips invalid lines and counts identical links once. Use a regular file of up to 32 MiB and 50,000 lines. Each line can use up to 1,024 bytes including its newline. If the index is missing, unreadable, too large or a symbolic link, TRK returns no links. An anchor request over 50,000 events fails as a whole.
+
 ## Backfill
 
 `trk usage-sync` also looks at sessions that have a uuid and no item. It reads the first 200 lines (512 KB at most) of the transcript for the folder, the branch and the first prompt, and links only on one exact key, or on a folder match when the workstream is empty. It respects `--dry-run`, logs events as `usage-sync`, and stores the folder and branch but not the text.
