@@ -27,7 +27,7 @@ HELP = {
         'trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'],
         ['Give the exact revision. Use on=NAME for a review or decision or on=@NAME for a local inbox notice. See docs/BOARD-SWEEP.md.']),
     'deliver': ('preview delivery or record proof and advance matching waits', [
-        'trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID] [--apply] [--as NAME] [--json]'],
+        'trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'],
         ['Only --apply with proof writes. Confirm exact references. A delivery never closes work or decides for someone.']),
     'lesson': ('record what happened when using a learned fact', [
         'trk lesson ID FACT applied|contradicted|unclear proof=".." [--as NAME] [--json]',

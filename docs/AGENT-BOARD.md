@@ -102,6 +102,7 @@ By default, the ticket waits for the lead and your claim ends. One call writes t
 - Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
 - A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
 - When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.
+- A handback arriving during a registered release wait, playtest or decision adds a report and leaves the hold in place. Read the latest brief before changing who reviews the work.
 - To resume an unstaged hand-back, set `status=in_progress waiting_on=` together. TRK clears the generated hand-back reason only when it still belongs to that ticket and recipient. Check any other hold before you change it.
 - `status=done` must pass the same rules as `trk done`.
 - A new commit starts in `in_review`. Read the commit and run `trk check` before you use it as proof.

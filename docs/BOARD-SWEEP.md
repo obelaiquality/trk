@@ -65,6 +65,10 @@ An integration with its own start checks can set `TRK_MANUAL_READY_AREAS` to a c
 
 Registration accepts active, unblocked work. To replace an existing hold, first review it with its owner. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends. Read the latest brief before correcting a changed ticket. A matching name alone never rewrites an old wait.
 
+If every reviewed ticket acquires a claim while you check the release, you can still record its verified contents. Use `--bindings none` with the preview's `--if-event eID`, verified `refs=` and proof. This moves zero tickets even if the claims end during the check. Their briefs show the held receipt. Preview again after the holders finish.
+
+A late handback stays in the timeline. It cannot replace a registered release wait or redirect a decision or playtest. Read the report before changing the instructions. A fresh report on a registered ticket counts as a change and blocks the old instruction.
+
 ## At handoff
 
 Read the saved report when you finish a job. Check the highest priority affected row first. A repeated job summary, missing wait, missing next action, inactive dependency or overdue review is a prompt to inspect evidence. Preserve an open failure until you can name the result that superseded it. Record the result with `trk event`. Use `trk set` for the specific status or next action only. Keep test results separate from playtest approval. Do not clear a person's hold because a build passed.

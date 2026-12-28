@@ -13,7 +13,7 @@ from trk import claims, cli as C, who as W
 from trk.wait_review import decode, key
 
 WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'
-DELIVER = 'usage: trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID] [--apply] [--as NAME] [--json]'
+DELIVER = 'usage: trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'
 REF = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,127}')
 EVENT = re.compile(r'e[0-9]{1,19}')
 
@@ -218,6 +218,12 @@ def cmd_deliver(args):
     refs = set(f['refs'].split(',')) if 'refs' in f else set()
     expect = opts.get('if-event')
     bindings = set(opts['bindings'].split(',')) if 'bindings' in opts else None
+    if bindings == {'none'}:
+        # A late claim can leave the adapter with verified contents but no
+        # ticket to move. A release of that claim must not widen this set.
+        if not expect or not refs:
+            raise C.UsageError(DELIVER)
+        bindings = set()
     if expect is not None and not EVENT.fullmatch(expect) or bindings is not None and not all(EVENT.fullmatch(b) for b in bindings):
         raise C.UsageError(DELIVER)
     if not f.get('key') or opts.get('apply') and not f.get('proof') or not all(REF.fullmatch(r) for r in refs):

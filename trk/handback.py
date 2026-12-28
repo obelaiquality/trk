@@ -106,6 +106,8 @@ def stays(w, claim, who):
         return 'the ticket is parked'
     if claim and claim['live'] and claim['holder'] != who:
         return '%s holds the ticket until %s' % (claim['holder'], C.timeline_when(claim['until']))
+    if w['stage'] in ('decision', 'playtest'):
+        return 'a review is pending'
     return None
 
 
@@ -134,6 +136,14 @@ def do_handback(db, n, f, who, session):
         raise C.TrkError('workstream %d not found' % n)
     claim = claim_of(db, n)
     why = stays(w, claim, who)
+    if not why and w['status'] == 'waiting' and w['stage'] == 'integration':
+        # The report may have been composed before another worker registered
+        # the release. Keep its evidence without replacing the dependency.
+        from trk.wait_review import decode, key
+        binding = db.execute("""SELECT text FROM events WHERE ws_id=? AND item_id IS NULL
+                                AND kind='wait_for' ORDER BY id DESC LIMIT 1""", (n,)).fetchone()
+        if binding and decode(binding[0]).get('key') == key(w['waiting_on']):
+            why = 'a release wait is registered'
     if why and 'plan' in f:
         raise C.TrkError('cannot register the hand-back because ' + why)
     eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
