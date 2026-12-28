@@ -92,6 +92,8 @@ The text view gives the event number and a selector, `provider:session:version:f
 
 The text view lists up to 30 links. The `trk.trace-links/1` JSON response gives the requested `ticket` and all matching rows in `links`. An empty list means unknown. TRK checks the event and its visibility again on each lookup. A completed ticket can supply evidence. Missing, parked or restricted tickets cannot.
 
+On eligible tickets, **Conversation history** in the overview shows up to five links and a command to copy.
+
 For an indexer, `--anchors --json` gives `trk.trace-anchors/1` with an `events` list. Each entry has `ticket`, `event`, the board's UTC timestamp `ts` and a SHA-256 digest `anchor` of the exact event. Copy the ticket, event and anchor into a link only when you have evidence for that dialogue range. A timestamp alone cannot establish a match.
 
 Set `TRK_TRACE_RECEIPT=1` to identify the event from a successful text write. Use `event`, `set`, `done` or `check` with a workstream number as the first argument. After commit, the last line of standard output gives `trk.trace-receipt/1 TICKET EVENT ANCHOR`. Both numbers are decimal. Match all three values against the visible board anchors. The number after `ok check` identifies a check in a separate table.
@@ -106,6 +108,9 @@ Write one UTF-8 JSON object per line with exactly these fields.
 | `ticket`, `event`, `first`, `last` | Positive integers. Use `last` greater than or equal to `first`. |
 | `anchor`, `session`, `version` | 64 lowercase hexadecimal characters each |
 | `provider` | A lowercase ASCII letter followed by up to 23 lowercase ASCII letters, digits, hyphens or underscores |
+| `basis` (optional) | Use `citation` or `legacy` only. Omit the field for a confirmed event receipt. |
+
+The text view labels a citation or a legacy reference. JSON keeps its `basis`. A citation records a curator's explicit link from a hashed message to an exact event. It does not establish who executed the task. A legacy match relies on identifiers and time. For the same event and selector, a confirmed receipt takes priority over a citation. A citation takes priority over a legacy match.
 
 TRK skips invalid lines and counts identical links once. Use a regular file of up to 32 MiB and 50,000 lines. Each line can use up to 1,024 bytes including its newline. If the index is missing, unreadable, too large or a symbolic link, TRK returns no links. An anchor request over 50,000 events fails as a whole.
 

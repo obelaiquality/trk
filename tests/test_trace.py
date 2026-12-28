@@ -131,6 +131,39 @@ class Traces(Base):
         self.assertEqual(result, dict(schema='trk.trace-links/1', ticket=ticket, links=result['links']))
         return result['links']
 
+    def test_only_named_sources_can_supplement_a_link(self):
+        event, = self.anchors()
+        citation = dict(self.link(event, 2), basis='citation')
+        legacy = dict(self.link(event, 4), basis='legacy')
+        invalid = [dict(self.link(event), basis=b) for b in (None, '', False, [], 'confirmed', 'Citation', 'legacy ')]
+        invalid.append(dict(citation, first=1, explanation='private'))
+        self.path.write_text('\n'.join(map(json.dumps, invalid + [legacy, citation, legacy])))
+        self.assertEqual(self.links(self.w), [citation, legacy])
+        text = self.ok('trace', str(self.w))
+        self.assertIn('[citation]', text)
+        self.assertIn('[legacy]', text)
+        self.assertNotIn('private', text)
+
+    def test_one_selector_keeps_strongest_basis_in_either_order(self):
+        direct = self.link(self.anchors()[0])
+        citation, legacy = (dict(direct, basis=b) for b in ('citation', 'legacy'))
+        for strongest, rest in ((direct, [legacy, citation]), (citation, [legacy])):
+            for rows in ([strongest, *rest], [*rest, strongest]):
+                with self.subTest(basis=strongest.get('basis'), first=rows[0].get('basis')):
+                    self.path.write_text('\n'.join(map(json.dumps, rows)))
+                    self.assertEqual(self.links(self.w), [strongest])
+
+    def test_board_lookup_reuses_the_connection_and_skips_events_without_candidates(self):
+        from trk import trace
+        row = dict(self.link(self.anchors()[0]), basis='citation')
+        self.path.write_text(json.dumps(row))
+        with patch.object(cli, 'connect', side_effect=AssertionError('second connection')):
+            with patch.object(trace, 'anchors', side_effect=AssertionError('no candidates')):
+                self.assertEqual(trace.links(self.w + 1, self.d), [])
+            self.assertEqual(trace.links(self.w, self.d), [row])
+            self.d.execute('UPDATE workstreams SET parked=1')
+            self.assertEqual(trace.links(self.w, self.d), [])
+
     def test_one_session_two_tickets_and_repeated_read_only_lookup(self):
         done = self.ws(status='done')
         self.ins('events', ws_id=done, text='second note')

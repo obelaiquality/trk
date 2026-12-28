@@ -13,6 +13,8 @@ MAX_ROWS = 50000
 MAX_BYTES = 32 * 1024 * 1024
 FIELDS = ('ticket', 'event', 'provider', 'session', 'version', 'first', 'last', 'anchor', 'schema')
 FIELD_SET = frozenset(FIELDS)
+TAGGED = FIELD_SET | {'basis'}
+RANK = {'legacy': 0, 'citation': 1, None: 2}  # An absent basis denotes a confirmed receipt.
 HASH = re.compile('[0-9a-f]{64}')
 PROVIDER = re.compile('[a-z][a-z0-9_-]{0,23}')
 UTC = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
@@ -61,7 +63,7 @@ class Receipt:
             pass  # An unavailable receipt cannot undo a successful write.
 
 
-def anchors(ticket=None):
+def anchors(ticket=None, db=None):
     """The indexer and the lookup must hash the same exact event under the same visibility rules."""
     sql = VISIBLE
     params = []
@@ -69,7 +71,8 @@ def anchors(ticket=None):
         sql += ' AND e.ws_id=?'
         params.append(ticket)
     try:
-        db = C.connect(readonly=True)
+        if db is None:
+            db = C.connect(readonly=True)
         rows = db.execute(sql + ' ORDER BY e.id LIMIT ?', params + [MAX_ROWS + 1])
         events = []
         for i, row in enumerate(rows):
@@ -104,7 +107,10 @@ def record(raw, ticket):
         row = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError):
         return
-    if not isinstance(row, dict) or row.get('ticket') != ticket or row.keys() != FIELD_SET or row['schema'] != 'trk.trace/1':
+    if (not isinstance(row, dict) or row.get('ticket') != ticket or row.keys() not in (FIELD_SET, TAGGED)
+            or row['schema'] != 'trk.trace/1'):
+        return
+    if 'basis' in row and (not isinstance(row['basis'], str) or row['basis'] not in RANK):
         return
     if not all(positive(row[k]) for k in ('ticket', 'event', 'first', 'last')):
         return
@@ -131,10 +137,21 @@ def indexed(ticket):
                     return []
                 row = record(raw, ticket)
                 if row:
-                    links[tuple(row[k] for k in FIELDS)] = row
+                    key = tuple(row[k] for k in FIELDS)
+                    if key not in links or RANK[row.get('basis')] > RANK[links[key].get('basis')]:
+                        links[key] = row
     except (OSError, ValueError):
         return []
     return [links[key] for key in sorted(links)]
+
+
+def links(ticket, db=None):
+    """The board detail can reuse its connection and skip an empty lookup."""
+    candidates = indexed(ticket)
+    if db is not None and not candidates:
+        return []
+    live = {e['event']: e['anchor'] for e in anchors(ticket, db)}
+    return [r for r in candidates if live.get(r['event']) == r['anchor']]
 
 
 def cmd_trace(args):
@@ -145,14 +162,14 @@ def cmd_trace(args):
     ticket = int(arg) if C.is_id(arg) and len(arg) <= 19 else 0
     if not positive(ticket):
         raise C.UsageError('usage: trk trace ID [--json] | trk trace --anchors --json')
-    candidates = indexed(ticket)
-    live = {e['event']: e['anchor'] for e in anchors(ticket)}
-    links = [r for r in candidates if live.get(r['event']) == r['anchor']]
+    rows = links(ticket)
     if '--json' in args:
-        return C.jprint(dict(schema='trk.trace-links/1', ticket=ticket, links=links))
-    if not links:
+        return C.jprint(dict(schema='trk.trace-links/1', ticket=ticket, links=rows))
+    if not rows:
         print('Unknown. No verified archive link for this ticket.')
-    for r in links[:reads.SHOWN]:
-        print('e%(event)d  %(provider)s:%(session)s:%(version)s:%(first)d-%(last)d' % r)
-    if len(links) > reads.SHOWN:
-        print('(%d more, use --json)' % (len(links) - reads.SHOWN))
+    for r in rows[:reads.SHOWN]:
+        label = '[%s] ' % r['basis'] if 'basis' in r else ''
+        selector = '{provider}:{session}:{version}:{first}-{last}'.format(**r)
+        print('e%d  %s%s' % (r['event'], label, selector))
+    if len(rows) > reads.SHOWN:
+        print('(%d more, use --json)' % (len(rows) - reads.SHOWN))
