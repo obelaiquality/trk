@@ -1685,6 +1685,9 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
         eid = add_event(db, ws_id, item_id, actor, session, ev_kind, text)
         save_event_values(db, eid, full)
+        if table == 'items' and fields.get('ws_id') is not None and fields['ws_id'] != ws_id:
+            # Invalidate the destination brief without copying the source's field history.
+            add_event(db, fields['ws_id'], item_id, actor, session, 'field', 'An item moved here.')
         if receipt:
             receipt.capture(db, eid)
     if sent_now:
