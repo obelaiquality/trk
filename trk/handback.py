@@ -63,7 +63,7 @@ def move_to(db, name, box, event_id):
 
 # ---------------------------------------------------------------- write
 
-def fields_of(rest):
+def fields_of(rest, *, guarded=False):
     f = {}
     for a in rest:
         k, eq, v = a.partition('=')
@@ -84,10 +84,11 @@ def fields_of(rest):
         raise C.UsageError('status=%s is not one of %s' % (f['status'][:30], ', '.join(STATUSES)))
     if f.get('to'):
         W.checked(f['to'], 'to=')
-    if any(k in f for k in RELEASE):
+    registering = any(k in f for k in RELEASE)
+    if (guarded or registering) and len({a.partition('=')[0] for a in rest}) != len(rest):
+        raise C.UsageError('give each hand-back field only once')
+    if registering:
         from trk import waits
-        if len({a.partition('=')[0] for a in rest}) != len(rest):
-            raise C.UsageError('give each release hand-back field only once')
         if f['status'] != 'waiting' or f['red'] != 'none' or len(f['head']) not in (40, 64) or not f.get('next'):
             raise C.UsageError('a release hand-back needs a full commit ID, red=none, next= and status=waiting')
         plan = {k: f[k] for k in RELEASE + ('next',) if k in f}
@@ -181,7 +182,8 @@ def cmd_handback(args):
         return show(pos[1], opts)
     if not pos or not C.is_id(pos[0]):
         raise C.UsageError(USAGE)
-    f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
+    f = fields_of(pos[1:], guarded='if-event' in opts)
+    n, who = int(pos[0]), W.known(opts.get('as'), 'a hand-back')
     db = C.connect()
     with C.board_change(db):
         C.check_revision(db, n, opts.get('if-event'), who)

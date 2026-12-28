@@ -137,6 +137,7 @@ trk handback 12 head=4be1c07 proved="900 tests passed" red="none" lead="Review t
 By default, the ticket waits for the lead and your claim ends. One call writes the report, saves the commit as a ref, sets `next_step` and sets `waiting_on` to the lead.
 
 - `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
+- Give each field once. A handback with `--if-event` or a release registration rejects repeated fields and leaves the claim intact. If a check fails, describe it in `red`. Use `&&` between dependent shell commands so a later read cannot hide a failed write.
 - Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
 - A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
 - When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.
