@@ -1,6 +1,6 @@
 # trk: a personal work orchestrator for Claude Code. SQLite is the source of truth; the markdown file is a rendered view.
 # Python 3.9 stdlib only. Hot-path imports: sqlite3, sys, json, os, time. Everything else is lazy.
-import re, sqlite3, sys, json, os, time, contextlib
+import re, sqlite3, sys, json, os, time, contextlib, contextvars
 
 SCHEMA_VERSION = 15
 BUSY_S = 15  # how long a command waits for another write; with many agents on one board 3 s was too short
@@ -1096,6 +1096,21 @@ def say_busy():
         raise TrkError('the board is busy: another command held it for %g s. Nothing was written; run it again' % BUSY_S)
 
 
+# A long-running client can call main() repeatedly. Scope handles to one invocation,
+# including nested commands, without taking ownership of the caller's connections.
+_handles = contextvars.ContextVar('trk_handles', default=None)
+
+
+@contextlib.contextmanager
+def command_handles():
+    with contextlib.ExitStack() as stack:
+        token = _handles.set(stack)
+        try:
+            yield
+        finally:
+            _handles.reset(token)
+
+
 def connect(create=False, *, readonly=False):
     if not create and not os.path.exists(db_path()):
         raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
@@ -1104,13 +1119,20 @@ def connect(create=False, *, readonly=False):
         db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=BUSY_S)
     else:
         db = sqlite3.connect(db_path(), isolation_level=None, timeout=BUSY_S)
-        with say_busy():
-            db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
-                             'PRAGMA busy_timeout=%d;PRAGMA temp_store=MEMORY;' % int(BUSY_S * 1000))
-    db.row_factory = sqlite3.Row
-    if not create:
-        if db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+    try:
+        if not readonly:
+            with say_busy():
+                db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
+                                 'PRAGMA busy_timeout=%d;PRAGMA temp_store=MEMORY;' % int(BUSY_S * 1000))
+        db.row_factory = sqlite3.Row
+        if not create and db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
             raise TrkError('schema is old; run: trk init')
+    except BaseException:
+        db.close()
+        raise
+    stack = _handles.get()
+    if stack is not None:
+        stack.callback(db.close)
     return db
 
 
@@ -6335,7 +6357,8 @@ def main(argv=None):
         return helptext.fail(argv, helptext.unknown_command(name), 64)
     os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
     try:
-        fn(rest)
+        with command_handles():
+            fn(rest)
     except CheckFailed:
         return 1
     except UsageError as e:
