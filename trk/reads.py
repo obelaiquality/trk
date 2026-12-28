@@ -338,6 +338,10 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['inbox'] = inbox
     d['more'] = [] if d['left_out'] else (['%s show %d --full' % (run, wid), '%s timeline %d' % (run, wid)] if w else []) + [
         '%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2]]
+    # A clipped counterexample may omit the observation that changed the decision.
+    for lesson in d.get('lessons', ()):
+        if lesson.get('counterexample', {}).get('proof', '').endswith('…'):
+            d['more'].append('%s lesson summary f%d' % (run, lesson['fact']))
     d['search_facts'] = '%s facts "<word>"' % run
     claim = d.get('claim')
     if private:

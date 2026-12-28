@@ -187,6 +187,24 @@ class Lessons(Base):
                     self.assertNotIn('contradicted on', hidden)
                     self.assertIn(good['ref'], hidden)
 
+    def test_clipped_counterexample_points_to_review_before_reuse(self):
+        witness = self.ws('Timing check')
+        proof = 'Side view. ' + 'Early press. ' * 10 + 'Overhead shows the turn began before the signal.'
+        self.record(witness, 'contradicted', proof)
+        target, command = str(self.target), 'lesson summary f%d' % self.fact
+        brief = json.loads(self.ok('brief', target, '--json'))
+        pointers = [c for c in brief['more'] if c.endswith(command)]
+        self.assertEqual(len(pointers), 1)
+        pointer, = pointers
+        self.assertIn(pointer, self.ok('brief', target))
+        self.assertNotIn('Overhead', str(brief))
+        self.assertIn('Overhead', self.ok(*shlex.split(command)))
+        self.record(witness, 'contradicted', 'Short result')
+        self.assertNotIn(command, self.ok('brief', target))
+        self.record(witness, 'contradicted', proof + ' Check twice.')
+        self.ok('park', str(witness), 'paused')
+        self.assertNotIn(command, self.ok('brief', target, '--json'))
+
     def test_only_the_latest_current_counterexample_is_visible(self):
         reader = str(self.target)
         first, second = self.ws('First trial'), self.ws('Second trial')
