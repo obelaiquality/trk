@@ -8,6 +8,9 @@ import os, sys
 import re
 
 LEAD = 'orchestrator'
+# Guarded worker commands must not borrow or renew a named lease. This label
+# cannot match NAME, including when a brief is copied into a different shell.
+UNNAMED = '(unnamed)'
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,59}')
 WALK_MAX = 25  # folders climbed looking for .git
 # Control characters but the line break, and the characters that nobody sees: zero-width, direction marks and the tag block.

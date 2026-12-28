@@ -353,8 +353,8 @@ def brief_data(db, wid, item_id=None, reader=None):
         guard = C.report_guard(wid, item_id, d['revision'], reader)
         if d.get('lessons'):
             fact = 'f%d' % d['lessons'][0]['fact'] if len(d['lessons']) == 1 else 'fID'
-            d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>"%s' % (
-                run, wid, fact, ' --as ' + reader if reader else '')
+            d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>" --if-event %s%s' % (
+                run, wid, fact, d['revision'], ' --as ' + reader if reader else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
         if d.get('unapplied_decision'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %

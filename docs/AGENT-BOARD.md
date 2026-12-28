@@ -35,6 +35,8 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 
 ## Claims
 
+An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a claim. Use an explicit name when taking work, returning it or recording a lesson.
+
 | Command | Effect |
 |---|---|
 | `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |

@@ -40,8 +40,10 @@ class PortableExample(Base):
         sample = re.search(r'```sh\n(trk claim .*?)\n```', page.read_text(encoding='utf-8'), re.S)
         self.assertIsNotNone(sample)
         replies = {}
-        for line in sample[1].splitlines():
-            exe, cmd, *args = shlex.split(line)
+        lines = sample[1].splitlines()
+        for i, line in enumerate(lines):
+            self.assertEqual(line.endswith(' &&'), i < len(lines) - 1)
+            exe, cmd, *args = shlex.split(line.removesuffix(' &&'))
             self.assertEqual(exe, 'trk')
             self.assertIn(cmd, ('claim', 'inbox', 'brief'))
             replies[cmd] = self.ok(cmd, *('1' if arg == '12' else arg for arg in args))

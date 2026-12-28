@@ -24,8 +24,8 @@ Replace example IDs, paths and facts with verified values. Read `trk show ID`. `
 Use one stable name per worker. Take the assigned ticket once, read your mail, then refresh the brief before writing. For unassigned queue work, use `--next` in place of the ticket number on the claim.
 
 ```sh
-trk claim 12 --brief --as iris
-trk inbox --full --as iris
+trk claim 12 --brief --as iris &&
+trk inbox --full --as iris &&
 trk brief 12 --json --as iris
 ```
 

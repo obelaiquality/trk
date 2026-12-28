@@ -3315,10 +3315,10 @@ def cmd_work(args):
         raise UsageError('bad item id %r (use N or item:N)' % pos[0])
     import shlex, shutil, uuid
     item_id = int(raw)
-    actor = opts.get('actor') or default_actor()
     from trk import reads, who
     name, known = who.whoami(opts.get('actor'))
     reader = name if known and who.NAME.fullmatch(name) else None
+    actor = reader or who.UNNAMED
     db = connect(readonly=preview)
     try:
         db.execute('BEGIN')
@@ -3669,6 +3669,11 @@ def cmd_init(args):
 
 
 def get_actor(opts):
+    if 'if-event' in opts and not opts.get('actor'):
+        from trk import who
+        name, known = who.whoami()
+        actor = name if known and who.NAME.fullmatch(name) else who.UNNAMED
+        return actor, opts.get('session') or default_session()
     return opts.get('actor') or default_actor(), opts.get('session') or default_session()
 
 
@@ -3693,7 +3698,8 @@ def item_revision(db, wid, item_id):
 
 def report_guard(wid, item_id, revision, reader):
     """Only put a checked worker name from the current read into a copyable command."""
-    actor = ' --actor ' + reader if reader else ''
+    from trk import who
+    actor = ' --actor ' + (reader or '"%s"' % who.UNNAMED)
     parent = ' --parent %s' % (wid if wid is not None else 'none') if item_id is not None else ''
     return actor + parent + ' --if-event ' + revision
 
@@ -4506,6 +4512,10 @@ def cmd_show(args):
         if n:
             print()
         print_show(db, d, bool(opts.get('full')))
+        if len(ids) == 1 and not opts.get('full') and d['workstream']['status'] == 'in_progress':
+            from trk import waits
+            if waits.visible(d['workstream']):
+                print('For the worker brief, use %s brief %d --as NAME' % (prog() or 'trk', i))
     if missing:
         raise TrkError('; '.join(missing))
 

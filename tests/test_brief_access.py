@@ -124,6 +124,59 @@ class Access(Claiming):
         os.environ.pop('TRK_ACTOR')
         self.assertEqual(self.read(w, name=None)['commands'], [])
 
+    def test_anonymous_reports_cannot_revive_or_borrow_the_lead_lease_P1604(self):
+        os.environ.pop('TRK_ACTOR')
+        for renewal in ('same ticket', 'other ticket', 'changed terminal'):
+            with self.subTest(renewal=renewal):
+                w = self.ws()
+                other = self.ws()
+                i = self.item(w, status='open')
+                self.claim(w, 'orchestrator')
+                self.lapse(w)
+                parent = self.read(w, name=None)
+                child = self.read('item:%d' % i, name=None)
+                if renewal == 'same ticket':
+                    self.claim(w, 'orchestrator')
+                else:
+                    self.ok('event', str(other), 'Still here', '--actor', 'orchestrator')
+                revision = parent['revision']
+                self.assertEqual(cli.row_revision(self.d, w), revision)
+                self.assertFalse(self.read(w, name=None)['commands'])
+                self.bad('set', str(w), 'next_step=x', '--if-event', revision)
+                env = {'TRK_ACTOR': 'orchestrator'} if renewal == 'changed terminal' else {}
+                with mock.patch.dict(os.environ, env):
+                    for command in child['commands'] + parent['commands']:
+                        if ' handback ' not in command:
+                            self.bad(*shlex.split(command)[1:])
+                self.assertEqual(cli.row_revision(self.d, w), revision)
+                self.assertIsNone(self.row(w)['ended_at'])
+                self.assertEqual(self.status(w), 'in_progress')
+                self.assertEqual(self.sql('SELECT status FROM items WHERE id=?', i)[0][0], 'open')
+
+    def test_no_implicit_lease_renewal_by_anonymous_reporting(self):
+        os.environ.pop('TRK_ACTOR')
+        w, other = self.ws(), self.ws()
+        self.claim(w, 'orchestrator')
+        self.lapse(w)
+        previous = self.row(w)['until']
+        note = self.read(other, name=None)['commands'][0]
+        self.ok(*shlex.split(note)[1:])
+        self.assertEqual(self.row(w)['until'], previous)
+        self.assertNotEqual(self.sql('SELECT actor FROM events ORDER BY id DESC LIMIT 1')[0][0], 'orchestrator')
+
+    def test_single_active_show_points_workers_to_the_brief_without_polluting_exports(self):
+        w = str(self.ws())
+        other = str(self.ws())
+        os.environ['TRK_PROG'] = 'python3 tools/board.py task'
+        hint = 'python3 tools/board.py task brief %s --as NAME' % w
+        self.assertIn(hint, self.ok('show', w))
+        for args in (('--brief',), ('--full',), ('--json',), ('--fields', 'title'), (other,)):
+            self.assertNotIn(hint, self.ok('show', w, *args))
+        self.ok('set', w, 'boundary_ok=0')
+        self.assertNotIn(hint, self.ok('show', w))
+        self.ok('set', w, 'boundary_ok=1', 'status=done')
+        self.assertNotIn(hint, self.ok('show', w))
+
     def test_new_claim_after_a_brief_blocks_the_handoff_too(self):
         w = self.ws()
         handoff, = [s for s in self.read(w)['commands'] if ' handback ' in s]

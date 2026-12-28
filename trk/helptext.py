@@ -30,7 +30,7 @@ HELP = {
         'trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'],
         ['Only --apply with proof writes. Confirm exact references. A delivery never closes work or decides for someone.']),
     'lesson': ('record what happened when using a learned fact', [
-        'trk lesson ID FACT applied|contradicted|unclear proof=".." [--as NAME] [--json]',
+        'trk lesson ID FACT applied|contradicted|unclear proof=".." [--if-event eID] [--as NAME] [--json]',
         'trk lesson summary [FACT] [--json]'], ['A contradiction prompts review. Only an explicit fact can replace another.']),
     'q': ('a view: a ready-made list', ['trk q <view> ' + LIST, 'trk q brief --json', 'trk q run:ID --json'],
           ['A run gives its ID, name, attempt and outcome. Missing or restricted runs give {}.',

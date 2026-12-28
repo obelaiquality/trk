@@ -1,5 +1,6 @@
 """A result belongs to one task and one version of a fact. Temporary boards only."""
 import json
+import shlex
 
 from tests.test_facts import Base, cli
 from trk import learning, reads
@@ -17,6 +18,43 @@ class Lessons(Base):
 
     def summary(self, *ids):
         return json.loads(self.ok('lesson', 'summary', *map(str, ids), '--json'))['lessons']
+
+    def report(self, target, name='worker', outcome='applied', proof='First try'):
+        brief = json.loads(self.ok('brief', str(target), '--as', name, '--json'))
+        line = brief['lesson_command'].replace('<outcome>', outcome).replace('<observation and evidence>', proof)
+        words = shlex.split(line)
+        return words[words.index('lesson'):] + ['--json']
+
+    def test_late_reports_do_not_replace_a_current_contradiction_P1606(self):
+        for change in ('new holder', 'owner correction', 'other note'):
+            with self.subTest(change=change):
+                target = self.ws('Checkout revision')
+                stale = self.report(target)
+                holder = 'reviewer' if change == 'new holder' else 'worker'
+                if change == 'new holder':
+                    self.ok('claim', str(target), '--as', holder)
+                bad = self.report(target, holder, 'contradicted', 'Two charges')
+                receipt = json.loads(self.ok(*bad))
+                if change == 'other note':
+                    self.ok('event', str(target), 'Further test')
+                self.assertEqual(self.cli(*stale)[0], 1)
+                row, = [r for r in self.summary(self.fact)[0]['results'] if r['target'] == target]
+                self.assertEqual((row['outcome'], row['ref']), ('contradicted', receipt['ref']))
+                self.assertTrue(json.loads(self.ok(*bad))['duplicate'])
+                confirmed = self.report(target, holder, 'applied', 'Second try after repair')
+                self.assertFalse(json.loads(self.ok(*confirmed))['duplicate'])
+                self.assertTrue(json.loads(self.ok(*bad))['duplicate'])
+                row, = [r for r in self.summary(self.fact)[0]['results'] if r['target'] == target]
+                self.assertEqual(row['proof'], 'Second try after repair')
+
+    def test_lessons_check_ownership_even_with_a_fresh_revision(self):
+        self.ok('claim', str(self.target), '--as', 'worker')
+        wrong = self.report(self.target)
+        wrong[wrong.index('worker')] = 'other'
+        self.assertEqual(self.cli(*wrong)[0], 1)
+        self.assertFalse(self.summary())
+        self.assertEqual(self.cli('lesson', 'summary', '--if-event', 'e1')[0], 64)
+        self.assertIn('--if-event', self.report(self.target))
 
     def test_worker_claim_returns_the_existing_brief_with_pending_mail_and_learnings(self):
         self.record(self.ws('Checkout cache'), 'contradicted', 'A stale key failed')

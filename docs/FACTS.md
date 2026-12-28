@@ -41,6 +41,8 @@ Saving a fact writes one row and no event. A replaced or retired fact leaves the
 
 ## Test a lesson on another task
 
+When working in parallel, use the `lesson_command` from `trk brief ID --as NAME --json`. Keep `--if-event`. A new observation requires the same ticket revision and no conflicting live claim. If someone already reported a different result, read the evidence before correcting it. An exact retry returns its original receipt and leaves later results in place.
+
 Use this optional command after you test a current `learned` fact. Give the target workstream, the exact fact ID and a short reference to the result.
 
 Link the fact to the source task with `ws=` when you save it. For example, a camera comparison belongs to the task that supplied the pictures. Another artist can find it with two relevant terms in the new task's title or goal. The worker brief identifies the source, its evidence and a contrary result if there is one. Test the new scene independently before recording a result. Keep unverified guesses out of the evidence.
