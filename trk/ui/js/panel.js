@@ -148,13 +148,12 @@ function timelineHtml(w) {
   const rows = filterTimeline(all, { all: S.tlAll, actor: S.tlActor, kind: S.tlKind });
   const sel = (name, label, vals, cur) => `<label class="tl-f"><span>${label}</span><select data-tl="${name}" aria-label="Filter the timeline by ${label.toLowerCase()}"><option value="">All</option>${vals.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
   const bar = `<div class="tl-bar">${sel('actor', 'Actor', f.actors, S.tlActor)}${sel('kind', 'Kind', f.kinds, S.tlKind)}${f.hidden && !S.tlKind ? `<button class="btn sm" data-act="tl-fields" aria-pressed="${S.tlAll ? 'true' : 'false'}">${S.tlAll ? 'Hide' : 'Show'} field changes <span class="num dim3">${f.hidden}</span></button>` : ''}</div>`;
-  const hl = (id) => (S.tlHl && S.tlHl.id === id && Date.now() < S.tlHl.until ? ' ev-hl' : '');
   const eventBody = (e) => {
     const record = recordDetails(e);
     return record ? `<div class="event-preview">${record}</div>`
       : `<div class="evtext">${embeds(e.text).length ? md(e.text) : mdInline(e.text)}</div>`;
   };
-  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b">${eventBody(e)}<div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
+  const entry = (e) => `<li class="tl-e" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b">${eventBody(e)}<div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
   const list = dayGroups(rows, S.today).map((g) => `<section class="tl-day" aria-label="${esc(g.label)}"><h4 class="tl-dh">${esc(g.label)}</h4><ol class="tl-list">${g.rows.map(entry).join('')}</ol></section>`).join('');
   return add + bar + (list || quiet(all.length ? 'No events match the filter.' : 'No events yet. Add a note above.'));
 }

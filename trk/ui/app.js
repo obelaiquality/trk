@@ -738,12 +738,23 @@ async function goToEvent(eid) {
   else openPeekFor(ws);
 }
 function focusEvent() {
-  if (S.tlHl && Date.now() >= S.tlHl.until) S.tlHl = null;
+  // Highlight the live row. Changing the panel markup would close a receipt as the highlight fades.
+  const id = S.tlFocus || S.tlHl?.id;
+  if (!id) return;
+  const selector = `.tl-e[data-ev="${id}"]`;
+  const el = $(selector); if (!el) return;
+  if (S.tlFocus) $('.tl-e.ev-hl')?.classList.remove('ev-hl');
+  el.classList.add('ev-hl');
   if (!S.tlFocus) return;
-  const el = document.querySelector(`.tl-e[data-ev="${S.tlFocus}"]`); if (!el) return;
-  const id = S.tlFocus; S.tlFocus = null; S.tlHl = { id, until: Date.now() + 2400 };
-  el.classList.add('ev-hl'); el.scrollIntoView({ block: 'center' });
-  setTimeout(() => { if (S.tlHl && S.tlHl.id === id) { S.tlHl = null; renderAll(); } }, 2500);
+  S.tlFocus = null;
+  const highlight = { id };
+  S.tlHl = highlight;
+  el.scrollIntoView({ block: 'center' });
+  setTimeout(() => {
+    if (S.tlHl !== highlight) return;  // a later jump, possibly to the same event
+    $(selector)?.classList.remove('ev-hl');
+    S.tlHl = null;
+  }, 2500);
 }
 // the next-step hint: older dated clauses become notes on the timeline (oldest first), the newest action stays
 async function moveHistory() {

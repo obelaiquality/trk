@@ -74,6 +74,17 @@ test('a receipt can omit revision information', () => {
   check('delivery', {key:'build 4', refs:[], proof:'Trial 7'}, /Delivered build 4.*no revisions listed.*Trial 7/);
 });
 
+test('a temporary highlight cannot replace a timeline with an open receipt (P1579)', () => {
+  const receipt = JSON.stringify({key:'build 4', refs:['rev-41'], proof:'Trial 7'});
+  // Both the panel and the full page replace their DOM when the generated markup changes.
+  const history = () => views('delivery', receipt).history;
+  const before = history();
+  S.tlHl = {id:72, until:Date.now()+2400};
+  try { assert.equal(history(), before); }
+  finally { S.tlHl = null; }
+  assert.equal(history(), before);
+});
+
 test('broken records stay inert and a JSON note stays a note', () => {
   for (const text of ['<img>', 'null', '{"refs":4}']) {
     const {history, latest, log} = views('delivery', text);
