@@ -33,15 +33,23 @@ The sweep compares the entire wait with the delivery key, ignoring case and extr
 Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. A worker with a clean Git change can [register it in the hand-back](AGENT-BOARD.md#hand-back-a-change-that-needs-a-release). Otherwise, use the separate wait below. For example, a worker changes a platform on #42 and the release is tracked on #81.
 
 ```sh
-trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --as iris
+trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --if-event e89 --as iris &&
 trk release 42 --as iris
-trk deliver 81 key="Candidate 8" refs=asset-73 --json
-trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-73" --if-event e90 --bindings e91 --as lead --apply
 ```
 
-Release your claim only when you hold one and have handed off the work. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records supplied evidence. It does not inspect a package or guess from a version number. An adapter can prove inclusion and pass a comma-separated list of exact references.
+Use the `revision` in `trk brief 42 --as iris --json` for `e89`. The second command runs only if registration succeeds. Only release a claim that you hold and have handed off.
+
+The release lead previews the delivery separately. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records evidence supplied by the lead or a build adapter.
+
+```sh
+trk deliver 81 key="Candidate 8" refs=asset-73 --as lead --json
+```
 
 Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits.
+
+```sh
+trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-73" --if-event e90 --bindings e91 --as lead --apply
+```
 
 Before you finish a release, read `trk brief 81`. It shows up to three registered waits on that source. Use the delivery preview for the full list. If a source ends or a receipt leaves a matching wait in place, `trk q brief --json` includes up to three affected ticket IDs in `release_review`, in queue order. Read `trk brief 42` on the first affected ticket.
 

@@ -63,7 +63,7 @@ An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a 
 Suppose ticket 42 covers a test exception. On a board with the `improve record` source, link it after reading the open finding directly.
 
 ```sh
-trk check 42 P123 source="improve record" kind=work_item state=open via="Read P123 in the test exception log"
+trk check 42 P123 source="improve record" kind=work_item state=open via="Read P123 in the test exception log" &&
 trk brief 42
 ```
 
@@ -114,8 +114,10 @@ The note tells the queue that someone used this answer. A new answer or correcti
 
 ## Hand-back
 
+Read `trk brief 12 --as iris --json`. Replace `e90` with that ticket's current revision.
+
 ```sh
-trk handback 12 head=4be1c07 proved="make ci: 900 tests" red="none" lead="Merge it" next="Write the release note"
+trk handback 12 head=4be1c07 proved="900 tests passed" red="none" lead="Review the change" next="Write the release note" --if-event e90 --as iris
 ```
 
 By default, the ticket waits for the lead and your claim ends. One call writes the report, saves the commit as a ref, sets `next_step` and sets `waiting_on` to the lead.

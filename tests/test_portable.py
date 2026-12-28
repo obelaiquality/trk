@@ -35,6 +35,34 @@ class PortableSkill(unittest.TestCase):
 
 
 class PortableExample(Base):
+    def test_wait_guide_keeps_a_failed_registration_owned_and_separates_preview_P1608(self):
+        doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
+        groups = re.findall(r'```sh\n(trk (?:wait|deliver) .*?)\n```', doc, re.S)
+        self.assertEqual(len(groups), 3, 'the worker, preview and apply are separate steps')
+        wait, release = groups[0].splitlines()
+        self.assertTrue(wait.endswith(' &&'))
+        self.assertNotIn('--apply', groups[1])
+        self.assertIn('--apply', groups[2])
+
+        def command(line, revisions):
+            words = shlex.split(line.removesuffix(' &&'))
+            self.assertEqual(words[0], 'trk')
+            self.assertIn(words[1], {'wait', 'release', 'deliver'})
+            replacements = {'42': '1', '81': '2', 'source=81': 'source=2', **revisions}
+            return [replacements.get(w, w) for w in words[1:]]
+
+        self.ok('claim', '1', '--as', 'iris')
+        self.ok('event', '1', 'The source may change', '--actor', 'iris')
+        self.assertNotEqual(self.cli(*command(wait, {'e89': 'e0'}))[0], 0)
+        row = json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))
+        self.assertTrue(row['claim']['live'])
+        self.ok(*command(wait, {'e89': row['revision']}))
+        self.ok(*command(release, {}))
+        plan = json.loads(self.ok(*command(groups[1], {})))
+        self.assertEqual(len(plan['bindings']), 1)
+        self.ok(*command(groups[2], {'e90': plan['revision'], 'e91': plan['bindings'][0]}))
+        self.assertEqual(self.q('SELECT stage,status FROM workstreams WHERE id=1'), [{'stage': 'playtest', 'status': 'waiting'}])
+
     def test_worker_skill_claims_and_reads_a_brief_with_usable_guarded_commands(self):
         page = ROOT / 'skills/trk-work/SKILL.md'
         sample = re.search(r'```sh\n(trk claim .*?)\n```', page.read_text(encoding='utf-8'), re.S)
@@ -72,8 +100,10 @@ class PortableExample(Base):
         doc = (ROOT / 'docs/AGENT-INTEGRATIONS.md').read_text(encoding='utf-8')
         block = re.search(r'<!-- portable-review -->\s*```sh\n(.*?)\n```', doc, re.S)
         self.assertIsNotNone(block)
-        for line in block[1].splitlines():
-            exe, command, *args = shlex.split(line)
+        lines = block[1].splitlines()
+        for i, line in enumerate(lines):
+            self.assertEqual(line.endswith(' &&'), i < len(lines) - 1)
+            exe, command, *args = shlex.split(line.removesuffix(' &&'))
             self.assertEqual(exe, 'trk')
             self.assertIn(command, {'check', 'set', 'show', 'q'})
             self.ok(command, *args)

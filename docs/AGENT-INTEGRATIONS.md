@@ -39,8 +39,8 @@ These example commands change a test board. Use its actual workstream ID and con
 
 <!-- portable-review -->
 ```sh
-trk check 1 PR-17 source=code_host kind=change state=draft via="Read the PR-17 review page"
-trk set 1 status=in_progress "next_step=Resolve the review comments on PR-17"
+trk check 1 PR-17 source=code_host kind=change state=draft via="Read the PR-17 review page" &&
+trk set 1 status=in_progress "next_step=Resolve the review comments on PR-17" &&
 trk show 1
 ```
 
