@@ -302,13 +302,20 @@ def brief_data(db, wid, item_id=None, reader=None):
     if parked or (ended and not it):
         d['commands'] = ['%s show %d --full' % (run, wid)]
     else:
-        d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target)]
+        # Only the named, live holder receives commands in that holder's name.
+        # A shell reused by several agents may have a different default actor.
+        claim = d.get('claim')
+        own = reader and claim and claim['live'] and reader == claim['holder']
+        actor = ' --actor ' + reader if own else ''
+        guard = ' --if-event ' + d['revision'] if own and not it else ''
+        d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + actor]
         if d.get('unapplied_decision'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
-                                 (run, target, d['unapplied_decision'], d['revision']))
+                                 (run, target, d['unapplied_decision'], d['revision']) + actor)
         if not it:
-            d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as YOUR-NAME' % (run, wid))
-        d['commands'].append('%s done %s "<the check that passed>"' % (run, target))
+            d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as %s' %
+                                 (run, wid, reader if own else 'YOUR-NAME') + guard)
+        d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + actor + guard)
     return d
 
 

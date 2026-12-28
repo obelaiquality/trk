@@ -67,6 +67,80 @@ class Winner(Claiming):
 
 
 class Lease(Claiming):
+    def test_worker_finish_from_the_brief_keeps_identity_and_revision_P1596(self):
+        import shlex
+        with mock.patch.dict(os.environ, TRK_ACTOR='shell', TRK_PROG='python3 tools/board.py task'):
+            for change in ('unchanged', 'message', 'reassignment'):
+                with self.subTest(change=change):
+                    n = self.ws('Deploy', next_step='Check this release')
+                    brief = self.claim(n, 'artist', '--brief')
+                    done, = [s for s in brief['commands'] if ' done ' in s]
+                    command = shlex.split(done.replace('<the check that passed>', 'two checks passed'))
+                    self.assertEqual(command[:3], ['python3', 'tools/board.py', 'task'])
+                    if change == 'message':
+                        self.ok('tell', str(n), 'Wait for the new asset', '--as', 'lead')
+                    if change == 'reassignment':
+                        self.ok('release', str(n), '--as', 'artist')
+                        self.claim(n, 'editor')
+                    if change == 'unchanged':
+                        self.ok(*command[3:])
+                        self.assertIsNotNone(self.row(n)['ended_at'])
+                        row = self.sql('SELECT status, next_step, status_reason FROM workstreams WHERE id=?', n)[0]
+                        self.assertEqual(tuple(row), ('done', None, 'two checks passed'))
+                        actor, = self.sql("SELECT actor FROM events WHERE ws_id=? AND kind='status' ORDER BY id DESC LIMIT 1", n)[0]
+                        self.assertEqual(actor, 'artist')
+                    else:
+                        self.bad(*command[3:])
+                        self.assertEqual(self.status(n), 'in_progress')
+                        self.assertIsNone(self.row(n)['ended_at'])
+                        self.assertEqual(self.row(n)['holder'], 'editor' if change == 'reassignment' else 'artist')
+
+    def test_the_guarded_finish_respects_the_owner_and_other_holds(self):
+        for action in ('foreign', 'pending', 'items', 'hidden', 'decision', 'release'):
+            with self.subTest(action=action):
+                n = self.ws('Build', next_step='Check files')
+                self.claim(n)
+                if action == 'items':
+                    i = self.item(n)
+                if action == 'pending':
+                    self.ins('decisions', ws_id=n, question='Use this?', status='open')
+                if action == 'hidden':
+                    self.ok('set', str(n), 'boundary_ok=0')
+                if action in ('decision', 'release'):
+                    self.ok('set', str(n), 'stage=decision' if action == 'decision' else 'stage=integration', 'waiting_on=player')
+                event = cli.row_revision(self.d, n)
+                opts = ('--actor', 'other' if action == 'foreign' else 'w1', '--if-event', event)
+                self.bad('done', str(n), 'two checks', *opts)
+                self.assertEqual(cli.row_revision(self.d, n), event)
+                self.assertIsNone(self.row(n)['ended_at'])
+                if action == 'items':
+                    self.bad('done', str(n), 'two checks', *opts, '--items', 'move=99999')
+                    self.assertEqual(cli.row_revision(self.d, n), event)
+                    self.assertIsNone(self.row(n)['ended_at'])
+                    self.usage('done', 'item:%d' % i, 'two checks', *opts)
+                    self.usage('done', str(n), *opts)
+                    self.ok('done', str(n), 'two checks', *opts, '--items', 'close')
+                    self.assertIsNotNone(self.row(n)['ended_at'])
+                    self.assertEqual(self.status(n), 'done')
+
+    def test_progress_and_handoff_commands_use_only_the_readers_own_claim(self):
+        import shlex
+        with mock.patch.dict(os.environ, TRK_ACTOR='shell', TRK_PROG='python3 tools/board.py task'):
+            n = self.ws('Review')
+            claim = self.claim(n, 'artist', '--brief')
+            note, hand, _ = claim['commands']
+            for name in ('viewer', 'artist'):
+                brief = json.loads(self.ok('brief', str(n), '--as', name, '--json'))
+                self.assertEqual(any('--as artist' in s or '--actor artist' in s for s in brief['commands']), name == 'artist')
+            self.ok(*shlex.split(note)[3:])
+            self.assertEqual(self.sql('SELECT actor FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 1', n)[0][0], 'artist')
+            self.bad(*shlex.split(hand.replace('head=SHA', 'head=none'))[3:])
+            fresh = json.loads(self.ok('brief', str(n), '--as', 'artist', '--json'))
+            submit = fresh['commands'][1].replace('head=SHA', 'head=none')
+            self.ok(*shlex.split(submit)[3:])
+            self.assertIsNotNone(self.row(n)['ended_at'])
+            self.assertEqual(self.status(n), 'waiting')
+
     def test_done_by_the_holder_never_revives_an_invisible_lease_P1590(self):
         for finish in ('plain', 'close items', 'move items'):
             with self.subTest(finish=finish):
