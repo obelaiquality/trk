@@ -67,6 +67,41 @@ class Winner(Claiming):
 
 
 class Lease(Claiming):
+    def test_done_by_the_holder_never_revives_an_invisible_lease_P1590(self):
+        for finish in ('plain', 'close items', 'move items'):
+            with self.subTest(finish=finish):
+                n, other = self.ws(), self.ws()
+                self.claim(n)
+                self.ok('handback', str(n), 'status=in_progress', 'head=none', 'proved=ok',
+                        'red=none', 'lead=next', '--as', 'w1')
+                options = []
+                if finish != 'plain':
+                    self.item(n)
+                    options = ['--items', 'close' if finish == 'close items' else 'move=%d' % other]
+                self.ok('done', str(n), 'verified', '--actor', 'w1', *options)
+                self.ok('event', str(other), 'Another write', '--actor', 'w1')
+                self.ok('set', str(n), 'status=in_progress', '--actor', 'w2')
+                self.assertIsNotNone(self.row(n)['ended_at'])
+                self.claim(n, 'w2')
+
+    def test_done_does_not_release_a_different_owner_an_item_or_a_refused_finish(self):
+        for action in ('another actor', 'item', 'rollback', 'set', 'retry'):
+            with self.subTest(action=action):
+                n = self.ws()
+                self.claim(n)
+                if action == 'another actor':
+                    self.ok('done', str(n), 'checked', '--actor', 'w2')
+                elif action == 'item':
+                    self.ok('done', 'item:%d' % self.item(n), '--actor', 'w1')
+                elif action == 'rollback':
+                    self.item(n)
+                    self.bad('done', str(n), 'checked', '--actor', 'w1', '--items', 'move=9999')
+                else:
+                    self.ok('set', str(n), 'status=done', '--actor', 'w1')
+                    if action == 'retry':
+                        self.ok('done', str(n), '--actor', 'w1', '--items', 'close')
+                self.assertIsNone(self.row(n)['ended_at'])
+
     def test_claim_prints_what_the_agent_needs(self):
         n = self.ws('Fix the importer', next_step='Read the log')
         self.ok('wt', 'add', str(n), self.folder('one'), '--branch', 'feat/a', '--as', 'w9')
@@ -236,6 +271,40 @@ class Takeover(Claiming):
 
 
 class ReadyList(Claiming):
+    def test_auto_assignment_uses_the_same_visibility_as_the_worker_queue(self):
+        for restriction, private in [('communications', dict(comms_rules='ask')), ('boundary', dict(boundary_ok=0)),
+                                     ('classification', dict(data_class='finance'))]:
+            with self.subTest(restriction=restriction):
+                protected = self.ws('Restricted', priority='P1', **private)
+                public = self.ws('Visible', priority='P2')
+                self.assertEqual(self.claim_next('w1'), public)
+                self.assertEqual(self.sql('SELECT * FROM claims WHERE ws_id=?', protected), [])
+
+    def test_a_worker_brief_never_takes_a_restricted_row(self):
+        n = self.ws('Private subject', comms_rules='Do not share')
+        status, out, err = self.cli('claim', str(n), '--brief', '--as', 'w1', '--json')
+        self.assertEqual((status, out), (1, ''))
+        self.assertNotIn('Private subject', err)
+        self.assertEqual(self.sql('SELECT * FROM claims'), [])
+        self.claim(n, 'private-holder')
+        self.assertNotIn('private-holder', self.bad('claim', str(n), '--brief', '--as', 'w1'))
+
+    def test_failed_worker_brief_leaves_the_ticket_free(self):
+        n = self.ws('Example')
+        with mock.patch('trk.reads.brief_data', side_effect=cli.TrkError('brief unavailable')):
+            self.assertIn('brief unavailable', self.bad('claim', '--next', '--brief', '--as', 'w1'))
+        self.assertEqual(self.sql('SELECT * FROM claims'), [])
+        self.assertEqual(self.claim_next('w2'), n)
+
+    def test_claim_brief_keeps_the_queue_winner_and_conflict_rules(self):
+        self.ws('Hidden candidate', priority='P1', boundary_ok=0)
+        a, b = self.ws('A', priority='P2'), self.ws('B', priority='P3')
+        result = self.many(4, 'claim', '--next', '--brief', '--json')
+        winners = [json.loads(out) for rc, out, _ in result if rc == 0]
+        self.assertEqual(sorted(row['workstream']['id'] for row in winners), [a, b])
+        self.assertEqual(len({row['claim']['holder'] for row in winners}), 2)
+        self.assertEqual([out.strip() for rc, out, _ in result if rc], ['null', 'null'])
+
     def test_a_ticket_of_another_agent_is_not_ready(self):
         a, b = self.ws('A'), self.ws('B')
         self.claim(a)

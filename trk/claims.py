@@ -13,7 +13,7 @@ LEASE = '4h'
 UNIT = {'m': 1, 'h': 60, 'd': 1440}
 MIN_LEASE, MAX_LEASE = 5, 7 * 1440  # minutes
 LIVE = 'ended_at IS NULL AND until>?'
-USAGE = ('usage: trk claim N|--next [--for %s] [--take] [--as NAME] [--json]\n'
+USAGE = ('usage: trk claim N|--next [--for %s] [--take] [--as NAME] [--brief] [--json]\n'
          '       trk release N [--as NAME] | trk claims [--json]' % LEASE)
 
 
@@ -67,11 +67,24 @@ def write(db, n, who, lease, old):
         C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> %s' % (old['holder'] + ' (lease ended)' if old else 'none', who))
 
 
-def claim_one(db, n, who, lease, take):
+def grant(db, n, who, lease, old, brief):
+    """Read the optional brief inside the grant. A failed read leaves no partial lease."""
+    write(db, n, who, lease, old)
+    if brief is not None:
+        from trk import reads
+        brief.update(reads.brief_data(db, n, reader=who))
+        if brief['left_out']:
+            raise C.TrkError('this ticket is not available for a worker brief')
+
+
+def claim_one(db, n, who, lease, take, brief=None):
     """-> the claim that ended and was taken over, or None."""
     checked = None  # the ended claim whose worktrees git has read
     while True:
         with C.Tx(db):
+            if brief is not None and not db.execute(
+                    'SELECT 1 FROM workstreams w WHERE w.id=? AND ' + C.SHARE_SQL, (n,)).fetchone():
+                raise C.TrkError('this ticket is not available for a worker brief')
             ticket(db, n)
             old = claim_of(db, n)
             if old and old['holder'] != who:
@@ -80,7 +93,7 @@ def claim_one(db, n, who, lease, take):
                                      % (old['holder'], n, C.timeline_when(old['until']), n))
                 trees = [] if take else open_trees(db, n)
             if not old or old['holder'] == who or not trees or tuple(old) == checked:
-                write(db, n, who, lease, old)
+                grant(db, n, who, lease, old, brief)
                 return old if old and old['holder'] != who else None
         work = left_work(trees)
         if work:
@@ -89,10 +102,12 @@ def claim_one(db, n, who, lease, take):
         checked = tuple(old)
 
 
-def claim_next(db, who, lease):
+def claim_next(db, who, lease, brief=None):
     """The first ready ticket that nobody holds. -> (ticket id or None, the ended claim that was taken over, [what was passed over])."""
     checked, passed = {}, {}
-    sql = 'SELECT id FROM (%s) WHERE hold IS NULL AND id NOT IN (SELECT ws_id FROM claims WHERE %s) ORDER BY %s' % (C.BACKLOG_SQL, LIVE, C.QUEUE_ORDER_SQL)
+    sql = ('SELECT id FROM (%s) WHERE hold IS NULL AND id IN (SELECT w.id FROM workstreams w WHERE %s) '
+           'AND id NOT IN (SELECT ws_id FROM claims WHERE %s) ORDER BY %s' %
+           (C.BACKLOG_SQL, C.SHARE_SQL, LIVE, C.QUEUE_ORDER_SQL))
     while True:
         with C.Tx(db):
             n = next((r[0] for r in db.execute(sql, (C.now_ts(),)) if r[0] not in passed), None)
@@ -101,7 +116,7 @@ def claim_next(db, who, lease):
             old = claim_of(db, n)
             trees = open_trees(db, n) if old and old['holder'] != who else []
             if not trees or checked.get(n) == tuple(old):
-                write(db, n, who, lease, old)
+                grant(db, n, who, lease, old, brief)
                 return n, old if old and old['holder'] != who else None, list(passed.values())
         work = left_work(trees)
         if work:
@@ -112,22 +127,27 @@ def claim_next(db, who, lease):
 # ---------------------------------------------------------------- commands
 
 def cmd_claim(args):
-    pos, opts = C.parse(args, vals=('for', 'as'), bools=('next', 'take', 'json'))
+    pos, opts = C.parse(args, vals=('for', 'as'), bools=('next', 'take', 'brief', 'json'))
     if len(pos) != (0 if opts.get('next') else 1) or (pos and not C.is_id(pos[0])) or (opts.get('next') and opts.get('take')):
         raise C.UsageError(USAGE)
     lease, who = lease_minutes(opts.get('for', LEASE)), W.known(opts.get('as'), 'a claim')
     db = C.connect()
     passed = []
+    brief = {} if opts.get('brief') else None
     if pos:
         n = int(pos[0])
-        old = claim_one(db, n, who, lease, opts.get('take'))
+        old = claim_one(db, n, who, lease, opts.get('take'), brief)
     else:
-        n, old, passed = claim_next(db, who, lease)
+        n, old, passed = claim_next(db, who, lease, brief)
     for x in passed:
         C.sys.stderr.write('trk: passed over %s\n' % x)
     if n is None:
         print('null' if opts.get('json') else '(no ready ticket is free)')
         raise C.CheckFailed()
+    if brief is not None:
+        from trk import reads
+        db.close()
+        return C.jprint(brief) if opts.get('json') else reads.print_worker_brief(brief)
     d = card(db, n)
     db.close()
     if opts.get('json'):

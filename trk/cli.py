@@ -1581,6 +1581,16 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     ev_kind = kind or 'field'
     sent_now = False
     if table == 'workstreams':
+        if (not old['stage'] and old['status'] in ('waiting', 'blocked') and fields.get('status') == 'in_progress'
+                and 'waiting_on' in fields and not fields['waiting_on'] and 'waiting_reason' not in fields):
+            # An explicit resume clears only the generated hold from this ticket's own hand-back.
+            ref = re.fullmatch('hand-back e([0-9]{1,19})', old['waiting_reason'] or '')
+            if ref:
+                from trk import handback
+                report = db.execute("SELECT text FROM events WHERE id=? AND ws_id=? AND kind='handback'",
+                                    (ref[1], rid)).fetchone()
+                if report and handback.read_text(report[0])['to'] == old['waiting_on']:
+                    fields['waiting_reason'] = None
         apply_stage(fields, old)
         if set(fields) != {'queue_rank'}:
             fields.setdefault('last_activity', today())
@@ -3636,6 +3646,21 @@ def row_revision(db, wid):
     return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE ws_id=?', (wid,)).fetchone()[0])
 
 
+def check_revision(db, rid, expect, actor):
+    """Guard a write in the same transaction as the read, including a change of holder."""
+    if expect is None:
+        return
+    if not re.fullmatch('e[0-9]{1,19}', expect):
+        raise UsageError('use --if-event eID with the revision from trk brief ID --json')
+    from trk import claims
+    actual = row_revision(db, rid)
+    if expect != actual:
+        raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
+    lease = claims.claim_of(db, rid)
+    if lease and lease['live'] and lease['holder'] != actor:
+        raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
+
+
 def cmd_set(args):
     pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
     if len(pos) < 2:
@@ -3656,14 +3681,7 @@ def cmd_set(args):
     actor, session = get_actor(opts)
     db = connect()
     with Tx(db):
-        if expect:
-            from trk import claims
-            actual = row_revision(db, rid)
-            if expect != actual:
-                raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
-            lease = claims.claim_of(db, rid)
-            if lease and lease['live'] and lease['holder'] != actor:
-                raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
+        check_revision(db, rid, expect, actor)
         if add:
             writes.append(db, t, rid, f, add, actor, session)
         else:
@@ -3748,7 +3766,11 @@ def cmd_done(args):
         return writes.done_with_items(rid, f, opts['items'], reason, actor, session)
     db = connect()
     with Tx(db):
-        update_row(db, t, rid, f, actor, session)
+        if t == 'workstreams':
+            from trk import writes
+            writes.finish(db, rid, f, actor, session)
+        else:
+            update_row(db, t, rid, f, actor, session)
     print('ok')
     if t == 'workstreams':
         items_left(db, rid)
@@ -3786,7 +3808,7 @@ def cmd_unpark(args):
 
 
 def cmd_event(args):
-    pos, opts = parse(args, vals=('actor', 'session', 'kind'))
+    pos, opts = parse(args, vals=('actor', 'session', 'kind', 'decision', 'if-event'))
     if pos[:1] == ['add']:  # `trk event add 5 "x"` can only mean `trk event 5 "x"`
         pos = pos[1:]
     if len(pos) < 2:
@@ -3795,6 +3817,10 @@ def cmd_event(args):
     if t not in ('workstreams', 'items'):
         raise UsageError('events attach to workstreams or items')
     kind = opts.get('kind', 'note')
+    if 'decision' in opts or 'if-event' in opts:
+        if (t != 'workstreams' or 'kind' in opts or 'if-event' not in opts
+                or not re.fullmatch('[1-9][0-9]{0,17}', opts.get('decision', ''))):
+            raise UsageError('use trk event ID "change and proof" --decision NUMBER --if-event eID')
     if kind not in ENUMS[('events', 'kind')]:
         from trk import helptext
         en = ENUMS[('events', 'kind')]
@@ -3812,6 +3838,12 @@ def cmd_event(args):
                 raise TrkError('workstream %s not found' % rid)
             ws_id, item_id = rid, None
         text = ' '.join(pos[1:])
+        if 'decision' in opts:
+            from trk import decisions, who
+            actor = who.known(opts.get('actor'), 'a decision receipt')
+            check_revision(db, ws_id, opts['if-event'], actor)
+            text = decisions.receipt(db, ws_id, int(opts['decision']), text)
+            kind = 'decision_used'
         eid = add_event(db, ws_id, item_id, actor, session, kind, text)
         closed = []
         if kind == 'reply' and ws_id:
@@ -4635,6 +4667,8 @@ def cmd_q(args):
     pos, opts = parse(args, vals=LIST_VALS, bools=('json',))
     if len(pos) != 1:
         raise UsageError('usage: trk q <view> [--limit N] [--fields a,b] [--width N] [--json]  (views: %s)' % ' '.join(view_names()))
+    if pos[0].startswith('run:'):
+        return reads.one_run(pos[0][4:], opts)
     short = reads.Short(opts, width=60)
     db = connect()
     if pos[0] == 'brief' and opts.get('json'):
@@ -4644,18 +4678,31 @@ def cmd_q(args):
             allowed = {r[0] for r in db.execute('SELECT w.id FROM workstreams w WHERE ' + SHARE_SQL)}
             waits = [w for w in run_view(db, 'needs_me') if w['ws_id'] is None or w['ws_id'] in allowed]
             held = {w['ws_id'] for w in waits}
-            decisions = []
+            decisions, acted = [], []
             if held:
                 # Use the same view as the owner list, including boards with many waits.
                 views_sql, params = views(db)
                 held_sql = views_sql['needs_me'][0]
-                decisions = [dict(d) for d in db.execute(
-                    'SELECT ws_id, status, question, quote FROM decisions WHERE ws_id IN '
-                    '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY id', params) if d['ws_id'] in held]
+                last, unanswered = {}, set()
+                for d in db.execute(
+                        'SELECT d.ws_id, d.status, d.question, d.quote, d.id, d.decided_on, w.owner '
+                        'FROM decisions d JOIN workstreams w ON w.id=d.ws_id WHERE d.ws_id IN '
+                        '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY d.id', params):
+                    if d['ws_id'] in held:
+                        decisions.append({k: d[k] for k in ('ws_id', 'status', 'question', 'quote')})
+                        last[d['ws_id']] = d
+                        if d['status'] == 'open':
+                            unanswered.add(d['ws_id'])
+                from trk.decisions import used
+                for ticket, d in last.items():
+                    if ticket not in unanswered and d['status'] == 'decided' and used(db, d):
+                        acted.append(ticket)
             from trk import who
             ready = [r for r in run_view(db, 'ready') if r['id'] in allowed][:7]
             unclear = [u for u in run_view(db, 'unclear') if u['ws_id'] in allowed]
             report = {'ready': ready, 'needs_me': waits, 'unclear': unclear, 'decisions': decisions}
+            if decisions:
+                report['acted'] = acted
             actor, known = who.whoami()
             if known and who.NAME.fullmatch(actor):
                 from trk import mail
@@ -4663,6 +4710,11 @@ def cmd_q(args):
                 if rows:
                     report['pending'] = {'for': actor, 'refs': [event_ref(r['id']) for r in rows[:mail.PREVIEW]],
                                          'more': len(rows) > mail.PREVIEW}
+            from itertools import islice
+            from trk import wait_review
+            review = [r['ticket'] for r in islice(wait_review.links(db), 3)]
+            if review:
+                report['release_review'] = review
             return jprint(report)
         finally:
             db.close()
@@ -4756,7 +4808,7 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
-        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery')
+        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery', 'decision_used')
         out['events'] = [r for r in out['events'] if r['kind'] not in private_kinds and not
                          (r['kind'] in ('field', 'status') and r['ws_id'] in copied and
                           any(k in (r['text'] or '') for k in ('next_step:', 'status_reason:')))]

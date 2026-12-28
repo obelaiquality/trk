@@ -38,11 +38,13 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 | Command | Effect |
 |---|---|
 | `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |
-| `trk claim --next` | Take the first ready ticket that nobody holds. |
+| `trk claim --next` | Take the first visible ready ticket that nobody holds. Automatic assignment skips restricted rows. |
+| `trk claim --next --brief --as iris` | Take one ticket and receive its current brief, relevant facts and pending mail. Use a ticket number instead of `--next` for an assignment. |
 | `trk release N` | Give it back with no report. |
 | `trk claims` | Who holds what, and which leases have ended. |
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
+- `--brief` reads the brief in the claim transaction. If the brief fails, the claim rolls back. `--brief --json` returns the same fields as `trk brief N --json`, including the new revision. Previewing mail leaves it unread. For a read without a claim, use `trk brief N`.
 - Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
 - For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
 - When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.
@@ -76,6 +78,18 @@ The inbox starts with the oldest pending message. Its page can include tickets o
 
 With `--json`, a nonempty preview adds `inbox`. Each entry in `inbox.mail` has an event ID, a reference and a one-line preview. An ellipsis marks a cut. `more` means other eligible messages remain. Use `fetch`, `peek` and `advance` for the three commands above.
 
+## Use an earlier answer
+
+An old answer can stay in the queue when the worker and ticket owner have different names. Read `trk brief 12 --json`. Check the exact answer, the change and its evidence. Use the `unapplied_decision` number and `revision` from the brief in your next note.
+
+```sh
+trk event 12 "Used the east gate in both passing route checks at 4be1c07" --decision 7 --if-event e90 --actor iris
+```
+
+The note tells the queue that someone used this answer. A new answer or correction needs fresh evidence. An open question, another holder or a changed ticket stops the write. The note cannot approve a decision, clear a wait or complete a ticket.
+
+`trk q brief --json` includes `acted` when it lists decisions. It contains ticket IDs for the latest answered questions with evidence or subsequent work by the owner. A claim, release or message is insufficient. For old decisions without an answer event, TRK counts owner work only on a later day. The list can be empty. Workers on older trackers can still use the usual event history.
+
 ## Hand-back
 
 ```sh
@@ -87,8 +101,22 @@ By default, the ticket waits for the lead and your claim ends. One call writes t
 - `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
 - Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
 - A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
+- When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.
+- To resume an unstaged hand-back, set `status=in_progress waiting_on=` together. TRK clears the generated hand-back reason only when it still belongs to that ticket and recipient. Check any other hold before you change it.
 - `status=done` must pass the same rules as `trk done`.
 - A new commit starts in `in_review`. Read the commit and run `trk check` before you use it as proof.
 - If the matching commit is already marked `done`, the hand-back keeps that check and reports it. If you return to a replaced commit, check it again.
 - When the ticket has ended, is parked or belongs to another agent now, the report is kept and the state stays.
 - `trk handbacks` gives the lead one line for each, newest first. `--new` gives only those since your last look, and `--peek` does not count as a look. `trk handback show ID` gives the whole text.
+
+### Hand back a change that needs a release
+
+Use this form when all checks on your change pass and the next action needs a particular release. Close the worktree on the board once it is safe to do so. Read `trk brief 12 --json` after the last update. Copy its `revision` in place of `e90`. Set `$change` to the full Git commit ID of the change, and use the real release ticket and key.
+
+```sh
+trk handback 12 head="$change" proved="All 18 checks passed" red=none lead="Check the release manifest" next="Try a checkout" source=81 key="Candidate 8" then=decision on=@reviewer --if-event e90 --as iris
+```
+
+This records the report and commit, registers the wait and ends your claim together. If registration fails, all four steps roll back. Read the new brief if the ticket changed. Do not turn a failure into `red=none`. Report it in an ordinary hand-back.
+
+The release lead checks the artifact and [previews the delivery](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action). Use `trk wait` for a non-Git reference. Both `wait` and ordinary `handback` also accept `--if-event`.

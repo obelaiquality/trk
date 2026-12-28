@@ -18,6 +18,22 @@ class Lessons(Base):
     def summary(self, *ids):
         return json.loads(self.ok('lesson', 'summary', *map(str, ids), '--json'))['lessons']
 
+    def test_worker_claim_returns_the_existing_brief_with_pending_mail_and_learnings(self):
+        self.record(self.ws('Checkout cache'), 'contradicted', 'A stale key failed')
+        self.ok('tell', str(self.target), 'A new checkout case', '--as', 'lead')
+        claimed = json.loads(self.ok('claim', str(self.target), '--as', 'worker', '--brief', '--json'))
+        fresh = json.loads(self.ok('brief', str(self.target), '--as', 'worker', '--json'))
+        self.assertEqual(claimed, fresh)
+        self.assertEqual(claimed['claim']['holder'], 'worker')
+        self.assertIn('contradicted', claimed['lessons'][0]['last'])
+        self.assertIn('A new checkout case', claimed['inbox']['mail'][0]['preview'])
+        self.ok('release', str(self.target), '--as', 'worker')
+        self.ok('set', str(self.target), 'priority=P1')
+        text = self.ok('claim', '--next', '--brief', '--as', 'new-worker')
+        self.assertIn('A new checkout case', text)
+        self.assertIn('claim: new-worker', text)
+        self.assertIn('Replay 7', text)
+
     def test_distinct_targets_and_corrections_keep_their_evidence(self):
         first = self.record(self.target)
         self.assertEqual(self.record(self.target)['ref'], first['ref'])

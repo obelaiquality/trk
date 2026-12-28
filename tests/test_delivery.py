@@ -34,6 +34,134 @@ class Release(Board):
     def count(self):
         return self.sql('SELECT COUNT(*) FROM events')[0][0]
 
+    def test_open_queue_calls_out_a_leftover_hold_P1578(self):
+        # A close and a receipt held by a later edit are both reasons to look,
+        # neither one gives the worker permission to change the ticket.
+        for trigger in ('source ended', 'receipt held'):
+            with self.subTest(trigger=trigger):
+                self.source = self.ws('Rollout')
+                n = self.ws('Check ' + trigger, priority='P1')
+                self.wait(n)
+                if trigger == 'source ended':
+                    self.ok('set', str(self.source), 'status=closed', 'status_reason=Cancelled')
+                else:
+                    self.ok('event', str(n), 'A late failure')
+                    self.assertEqual(self.deliver()['advanced'], [])
+                count = self.count()
+                report = json.loads(self.ok('q', 'brief', '--json'))
+                self.assertEqual((self.count(), self.row(n)['stage']), (count, 'integration'))
+                self.assertIn(n, report.get('release_review', []))
+                record = json.loads(self.ok('brief', str(n), '--json'))['releases'][0]
+                self.assertEqual((record['source'], record['ticket'], record['state']), (self.source, n, trigger))
+                self.assertIn(trigger, self.ok('brief', str(n)))
+
+    def test_queue_and_both_worker_briefs_show_only_live_public_links(self):
+        bound = self.wait(ref='branch/rc5')
+        brief = lambda n: json.loads(self.ok('brief', str(n), '--json')).get('releases', [])
+        cue = lambda: json.loads(self.ok('q', 'brief', '--json')).get('release_review', [])
+        link = dict(source=self.source, ticket=self.n, binding=bound['event'], state='awaiting receipt')
+        for w in (self.n, self.source):
+            self.assertEqual(brief(w), [link])
+            self.assertNotIn('branch/rc5', self.ok('brief', str(w)))
+        for source, key, ref in ((self.ws(), 'rc 35', 'branch/rc5'), (self.source, 'rc 350', 'branch/rc5'),
+                                 (self.source, 'rc 35', 'branch/RC5')):
+            self.deliver(source=source, key=key, refs=ref)
+            self.assertEqual(cue(), [])
+        self.ok('claim', str(self.n), '--as', 'busy')
+        self.assertEqual(self.deliver(refs='branch/rc5')['advanced'], [])
+        for w in (self.n, self.source):
+            self.ok('set', str(w), 'comms_rules=private')
+            self.assertEqual((cue(), brief(self.n), brief(self.source)), ([], [], []))
+            self.ok('set', str(w), 'comms_rules=')
+        self.assertEqual(cue(), [self.n])
+        self.ok('set', str(self.n), 'waiting_on=Another build')
+        self.assertEqual((cue(), brief(self.source)), ([], []))
+
+    def test_bounded_review_keeps_queue_order_and_ignores_changed_or_bogus_plans(self):
+        rows = [self.ws(priority='P1', queue_rank=rank) for rank in (22, 17, 4, 13, 2, 33)]
+        for n in rows:
+            self.wait(n)
+        self.ins('events', ws_id=rows[4], kind='wait_for', text='{"source":true,"key":"rc 35","ref":"abc1"}')
+        self.ins('events', ws_id=rows[3], kind='wait_for', text='not a plan')
+        legacy = self.ws(status='waiting', stage='integration', waiting_on='rc 35', priority='P1', queue_rank=1)
+        self.ok('set', str(self.source), 'status=closed', 'status_reason=No rollout')
+        self.assertEqual(json.loads(self.ok('q', 'brief', '--json'))['release_review'], rows[2::-1])
+        self.assertNotIn('releases', json.loads(self.ok('brief', str(legacy), '--json')))
+        self.assertNotIn('releases', json.loads(self.ok('brief', str(self.source), '--json')))
+
+    def test_delivery_suppresses_the_cue_unless_a_registered_hold_survives(self):
+        self.wait(after='playtest', extra=('on=reader',))
+        self.assertEqual(self.deliver()['advanced'], [self.n])
+        self.assertNotIn('release_review', json.loads(self.ok('q', 'brief', '--json')))
+        for n in (self.n, self.source):
+            self.assertNotIn('releases', json.loads(self.ok('brief', str(n), '--json')))
+
+    def handoff(self, head='b' * 40, red='none'):
+        return ['handback', str(self.n), 'head=' + head, 'proved=two tests passed', 'red=' + red,
+                'lead=Inspect the deployment', 'next=Read the labels', 'source=%d' % self.source,
+                'key=rc 35', 'then=decision', 'on=@iris', '--as', 'worker']
+
+    def test_registered_handoff_reports_and_releases_in_one_transaction(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        revision = json.loads(self.ok('brief', str(self.n), '--json'))['revision']
+        self.assertIn('release #%d' % self.source, self.ok(*self.handoff(), '--if-event', revision))
+        brief = json.loads(self.ok('brief', str(self.n), '--json'))
+        self.assertEqual(brief['handback']['proved'], 'two tests passed')
+        self.assertEqual(brief['releases'][0]['binding'], brief['revision'])
+        self.assertEqual(brief['next_step'], 'Read the labels')
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertEqual(self.sql("SELECT ref FROM refs WHERE ws_id=?", self.n)[0][0], 'b' * 40)
+        self.ok('claim', str(self.n), '--as', 'next')
+        self.assertEqual(self.deliver(refs='b' * 40)['advanced'], [])
+        self.ok('release', str(self.n), '--as', 'next')
+        self.assertEqual(self.deliver(refs='b' * 40)['advanced'], [self.n])
+        self.assertEqual((self.row()['stage'], self.row()['waiting_on']), ('decision', '@iris'))
+        self.assertIn('Review #%d' % self.n, self.ok('inbox', '--as', 'iris', '--peek', '--full'))
+
+    def test_guarded_wait_and_handoff_roll_back_reports_and_leases(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        before = self.count(), self.row()
+        for args in [self.handoff('a' * 12), self.handoff(red='a failing test'),
+                     self.handoff() + ['status=in_progress'], self.handoff() + ['then=ready'],
+                     self.handoff() + ['on=someone else'], self.handoff() + ['key=wrong']]:
+            self.usage(*args)
+            self.assertEqual((self.count(), self.row()), before)
+        self.ins('decisions', ws_id=self.n, question='Approve?', status='open')
+        self.bad(*self.handoff())
+        self.assertEqual((self.count(), self.row()), before)
+        self.assertEqual(self.sql('SELECT * FROM refs WHERE ws_id=?', self.n), [])
+        self.assertIsNone(self.sql('SELECT ended_at FROM claims WHERE ws_id=?', self.n)[0][0])
+        self.bad('claim', str(self.n), '--as', 'someone')
+
+    def test_new_instructions_between_brief_and_handoff_come_first(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        revision = json.loads(self.ok('brief', str(self.n), '--json'))['revision']
+        self.ok('event', str(self.n), 'Please investigate one more issue')
+        before = self.count(), self.row()
+        for args in (self.handoff(), ['wait', str(self.n), 'source=%d' % self.source, 'key=rc 35',
+                                     'ref=abc1', 'then=ready', 'next=Inspect', '--as', 'worker']):
+            self.assertIn('changed since', self.bad(*args, '--if-event', revision))
+            self.assertEqual((self.count(), self.row()), before)
+        self.bad('claim', str(self.n), '--as', 'someone')
+
+    def test_resuming_after_handoff_clears_its_generated_reason_only_P1578(self):
+        for hold in ('waiting', 'blocked'):
+            with self.subTest(hold=hold):
+                n = self.ws()
+                self.ok('handback', str(n), 'head=none', 'proved=ok', 'red=none', 'lead=review',
+                        'to=lead', 'status=' + hold, '--as', 'worker')
+                reason = self.row(n)['waiting_reason']
+                self.assertTrue(reason.startswith('hand-back e'))
+                self.ok('set', str(n), 'status=in_progress', 'waiting_on=', '--actor', 'lead')
+                self.assertFalse(self.row(n)['waiting_reason'])
+                self.wait(n)
+                for why in ('Investigate the crash', reason):
+                    m = self.ws(status='waiting', waiting_on='lead', waiting_reason=why)
+                    self.ok('set', str(m), 'status=in_progress', 'waiting_on=')
+                    self.assertEqual(self.row(m)['waiting_reason'], why)
+                    self.bad('wait', str(m), 'source=%d' % self.source, 'key=rc', 'ref=a',
+                             'then=ready', 'next=Check')
+
     def test_deliver_only_the_declared_transition_P1578(self):
         for stage, who in [('ready', None), ('playtest', 'Reviewer'), ('decision', 'Owner')]:
             with self.subTest(stage=stage):
