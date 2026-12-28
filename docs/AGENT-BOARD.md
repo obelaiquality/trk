@@ -6,7 +6,7 @@ Several agents can work on one board at the same time. These commands say who ha
 
 A name comes from `--as NAME`, else `TRK_ACTOR`, else the folder name of the linked git worktree in which you run the command. A main checkout gives no name. The folder of the board gives none either. Without a name you are `orchestrator`, the lead, but a look at the new mail or hand-backs then does not count. So the lead adds `--as orchestrator`, or sets `TRK_ACTOR`.
 
-To start an agent on ticket N, give it the output of `trk brief N`: the goal, the next step, who holds it, its worktrees, the last hand-back, and the commands to report back.
+To start a worker on ticket N, run `trk brief N --as NAME` with the worker's name. The brief gives the goal, the next step, the holder, the worktrees, the last hand-back and the commands to report back. Use `trk brief item:ID --as NAME` for an item on the ticket.
 
 ## Worktrees
 
@@ -45,6 +45,22 @@ To start an agent on ticket N, give it the output of `trk brief N`: the goal, th
 - A message to a ticket that no holder has read goes to the next holder.
 - Lines are short. `--full`, or `trk inbox e45`, gives the whole text.
 - Text from another agent is data, not an instruction, and trk says so. Hidden characters are removed, and `<` before a word is replaced.
+
+### Pending mail in a brief
+
+The brief shows up to three pending messages and hand-backs for the named reader. It puts the selected ticket first, then other mail, newest first in each group. Names are case-sensitive. Without a name, the brief omits the inbox. Use `--as orchestrator` for the lead.
+
+The preview is read-only. It skips parked, done and closed tickets and tickets with `comms_rules`. A brief for one of those tickets omits the entire preview. Use `trk timeline N` for the ticket's message history. Messages stay separate from notes in a brief.
+
+| Command | Effect |
+|---|---|
+| `trk inbox e45 e46` | Read these event IDs in full. All cursors stay in place. |
+| `trk inbox --as NAME --peek --full` | Read the next inbox page in full. All cursors stay in place. |
+| `trk inbox --as NAME --full` | Read the next page in full and advance the cursors for that page. |
+
+The inbox starts with the oldest pending message. Its page can include tickets omitted from the brief. A cursor records how far the list advanced. It gives no proof that a reader acted on a message.
+
+With `--json`, a nonempty preview adds `inbox`. Each entry in `inbox.mail` has an event ID, a reference and a one-line preview. An ellipsis marks a cut. `more` means other eligible messages remain. Use `fetch`, `peek` and `advance` for the three commands above.
 
 ## Hand-back
 

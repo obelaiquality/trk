@@ -237,7 +237,7 @@ def crew(db, wid):
             'handback': e and handback.as_json(e)}
 
 
-def brief_data(db, wid, item_id=None):
+def brief_data(db, wid, item_id=None, reader=None):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
     it = dict(db.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()) if item_id is not None else None
@@ -252,13 +252,18 @@ def brief_data(db, wid, item_id=None):
         few, parts = strong_facts(db, w, it['title'] if it else '')
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
-        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback') "
+        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell') "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
     import shlex
     run = C.run_cmd()
+    if reader and w and not d['left_out']:
+        from trk import mail
+        inbox = mail.preview(db, reader, wid, run)
+        if inbox:
+            d['inbox'] = inbox
     d['more'] = [] if d['left_out'] else (['%s show %d --full' % (run, wid), '%s timeline %d' % (run, wid)] if w else []) + [
         '%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2]]
     d['search_facts'] = '%s facts "<word>"' % run
@@ -290,6 +295,15 @@ def print_worker_brief(d):
         if d.get('claim'):
             c = d['claim']
             print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        if d.get('inbox'):
+            box = d['inbox']
+            print('Pending inbox for %s (read-only preview%s)' % (box['for'], ', more pending' if box['more'] else ''))
+            for e in box['mail']:
+                ticket = ' #%d' % e['ws_id'] if e['ws_id'] else ''
+                print('  %s %s%s from %s: %s' % (e['ref'], e['kind'], ticket, e['from'], e['preview']))
+            print('  Full messages (read-only)  ' + box['fetch'])
+            print('  Next inbox page (read-only)  ' + box['peek'])
+            print('  Next inbox page (advances cursors for the entire page)  ' + box['advance'])
         if d.get('worktrees'):
             print('worktrees: ' + '; '.join('%s (%s)' % (C.safe(t['path']), ', '.join(C.safe(x) for x in (t['state'], t['branch'], t['holder']) if x)) for t in d['worktrees']))
         if d.get('handback'):
@@ -321,10 +335,14 @@ def print_worker_brief(d):
 
 def cmd_brief(args):
     """`trk brief N` or `trk brief item:N`: everything a worker needs to start, and the commands that write to this board and no other."""
-    pos, opts = C.parse(args, bools=('json',))
+    from trk import who
+    pos, opts = C.parse(args, vals=('as',), bools=('json',))
     t, rid = C.target(pos[0].lstrip('#')) if len(pos) == 1 else (None, None)
     if t not in ('workstreams', 'items'):
-        raise C.UsageError('usage: trk brief <id|item:id> [--json]')
+        raise C.UsageError('usage: trk brief <id|item:id> [--as NAME] [--json]')
+    name, known = who.whoami(opts.get('as'))
+    # An anonymous reader must not get the lead's inbox. Never put unchecked TRK_ACTOR text in a command.
+    reader = name if known and who.NAME.fullmatch(name) else None
     db = C.connect()
     try:
         wid, item_id = rid, None
@@ -335,7 +353,7 @@ def cmd_brief(args):
             if it['status'] in ('done', 'dropped'):
                 raise C.TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (rid, it['status'], rid))
             wid, item_id = it['ws_id'], rid
-        d = brief_data(db, wid, item_id)
+        d = brief_data(db, wid, item_id, reader)
     finally:
         db.close()
     return C.jprint(d) if opts.get('json') else print_worker_brief(d)
