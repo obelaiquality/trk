@@ -13,6 +13,19 @@ After a CLI event or a non-preview CLI tick, TRK checks whether six hours have p
 
 The sweep expires up to 50 open, unsnoozed tick suggestions for completed or closed workstreams. It leaves decisions, human waits, priority, queue rank and dependencies intact. A reopened dependency can block work again. Suggestions from other sources stay intact.
 
+## Check waits
+
+These groups show IDs only. They skip parked workstreams and workstreams with communication restrictions. The sweep does not change a wait, a stage or a next step.
+
+| Group | What to check |
+|---|---|
+| `delivered_wait` | An active workstream still waits for a delivery with recorded proof. Check that the receipt covers this wait. |
+| `closed_with_wait` | A done or closed workstream still has a value in `waiting_on`. |
+| `closed_with_next_step` | A done or closed workstream still has a next step. Check for unfinished work. |
+| `integration_with_ready_card` | A question on a ready [playtest card](PLAYTESTS.md) links to work still in integration. Check the target before you change the stage. |
+
+The delivery check compares all of `waiting_on` with the recorded delivery key. It ignores case and extra spaces. It checks both old and managed waits. A note, a different build number or a longer request does not match. A receipt does not confirm a playtest or grant approval.
+
 ## At handoff
 
 Read the saved report when you finish a job. Check the highest priority affected row first. A repeated job summary, missing wait, missing next action, inactive dependency or overdue review is a prompt to inspect evidence. Preserve an open failure until you can name the result that superseded it. Record the result with `trk event`. Use `trk set` for the specific status or next action only. Keep test results separate from playtest approval. Do not clear a person's hold because a build passed.
