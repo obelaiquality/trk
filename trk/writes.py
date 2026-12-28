@@ -51,7 +51,7 @@ def end_items(db, wid, to, reason, actor, session):
     return len(ids)
 
 
-def finish(db, wid, fields, actor, session, with_items=False, expect=None):
+def finish(db, wid, fields, actor, session, with_items=False, expect=None, receipt=None):
     """An explicit finish ends the writer's own lease in the same transaction."""
     from trk import claims
     if expect is not None:
@@ -68,7 +68,7 @@ def finish(db, wid, fields, actor, session, with_items=False, expect=None):
         fields = dict(fields, next_step=None)
     change = not ended(db, wid)
     if change or not with_items:
-        C.update_row(db, 'workstreams', wid, fields, actor, session)
+        C.update_row(db, 'workstreams', wid, fields, actor, session, receipt=receipt)
     if change:
         claim = claims.claim_of(db, wid)
         if claim and claim['holder'] == actor:
@@ -102,7 +102,7 @@ def set_and_append(args):
     return C.kv(put), {k: '\n'.join(v) for k, v in add.items()}
 
 
-def append(db, table, rid, fields, add, actor, session):
+def append(db, table, rid, fields, add, actor, session, receipt=None):
     """Add texts to the end of fields. The old value is read here, inside the write transaction, so two workers cannot lose each other's
     text (read, then `set`, keeps only the last one)."""
     cs = C.cols(db, table)
@@ -118,9 +118,11 @@ def append(db, table, rid, fields, add, actor, session):
             raise C.UsageError('%s holds one value: use %s=, not %s+=' % (k, k, k))
         new[k] = '%s\n%s' % (old[k], text) if k in cs and old[k] else text
     own = not fields and table in ('workstreams', 'items')
-    C.update_row(db, table, rid, new, actor, session, event=not own)
+    C.update_row(db, table, rid, new, actor, session, event=not own, receipt=receipt)
     if own:
         # The usual event keeps the whole old and new text (event_values). For a text that only grows, that is the sum of all its versions.
         who = '' if table == 'workstreams' else 'items %s: ' % rid
-        C.add_event(db, rid if table == 'workstreams' else old['ws_id'], None if table == 'workstreams' else rid, actor, session, 'field',
-                    who + '; '.join('%s: (append) -> %s' % (k, C.trunc(t, 80)) for k, t in add.items()))
+        eid = C.add_event(db, rid if table == 'workstreams' else old['ws_id'], None if table == 'workstreams' else rid,
+                          actor, session, 'field', who + '; '.join('%s: (append) -> %s' % (k, C.trunc(t, 80)) for k, t in add.items()))
+        if receipt:
+            receipt.capture(db, eid)

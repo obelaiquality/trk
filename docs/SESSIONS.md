@@ -94,6 +94,10 @@ The text view lists up to 30 links. The `trk.trace-links/1` JSON response gives 
 
 For an indexer, `--anchors --json` gives `trk.trace-anchors/1` with an `events` list. Each entry has `ticket`, `event`, the board's UTC timestamp `ts` and a SHA-256 digest `anchor` of the exact event. Copy the ticket, event and anchor into a link only when you have evidence for that dialogue range. A timestamp alone cannot establish a match.
 
+Set `TRK_TRACE_RECEIPT=1` to identify the event from a successful text write. Use `event`, `set`, `done` or `check` with a workstream number as the first argument. After commit, the last line of standard output gives `trk.trace-receipt/1 TICKET EVENT ANCHOR`. Both numbers are decimal. Match all three values against the visible board anchors. The number after `ok check` identifies a check in a separate table.
+
+TRK omits the receipt for restricted work, unchanged assignments, item operations, writes with several events and failed commands. Treat a missing receipt as unknown. Never select the latest event as a substitute. The option does not change JSON output or record a conversation.
+
 Write one UTF-8 JSON object per line with exactly these fields.
 
 | Field | Value |

@@ -8,6 +8,105 @@ from unittest.mock import patch
 from tests.test_today_lint import Base, cli
 
 
+class WriteReceipts(Base):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, TRK_TRACE_RECEIPT='1')
+        env.start()
+        self.addCleanup(env.stop)
+        self.w = str(self.ws())
+
+    def confirmed(self, output, event):
+        anchors = json.loads(self.ok('trace', '--anchors', '--json'))['events']
+        anchor, = [r['anchor'] for r in anchors if r['event'] == event and r['ticket'] == int(self.w)]
+        self.assertEqual(output.splitlines()[-1], 'trk.trace-receipt/1 %s %d %s' % (self.w, event, anchor))
+        self.assertEqual(output.count('trk.trace-receipt/1'), 1)
+
+    def test_direct_writes_use_the_committed_event_not_the_check_number(self):
+        for verb, fields in (('event', ['one note']), ('set', ['priority=P1']), ('set', ['next_step+=one line']),
+                             ('check', ['plan', 'state=done', 'via=test', 'source=tracker', 'kind=work_item']),
+                             ('done', ['verified'])):
+            with self.subTest(verb=verb, field=fields[0]):
+                before = {r[0] for r in self.d.execute('SELECT id FROM events')}
+                out = self.ok(verb, self.w, *fields)
+                event, = {r[0] for r in self.d.execute('SELECT id FROM events')} - before
+                self.confirmed(out, event)
+
+    def test_other_writer_after_commit_cannot_steal_the_ref(self):
+        def interleave(db):
+            self.ins('events', ws_id=int(self.w), text='another writer')
+        with patch.object(cli, 'sweep_after_write', interleave), patch('trk.trace.MAX_ROWS', 0):
+            out = self.ok('set', self.w, 'priority=P1')
+        first, second = self.d.execute('SELECT id,text FROM events ORDER BY id')
+        self.assertEqual(second['text'], 'another writer')
+        self.confirmed(out, first['id'])
+
+    def test_same_ticket_event_and_timestamp_on_another_board(self):
+        other = str(Path(self.tmp) / 'other.db')
+        db = sqlite3.connect(other)
+        self.addCleanup(db.close)
+        self.d.backup(db)
+        with patch.object(cli, 'now_ts', return_value='2026-12-10T09:00:00Z'):
+            first = self.ok('event', self.w, 'checked')
+            self.confirmed(first, 1)
+            with patch.object(cli, 'DB', other):
+                second = self.ok('event', self.w, 'deferred')
+                self.confirmed(second, 1)
+        self.assertEqual(first.split()[:-1], second.split()[:-1])
+        self.assertNotEqual(first.split()[-1], second.split()[-1])
+
+    def test_commit_failure_and_postcommit_visibility_change_withhold_receipts(self):
+        def rollback(tx, *args):
+            tx.db.execute('ROLLBACK')
+            raise sqlite3.IntegrityError('cancelled')
+
+        with patch.object(cli.Tx, '__exit__', rollback):
+            code, out, _ = self.cli('event', self.w, 'rollback')
+        self.assertEqual(code, 1)
+        self.assertNotIn('trk.trace-', out)
+        self.assertEqual(self.d.execute('SELECT count(*) FROM events').fetchone()[0], 0)
+
+        def restrict(db):
+            self.d.execute('UPDATE workstreams SET boundary_ok=0')
+            self.d.commit()
+
+        with patch.object(cli, 'sweep_after_write', restrict):
+            self.assertEqual(self.ok('event', self.w, 'note'), 'ok e1\n')
+
+    def test_no_receipt_for_restricted_visibility_at_either_boundary(self):
+        for fields in (dict(parked=1), dict(status='parked'), dict(boundary_ok=0),
+                       dict(data_class='finance'), dict(comms_rules='restricted')):
+            with self.subTest(fields=fields):
+                ticket = str(self.ws(**fields))
+                self.assertNotIn('trk.trace-', self.ok('event', ticket, 'note'))
+        self.assertEqual(self.ok('set', ticket, 'comms_rules='), 'ok\n')
+        self.assertEqual(self.ok('set', self.w, 'boundary_ok=0'), 'ok\n')
+
+    def test_no_receipt_on_noop_or_multi_target(self):
+        self.assertEqual(self.ok('set', self.w, 'title=Sample'), 'ok\n')
+        item = self.item(int(self.w))
+        self.assertNotIn('trk.trace-', self.ok('event', 'item:%d' % item, 'note'))
+        self.assertNotIn('trk.trace-', self.ok('done', self.w, '--items', 'close'))
+        self.assertEqual(self.ok('done', self.w), 'ok\n')
+
+    def test_guidance_precedes_receipt_and_auto_reopening_is_ambiguous(self):
+        self.item(int(self.w))
+        self.ok('check', self.w, 'plan', 'state=done', 'via=test', 'source=tracker', 'kind=work_item')
+        done = self.ok('done', self.w, 'verified')
+        self.assertIn('1 item is still open', done)
+        self.confirmed(done, 2)
+        with patch.dict(cli.config(), done_needs_proof=True):
+            out = self.ok('check', self.w, 'plan', 'state=open', 'via=test')
+        self.assertEqual(self.d.execute('SELECT count(*) FROM events').fetchone()[0], 4)
+        self.assertNotIn('trk.trace-', out)
+
+    def test_opt_in_only_and_read_commands_unchanged(self):
+        for flag in ('', '0', 'true'):
+            with patch.dict(os.environ, TRK_TRACE_RECEIPT=flag):
+                self.assertRegex(self.ok('event', self.w, 'note'), r'^ok e\d+\n$')
+        self.assertEqual(json.loads(self.ok('trace', '--anchors', '--json'))['schema'], 'trk.trace-anchors/1')
+
+
 class Traces(Base):
     def setUp(self):
         super().setUp()

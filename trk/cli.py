@@ -1589,7 +1589,7 @@ LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'pla
           'worktrees': 'id', 'claims': 'ws_id'}
 
 
-def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True):
+def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True, receipt=None):
     """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
     actor = actor or default_actor()
     session = session or default_session()
@@ -1600,6 +1600,9 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     old = db.execute('SELECT * FROM %s WHERE %s=?' % (table, pk), (rid,)).fetchone()
     if old is None:
         raise TrkError('%s %s not found' % (table, rid))
+    # A repeated assignment still logs an event and refreshes timestamps.
+    if receipt and not any(old[k] != v for k, v in fields.items()):
+        receipt = None
     cs = cols(db, table)
     ev_kind = kind or 'field'
     sent_now = False
@@ -1682,6 +1685,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
         eid = add_event(db, ws_id, item_id, actor, session, ev_kind, text)
         save_event_values(db, eid, full)
+        if receipt:
+            receipt.capture(db, eid)
     if sent_now:
         supersede_older(db, rid, fields.get('ws_id', old['ws_id']), fields.get('to_person', old['to_person']), actor, session)
     return rid
@@ -3749,7 +3754,7 @@ def check_revision(db, rid, expect, actor):
         raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
 
 
-def cmd_set(args):
+def cmd_set(args, receipt=None):
     pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
     if len(pos) < 2:
         raise UsageError('usage: trk set <id|table:id> field=value ... (field+="text" adds to the end)')
@@ -3770,10 +3775,12 @@ def cmd_set(args):
     db = connect()
     with board_change(db):
         check_revision(db, rid, expect, actor)
+        if receipt and not receipt.visible(db):
+            receipt = None
         if add:
-            writes.append(db, t, rid, f, add, actor, session)
+            writes.append(db, t, rid, f, add, actor, session, receipt=receipt)
         else:
-            update_row(db, t, rid, f, actor, session)
+            update_row(db, t, rid, f, actor, session, receipt=receipt)
     print('ok')
     warn_closed(t, rid, f)
     if t == 'workstreams' and ('status' in f or 'stage' in f):
@@ -3829,7 +3836,7 @@ def cmd_add(args):
     warn_closed(t, new, f)
 
 
-def cmd_done(args):
+def cmd_done(args, receipt=None):
     pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event', 'parent'))
     if not pos:
         raise UsageError('usage: trk done <id|item:id> ["<reason>"] [--items close|move=<id>]')
@@ -3859,7 +3866,9 @@ def cmd_done(args):
     with board_change(db):
         if t == 'workstreams':
             from trk import writes
-            writes.finish(db, rid, f, actor, session, expect=expect)
+            if receipt and not receipt.visible(db):
+                receipt = None
+            writes.finish(db, rid, f, actor, session, expect=expect, receipt=receipt)
         else:
             if expect is not None:
                 check_item_revision(db, rid, parent, expect, actor)
@@ -3900,7 +3909,7 @@ def cmd_unpark(args):
     print('ok')
 
 
-def cmd_event(args):
+def cmd_event(args, receipt=None):
     pos, opts = parse(args, vals=('actor', 'session', 'kind', 'decision', 'if-event', 'parent'))
     if pos[:1] == ['add']:  # `trk event add 5 "x"` can only mean `trk event 5 "x"`
         pos = pos[1:]
@@ -3954,6 +3963,8 @@ def cmd_event(args):
             closed = match_reply(db, ws_id, text, db.execute('SELECT ts FROM events WHERE id=?', (eid,)).fetchone()['ts'], actor, session)
         if ws_id:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), ws_id))
+        if receipt and not closed and text.strip():
+            receipt.capture(db, eid)
     print('ok %s%s' % (event_ref(eid), reply_closed_note(closed)))
 
 
@@ -4157,7 +4168,7 @@ def short_text(name, v, n):
 
 
 def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=None, actor=None, session=None, log=True,
-                 adopt_source=False):
+                 adopt_source=False, receipt=None):
     """Save one direct read of a ref. Caller owns the transaction. Adds the ref when it is new (then source and kind are
     needed), else updates its state, raw_state and checked_at through update_row; then appends one row to `checks`.
     Verdict: reopened (a finished ref moved back to unfinished), else first (no check saved before), confirmed (same state),
@@ -4211,8 +4222,8 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
     if log:
         # no via or tool text in an event: redacted exports keep events. A confirmed check is a field-level event (the
         # timeline hides it by default); anything else is a note.
-        add_event(db, ws, None, actor, session, 'field' if verdict == 'confirmed' else 'note',
-                  'check %s: %s -> %s (%s)' % (trunc(ref, 60), prev or 'new', state, verdict))
+        eid = add_event(db, ws, None, actor, session, 'field' if verdict == 'confirmed' else 'note',
+                        'check %s: %s -> %s (%s)' % (trunc(ref, 60), prev or 'new', state, verdict))
     # Keep the state change and its evidence atomic. A reopened work item invalidates
     # automatic completion, but cannot override an explicit sign-off or archived work.
     if (prev == 'done' and state == 'open' and old['kind'] == 'work_item'
@@ -4221,10 +4232,12 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
             and not signed_completion(db, ws)):
         update_row(db, 'workstreams', ws, {'status': 'in_progress', 'closed_on': None,
                    'status_text': 'Reopened for review of ' + ref}, actor, session)
+    elif log and receipt:
+        receipt.capture(db, eid)
     return {'check_id': cid, 'ref_id': ref_id, 'prev': prev, 'state': state, 'verdict': verdict}
 
 
-def cmd_check(args):
+def cmd_check(args, receipt=None):
     usage = 'usage: trk check <ws> <ref> state="<the tool\'s own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]'
     pos, opts = parse(args, vals=('actor', 'session'))
     if len(pos) < 2 or not is_id(pos[0]):
@@ -4242,7 +4255,7 @@ def cmd_check(args):
     db = connect()
     with board_change(db):
         r = record_check(db, int(pos[0]), pos[1], f['state'], f['via'], f.get('source'), f.get('kind'), f.get('url'),
-                         f.get('title'), actor, session)
+                         f.get('title'), actor, session, receipt=receipt)
         raw = db.execute('SELECT raw_state FROM checks WHERE id=?', (r['check_id'],)).fetchone()[0]
     print('ok check %d: %s %s -> %s%s (%s)' % (r['check_id'], trunc(pos[1], 60), r['prev'] or 'new', r['state'],
                                               ' [%s]' % trunc(raw, 40) if raw != r['state'] else '', r['verdict']))
@@ -6535,7 +6548,14 @@ def main(argv=None):
     os.umask(0o077)  # the database, its WAL/SHM files, TRACKER.md and drafts hold private work: owner-only files
     try:
         with command_handles():
-            fn(rest)
+            if (name in ('event', 'set', 'done', 'check') and rest and is_id(rest[0]) and '--json' not in rest
+                    and os.environ.get('TRK_TRACE_RECEIPT') == '1'):
+                from trk.trace import Receipt
+                receipt = Receipt(int(rest[0]))
+                fn(rest, receipt=receipt)
+                receipt.emit()
+            else:
+                fn(rest)
     except CheckFailed:
         return 1
     except UsageError as e:

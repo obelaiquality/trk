@@ -18,11 +18,52 @@ PROVIDER = re.compile('[a-z][a-z0-9_-]{0,23}')
 UTC = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
 
 
-def anchors(ticket=None):
-    """The indexer and the lookup must hash the same exact event under the same visibility rules."""
-    sql = """SELECT e.id,e.ws_id,e.ts,e.actor,e.item_id,e.session_id,e.kind,e.text
+VISIBLE = """SELECT e.id,e.ws_id,e.ts,e.actor,e.item_id,e.session_id,e.kind,e.text
              FROM events e JOIN workstreams w ON w.id=e.ws_id
              WHERE e.id>0 AND w.id>0 AND """ + C.SHARE_SQL
+
+
+def anchor(row):
+    if not row or not isinstance(row['ts'], str) or not UTC.fullmatch(row['ts']):
+        return
+    try:
+        datetime.fromisoformat(row['ts'][:-1])
+        data = json.dumps(tuple(row), separators=(',', ':')).encode('ascii')
+    except (TypeError, ValueError):
+        return
+    return dict(event=row['id'], ticket=row['ws_id'], ts=row['ts'], anchor=hashlib.sha256(data).hexdigest())
+
+
+class Receipt:
+    """Keep the exact event inside the transaction. Recheck visibility after commit."""
+    def __init__(self, ticket):
+        self.ticket = ticket
+        self.saved = []
+
+    def visible(self, db):
+        return db.execute('SELECT 1 FROM workstreams w WHERE w.id=? AND ' + C.SHARE_SQL, (self.ticket,)).fetchone()
+
+    def read(self, db, eid):
+        sql = VISIBLE + ' AND e.id=? AND e.ws_id=? AND e.item_id IS NULL'
+        return anchor(db.execute(sql, (eid, self.ticket)).fetchone())
+
+    def capture(self, db, eid):
+        self.saved.append((db, self.read(db, eid)))
+
+    def emit(self):
+        if len(self.saved) != 1:
+            return
+        db, row = self.saved[0]
+        try:
+            if row and not db.in_transaction and self.read(db, row['event']) == row:
+                print('trk.trace-receipt/1 {ticket} {event} {anchor}'.format(**row))
+        except sqlite3.Error:
+            pass  # An unavailable receipt cannot undo a successful write.
+
+
+def anchors(ticket=None):
+    """The indexer and the lookup must hash the same exact event under the same visibility rules."""
+    sql = VISIBLE
     params = []
     if ticket is not None:
         sql += ' AND e.ws_id=?'
@@ -34,15 +75,9 @@ def anchors(ticket=None):
         for i, row in enumerate(rows):
             if i == MAX_ROWS:
                 break
-            ts = row['ts']
-            if not isinstance(ts, str) or not UTC.fullmatch(ts):
-                continue
-            try:
-                datetime.fromisoformat(ts[:-1])
-                data = json.dumps(tuple(row), separators=(',', ':')).encode('ascii')
-            except (TypeError, ValueError):
-                continue
-            events.append(dict(event=row['id'], ticket=row['ws_id'], ts=ts, anchor=hashlib.sha256(data).hexdigest()))
+            event = anchor(row)
+            if event:
+                events.append(event)
         else:
             return events
     except (sqlite3.Error, C.TrkError, OSError):
