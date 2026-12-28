@@ -160,6 +160,55 @@ class Lessons(Base):
         facts = list(self.d.execute('SELECT * FROM facts'))
         self.assertIn('contradicted', learning.for_brief(self.d, self.target, facts)[0]['last'])
 
+    def test_worker_brief_shows_one_visible_counterexample_P1619(self):
+        art = self.save('A short canopy frames the clock', 'Sync', 'learned', 'Station pair 3',
+                        'ws=%d' % self.ws('Station design'))
+        for axis, fact, title, original, proof in (
+            ('lighting', art, 'Check the canopy and clock', 'Station pair 3', 'Clock lost at dusk. Camera also moved.'),
+            ('retry', self.fact, 'Checkout timeout', 'Replay 7', 'Two charges after timeout. Token changed.'),
+        ):
+            with self.subTest(axis=axis):
+                reader = str(self.ws(title))
+                past = self.ws('Second trial')
+                bad = self.record(past, 'contradicted', proof, fact)
+                good = self.record(self.ws('Third trial'), 'applied', 'Separate success', fact)
+                before = list(self.d.iterdump())
+                row, = json.loads(self.ok('brief', reader, '--json'))['lessons']
+                text = self.ok('brief', reader)
+                self.assertEqual((row['proof'], row['ref']), (original, good['ref']))
+                self.assertEqual(row.get('counterexample'), dict(target=past, ref=bad['ref'], proof=proof))
+                for word in (original, good['ref'], 'contradicted on #%d' % past, bad['ref'], proof):
+                    self.assertIn(word, text)
+                self.assertEqual(list(self.d.iterdump()), before)
+                self.ok('set', str(past), 'comms_rules=restricted')
+                for args in ((), ('--json',)):
+                    hidden = self.ok('brief', reader, *args)
+                    self.assertNotIn(proof, hidden)
+                    self.assertNotIn('contradicted on', hidden)
+                    self.assertIn(good['ref'], hidden)
+
+    def test_only_the_latest_current_counterexample_is_visible(self):
+        reader = str(self.target)
+        first, second = self.ws('First trial'), self.ws('Second trial')
+        self.record(first, 'contradicted', 'Earlier evidence')
+        self.record(second, 'contradicted', '<tag>\n' + 'x' * 180)
+        row, = json.loads(self.ok('brief', reader, '--json'))['lessons']
+        self.assertEqual(row.get('counterexample', {}).get('proof'), '‹tag> ' + 'x' * 113 + '…')
+        self.assertNotIn('Earlier evidence', self.ok('brief', reader))
+        self.record(second, 'unclear', 'Clock stopped')
+        self.assertIn('Earlier evidence', self.ok('brief', reader))
+        self.ok('park', str(first), 'paused')
+        for fields in (dict(data_class='hr'), dict(boundary_ok=0), dict(status='parked')):
+            hidden = self.ws(**fields)
+            self.ins('events', kind='lesson', ws_id=hidden,
+                     text=json.dumps(dict(fact=self.fact, outcome='contradicted', proof='Hidden evidence')))
+        self.ins('events', kind='lesson', ws_id=99999,
+                 text=json.dumps(dict(fact=self.fact, outcome='contradicted', proof='Missing ticket')))
+        row, = json.loads(self.ok('brief', reader, '--json'))['lessons']
+        self.assertNotIn('counterexample', row)
+        self.assertIn('unclear', row['last'])
+        self.assertNotIn('contradicted on', self.ok('brief', reader))
+
     def test_require_proof_and_ignore_ordinary_or_malformed_events(self):
         self.assertEqual(self.summary(), [])
         text = json.dumps(dict(fact=self.fact, outcome='applied', proof='copied'))

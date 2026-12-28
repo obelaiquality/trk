@@ -59,7 +59,7 @@ Use `applied` when the result supports the fact, `contradicted` when the test sh
 
 Each observation adds a task event. An exact retry returns its original event reference. The summary uses the latest result per task and fact. It separates the source task, other tasks and facts without a linked source. Different task IDs alone cannot prove independent tests. Use `summary f12` to read the evidence. The results never change a fact or approve a task.
 
-A brief can show the original proof and the latest result for a relevant learned fact. A contradiction on another task remains visible. Parked tasks, tasks with communication restrictions, sensitive data classes and failed data boundaries stay out. A completed task can supply evidence. Only active tasks accept new observations. Replacement and retirement remove a lesson from current results. The task timeline keeps the original events.
+A brief shows the latest result and at most one current counterexample per relevant learned fact. The most recent visible contradiction includes the task, event reference and up to 120 characters of proof, even after a later success on another task. The optional JSON field is `counterexample`. Parked tasks, tasks with communication restrictions, sensitive data classes and failed data boundaries stay out. A completed task can supply evidence. Only active tasks accept new observations. Replacement and retirement remove a lesson from current results. The task timeline keeps the original events.
 
 ## Many parts: groups
 

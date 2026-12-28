@@ -420,6 +420,8 @@ def print_worker_brief(d):
                 if f['id'] in lessons:
                     seen = lessons[f['id']]
                     last = ' · %s %s' % (seen['ref'], seen['last']) if seen['last'] else ''
+                    if 'counterexample' in seen:
+                        last += ' — ' + C.safe(seen['counterexample']['proof'])
                     source = ' from #%d' % seen['source'] if seen.get('source') else ''
                     print('    Evidence%s  %s%s' % (source, C.safe(seen['proof']), last))
             if d.get('lesson_command'):

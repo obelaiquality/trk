@@ -74,8 +74,11 @@ def for_brief(db, wid, few):
         contrary = next((r for r in results if r['outcome'] == 'contradicted'), None)
         if contrary and contrary != last:
             label += ', contradicted on #%d (%s)' % (contrary['target'], contrary['ref'])
-        rows.append(dict(fact=fid, source=selected[fid]['ws_id'], proof=W.line(selected[fid]['proof']),
-                         last=label, ref=last and last['ref']))
+        row = dict(fact=fid, source=selected[fid]['ws_id'], proof=W.line(selected[fid]['proof']),
+                   last=label, ref=last and last['ref'])
+        if contrary:
+            row['counterexample'] = dict(target=contrary['target'], ref=contrary['ref'], proof=W.line(contrary['proof']))
+        rows.append(row)
     return rows
 
 
