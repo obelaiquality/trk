@@ -104,6 +104,40 @@ class One(Hand):
         self.assertIn('trk release N --as HOLDER', help_text)
         self.assertIn('does not release', self.ok('help', 'set'))
 
+    def test_guarded_terminal_handback_reads_ticket_mail_P1649(self):
+        for status in ('done', 'closed'):
+            with self.subTest(status=status):
+                n = str(self.ws('Check signal'))
+                self.ok('claim', n, '--as', 'iris')
+                self.ok('tell', n, 'Review the timing', '--as', 'checker')
+                rev = json.loads(self.ok('brief', n, '--as', 'iris', '--json'))['revision']
+                cmd = ['handback', n, 'head=' + A, 'proved=12 checks', 'red=none', 'lead=review',
+                       'status=' + status, '--as', 'iris', '--if-event', rev]
+                before = (self.row(n), self.events(), self.refs(n), self.sql('SELECT * FROM claims'))
+                self.assertIn('unread', self.bad(*cmd))
+                self.assertEqual((self.row(n), self.events(), self.refs(n), self.sql('SELECT * FROM claims')), before)
+                self.assertIn('Review the timing', self.ok('inbox', '--as', 'iris', '--full'))
+                self.ok(*cmd)
+                self.assertEqual(self.row(n)['status'], status)
+                self.assertEqual(len(self.events()), len(before[1]) + 1)
+                self.assertEqual(json.loads(self.ok('claims', '--json')), [])
+
+    def test_guarded_terminal_set_reads_ticket_mail_P1649(self):
+        for status, extra in (('done', []), ('closed', ['next_step+=Store the review'])):
+            with self.subTest(status=status):
+                n = str(self.ws('Check signal'))
+                self.ok('claim', n, '--as', 'iris')
+                self.ok('tell', n, 'Please pause', '--as', 'lead')
+                fresh = json.loads(self.ok('brief', n, '--as', 'iris', '--json'))['revision']
+                cmd = ['set', n, 'status=' + status, 'status_reason=Review complete', *extra,
+                       '--actor', 'iris', '--if-event', fresh]
+                before = self.row(n), self.events()
+                self.assertIn('unread', self.bad(*cmd))
+                self.assertEqual((self.row(n), self.events()), before)
+                self.assertIn('Please pause', self.ok('inbox', '--as', 'iris', '--full'))
+                self.ok(*cmd)
+                self.assertEqual(self.row(n)['status'], status)
+
     def test_done_meets_every_gate_and_then_nothing_is_written(self):
         n = self.ws('Fix the importer')
         self.ok('wt', 'add', str(n), self.folder('one'))

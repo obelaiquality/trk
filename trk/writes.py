@@ -51,23 +51,27 @@ def end_items(db, wid, to, reason, actor, session):
     return len(ids)
 
 
+def check_finish(db, wid, actor, with_items=False):
+    """Check a guarded finish after its revision and before recording the result."""
+    from trk import claims, mail, waits
+    w = claims.ticket(db, wid)
+    if not waits.visible(w) or w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
+        raise C.TrkError('a guarded finish needs active work without a wait. Read trk brief %d' % wid)
+    hold = waits.hold(db, wid, actor)
+    if hold:
+        raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
+    if mail.ticket_pending(db, wid, actor):
+        raise C.TrkError('unread message on #%d. Have its holder read trk inbox --full before finishing' % wid)
+    if not with_items and db.execute(OPEN, (wid,)).fetchone():
+        raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
+
+
 def finish(db, wid, fields, actor, session, with_items=False, expect=None, receipt=None):
     """An explicit finish ends the writer's own lease in the same transaction."""
     from trk import claims
     if expect is not None:
-        from trk import waits
         C.check_revision(db, wid, expect, actor)
-        w = claims.ticket(db, wid)
-        if not waits.visible(w) or w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
-            raise C.TrkError('a guarded finish needs active work without a wait. Read trk brief %d' % wid)
-        hold = waits.hold(db, wid, actor)
-        if hold:
-            raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
-        from trk import mail
-        if mail.ticket_pending(db, wid, actor):
-            raise C.TrkError('unread message on #%d. Have its holder read trk inbox --full before finishing' % wid)
-        if not with_items and db.execute(OPEN, (wid,)).fetchone():
-            raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
+        check_finish(db, wid, actor, with_items)
         fields = dict(fields, next_step=None)
     change = not ended(db, wid)
     if change or not with_items:

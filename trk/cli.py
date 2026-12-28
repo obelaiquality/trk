@@ -3803,6 +3803,10 @@ def cmd_set(args, receipt=None):
     db = connect()
     with board_change(db):
         check_revision(db, rid, expect, actor)
+        if expect is not None and f.get('status') in ('done', 'closed'):
+            from trk import writes
+            if not writes.ended(db, rid):
+                writes.check_finish(db, rid, actor)
         if receipt and not receipt.visible(db):
             receipt = None
         if add:

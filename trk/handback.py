@@ -130,7 +130,7 @@ def save_ref(db, n, head, who):
     return 'in_review'
 
 
-def do_handback(db, n, f, who, session):
+def do_handback(db, n, f, who, session, *, guarded=False):
     """Caller owns the transaction. Return the event id, reason for no change and commit state."""
     w = db.execute('SELECT * FROM workstreams WHERE id=?', (n,)).fetchone()
     if w is None:
@@ -147,6 +147,9 @@ def do_handback(db, n, f, who, session):
             why = 'a release wait is registered'
     if why and 'plan' in f:
         raise C.TrkError('cannot register the hand-back because ' + why)
+    if guarded and not why and f['status'] in ('done', 'closed'):
+        from trk import writes
+        writes.check_finish(db, n, who)
     eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
     if why:
         return eid, why, None
@@ -187,7 +190,7 @@ def cmd_handback(args):
     db = C.connect()
     with C.board_change(db):
         C.check_revision(db, n, opts.get('if-event'), who)
-        eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session())
+        eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session(), guarded='if-event' in opts)
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
         kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
     if why:
