@@ -34,6 +34,71 @@ class Release(Board):
     def count(self):
         return self.sql('SELECT COUNT(*) FROM events')[0][0]
 
+    def test_receipt_only_does_not_widen_the_reviewed_set_on_release_P1594(self):
+        self.wait()
+        preview = self.deliver(apply=False)
+        self.ok('claim', str(self.n), '--as', 'artist')
+        # The last claimant leaves while the adapter checks the commit. The
+        # release contents are known but nobody approved moving this ticket.
+        self.ok('release', str(self.n), '--as', 'artist')
+        late = self.ws('Another review')
+        self.wait(late)
+        before = [self.row(n) for n in (self.n, late)]
+        held = self.deliver('--if-event', preview['revision'], '--bindings', 'none')
+        self.assertTrue(held['receipt'])
+        self.assertEqual((held['eligible'], held['advanced'], held['bindings']), ([], [], []))
+        self.assertEqual([self.row(n) for n in (self.n, late)], before)
+        self.assertEqual(set(json.loads(self.ok('q', 'brief', '--json'))['release_review']), {self.n, late})
+        count = self.count()
+        replay = self.deliver('--if-event', held['revision'], '--bindings', 'none')
+        self.assertEqual((replay['receipt'], self.count()), (held['receipt'], count))
+        released = self.deliver('--if-event', held['revision'], '--bindings', preview['bindings'][0])
+        self.assertEqual(released['advanced'], [self.n])
+        self.assertEqual(self.row(late), before[1])
+
+    def test_receipt_only_needs_proof_of_the_refs_and_an_unchanged_source(self):
+        self.wait()
+        preview = self.deliver(apply=False)
+        self.ok('event', str(self.source), 'The candidate changed')
+        before = self.count()
+        base = ['deliver', str(self.source), 'key=rc 35', 'proof=verified', '--bindings', 'none', '--apply']
+        self.usage(*base, 'refs=abc1')
+        self.bad(*base, '--if-event', preview['revision'], 'refs=abc1')
+        self.usage(*base, '--if-event', self.deliver(apply=False)['revision'])
+        self.assertEqual(self.count(), before)
+
+    def test_late_report_preserves_the_person_and_action_after_delivery_P1595(self):
+        for review in ('playtest', 'decision'):
+            with self.subTest(review=review):
+                n = self.ws('Human review')
+                self.wait(n, after=review, ref=review, extra=('on=@artist',))
+                self.assertIn(n, self.deliver(refs=review)['advanced'])
+                before = self.row(n)
+                out = self.ok('handback', str(n), 'head=none', 'proved=one check', 'red=broken',
+                              'lead=look here', '--as', 'late-worker')
+                self.assertEqual(self.row(n), before)
+                self.assertIn('on record', out)
+                self.assertEqual(json.loads(self.ok('brief', str(n), '--json'))['handback']['red'], 'broken')
+
+    def test_a_late_handback_cannot_erase_a_registered_release_P1595(self):
+        for report in ('late result', 'progress', 'closed'):
+            with self.subTest(report=report):
+                n = self.ws('Dependent')
+                registered = self.wait(n, after='playtest', extra=('on=@artist',))
+                before, count = self.row(n), self.count()
+                options = [] if report == 'late result' else ['status=' + ('in_progress' if report == 'progress' else 'closed')]
+                out = self.ok('handback', str(n), 'head=bb22222222', 'proved=four cases', 'red=none',
+                              'lead=review the change', '--as', 'other', *options)
+                self.assertEqual(self.row(n), before)
+                self.assertIn('release wait', out)
+                self.assertEqual(self.count(), count + 1)
+                self.assertEqual(self.sql('SELECT * FROM refs WHERE ws_id=?', n), [])
+                brief = json.loads(self.ok('brief', str(n), '--json'))
+                self.assertEqual(brief['releases'][0]['binding'], registered['event'])
+                self.assertEqual(brief['handback']['proved'], 'four cases')
+                plan = self.deliver(apply=False)
+                self.assertEqual(next(r['reason'] for r in plan['pending'] if r['ticket'] == n), 'ticket changed')
+
     def test_open_queue_calls_out_a_leftover_hold_P1578(self):
         # A close and a receipt held by a later edit are both reasons to look,
         # neither one gives the worker permission to change the ticket.

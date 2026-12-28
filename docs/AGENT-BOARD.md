@@ -45,6 +45,7 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
 - `--brief` reads the brief in the claim transaction. If the brief fails, the claim rolls back. `--brief --json` returns the same fields as `trk brief N --json`, including the new revision. Previewing mail leaves it unread. For a read without a claim, use `trk brief N`.
+- A live holder's brief includes their name in the report commands and the current revision on handoff and finish. Use one command for the action you intend. After writing a note or receiving new instructions, read a fresh brief. The revision prevents an old command from finishing work another worker took over.
 - Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
 - For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
 - When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.
@@ -102,6 +103,8 @@ By default, the ticket waits for the lead and your claim ends. One call writes t
 - Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
 - A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
 - When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.
+- For example, `trk done 42 "Both edge checks passed" --actor iris --if-event e87` finishes active work at revision `e87` and clears the completed next step. It refuses a new event, a pending review, an open dependency or worktree, or items left unresolved. Use `--items` only for an intentional move or closure. Existing proof and approval requirements still apply.
+- A handback arriving during a registered release wait, playtest or decision adds a report and leaves the hold in place. Read the latest brief before changing who reviews the work.
 - To resume an unstaged hand-back, set `status=in_progress waiting_on=` together. TRK clears the generated hand-back reason only when it still belongs to that ticket and recipient. Check any other hold before you change it.
 - `status=done` must pass the same rules as `trk done`.
 - A new commit starts in `in_review`. Read the commit and run `trk check` before you use it as proof.

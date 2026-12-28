@@ -51,11 +51,23 @@ def end_items(db, wid, to, reason, actor, session):
     return len(ids)
 
 
-def finish(db, wid, fields, actor, session, keep_ended=False):
+def finish(db, wid, fields, actor, session, with_items=False, expect=None):
     """An explicit finish ends the writer's own lease in the same transaction."""
     from trk import claims
+    if expect is not None:
+        from trk import waits
+        C.check_revision(db, wid, expect, actor)
+        w = claims.ticket(db, wid)
+        if not waits.visible(w) or w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
+            raise C.TrkError('a guarded finish needs active work without a wait. Read trk brief %d' % wid)
+        hold = waits.hold(db, wid, actor)
+        if hold:
+            raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
+        if not with_items and db.execute(OPEN, (wid,)).fetchone():
+            raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
+        fields = dict(fields, next_step=None)
     change = not ended(db, wid)
-    if change or not keep_ended:
+    if change or not with_items:
         C.update_row(db, 'workstreams', wid, fields, actor, session)
     if change:
         claim = claims.claim_of(db, wid)
@@ -64,13 +76,13 @@ def finish(db, wid, fields, actor, session, keep_ended=False):
     return change
 
 
-def done_with_items(wid, fields, items, reason, actor, session):
+def done_with_items(wid, fields, items, reason, actor, session, expect=None):
     """`trk done N --items ..`: the row and its items in one transaction, so a gate that refuses the row leaves the items alone too.
     A row that has ended already keeps its status and reason. -> True when the row itself was changed"""
     to = items_option(items, wid)
     db = C.connect()
     with C.Tx(db):
-        change = finish(db, wid, fields, actor, session, keep_ended=True)
+        change = finish(db, wid, fields, actor, session, with_items=True, expect=expect)
         n = end_items(db, wid, to, reason, actor, session)
     print('ok: %d item%s %s' % (n, '' if n == 1 else 's', 'dropped' if to is None else 'moved to workstream %d' % to))
     return change

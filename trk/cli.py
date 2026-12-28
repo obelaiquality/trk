@@ -3742,11 +3742,14 @@ def cmd_add(args):
 
 
 def cmd_done(args):
-    pos, opts = parse(args, vals=('actor', 'session', 'items'))
+    pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event'))
     if not pos:
         raise UsageError('usage: trk done <id|item:id> ["<reason>"] [--items close|move=<id>]')
     t, rid = target(pos[0])
     reason = ' '.join(pos[1:]) or None
+    expect = opts.get('if-event')
+    if expect is not None and (t != 'workstreams' or not (reason or '').strip()):
+        raise UsageError('use trk done ID "verification evidence" --if-event eID on a workstream')
     f = {}
     if t == 'items':
         f = {'status': 'done'}
@@ -3763,12 +3766,12 @@ def cmd_done(args):
         if t != 'workstreams':
             raise UsageError('--items is for a workstream: it ends its open items too')
         from trk import writes
-        return writes.done_with_items(rid, f, opts['items'], reason, actor, session)
+        return writes.done_with_items(rid, f, opts['items'], reason, actor, session, expect=expect)
     db = connect()
     with Tx(db):
         if t == 'workstreams':
             from trk import writes
-            writes.finish(db, rid, f, actor, session)
+            writes.finish(db, rid, f, actor, session, expect=expect)
         else:
             update_row(db, t, rid, f, actor, session)
     print('ok')

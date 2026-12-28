@@ -34,6 +34,30 @@ class Base(T.Base):
         return int(out.split()[2])
 
 
+class AcrossTasks(Base):
+    def test_a_matching_worker_sees_the_source_and_its_counterexample_P1579(self):
+        # Use the board format, so the same brief can be checked on older readers.
+        for context, terms, observation, proof in (
+            ('art', 'canopy,clock', 'One clock stood out under a short canopy', 'A single camera view'),
+            ('software', 'retry,invoice', 'One invoice survived a delayed retry', 'A single network trace'),
+        ):
+            with self.subTest(context=context):
+                source, past = self.ws('First test', status='done'), self.ws('A counterexample')
+                target = self.ws('Check ' + terms.replace(',', ' and '))
+                fact = self.save(observation, 'Sync', 'learned', proof, 'ws=%d' % source, 'words=' + terms)
+                event = self.ins('events', actor='reviewer', ws_id=past, kind='lesson',
+                                 text=json.dumps(dict(fact=fact, outcome='contradicted', proof='Second case')))
+                ready = json.loads(self.ok('brief', str(target), '--json'))
+                self.assertEqual([f['id'] for f in ready['facts']], [fact])
+                self.assertEqual([(r['fact'], r.get('source'), r['proof'], r['last'], r['ref'])
+                                  for r in ready.get('lessons', [])],
+                                 [(fact, source, proof, 'contradicted on #%d' % past, 'e%d' % event)])
+                text = self.ok('brief', str(target))
+                self.assertIn('Evidence from #%d' % source, text)
+                self.assertIn('lesson %d f%d ' % (target, fact), text)
+                self.assertNotIn('applied|contradicted|unclear', text)
+
+
 class Refusals(Base):
     def refused(self, args, regex, code=None):
         before = (self.n('facts'), self.n('events'))
