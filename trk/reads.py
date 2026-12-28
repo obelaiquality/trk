@@ -249,6 +249,25 @@ def crew(db, wid):
             'handback': e and handback.as_json(e)}
 
 
+def verification(db, w):
+    """A short workstream hint. A ref can be an entire private URL or free text."""
+    required = C.config()['done_needs_proof']
+    unsettled, needs_check, missing = C.proof_gaps(db, w['id'], w if required else None)
+    if not unsettled and not missing and not (required and needs_check):
+        return None
+    if missing:
+        refs = [ref for ref in missing[:3] if len(ref) <= 10]
+        action = 'Link the findings here or on a follow-up, or correct the ticket.'
+    else:
+        refs = [r['ref'] if r['source'] == 'improve record' and len(r['ref']) <= 10 and C.FINDING.fullmatch(r['ref'])
+                else 'ref:%d' % r['id'] for r in unsettled[:3]]
+        action = 'Inspect the refs on the full ticket. Proof is optional.'
+        if required:
+            action = ('No current check confirms done. ' if needs_check else '') + 'Read the source and save a direct check.'
+    return dict(required=required, unsettled=len(unsettled), refs=refs, unlinked=len(missing),
+                needs_done_check=required and needs_check, next=action)
+
+
 def brief_data(db, wid, item_id=None, reader=None):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
@@ -272,6 +291,9 @@ def brief_data(db, wid, item_id=None, reader=None):
         decision = decisions.unapplied(db, wid) if not it else None
         if decision:
             d['unapplied_decision'] = decision
+        hint = verification(db, w) if not it else None
+        if hint:
+            d['verification'] = hint
         releases = list(islice(wait_review.links(db, wid), 4))
         if releases:
             d['releases'] = releases[:3]
@@ -282,7 +304,11 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['lessons'] = lessons
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
+        # Checks, imports and automatic reopen events can quote raw refs. Keep those on the timeline.
         notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell','lesson','wait_for','delivery') "
+                           "AND NOT (text IS NOT NULL AND ((kind='note' AND (text GLOB 'check *: * -> * (first)' "
+                           "OR text GLOB 'check *: * -> * (changed)' OR text GLOB 'check *: * -> * (reopened)' OR text GLOB 'evidence (*, *) *: *')) "
+                           "OR (kind='status' AND text GLOB '*status_text: *Reopened for review of *'))) "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text')} for f in few],
@@ -341,6 +367,10 @@ def print_worker_brief(d):
         if d.get('claim'):
             c = d['claim']
             print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        if d.get('verification'):
+            v = d['verification']
+            count = '%d unlinked' % v['unlinked'] if v['unlinked'] else '%d unsettled' % v['unsettled']
+            print('Verification  %s%s. %s' % (count, '  ' + ', '.join(v['refs']) if v['refs'] else '', v['next']))
         for r in d.get('releases', []):
             print('  %s  #%d waits for #%d (%s). Review the wait before a handoff.' %
                   (r['binding'], r['ticket'], r['source'], r['state']))

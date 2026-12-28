@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from tests.test_ready import Ready
 from trk import cli
 
@@ -19,7 +20,7 @@ class Groom(Ready):
         self.ok('set', str(a), 'status=done')
         self.assertEqual(self.ready_ids(), [b,c])
         self.assertEqual(json.loads(self.ok('q','brief','--json'))['ready'][0]['id'], b)
-        with cli.connect() as db:
+        with closing(cli.connect()) as db:
             ws = {w['id']:w for w in cli.api_board(db)['workstreams']}
             self.assertEqual(ws[b]['queue_position'],1)
             self.assertIsNone(ws[d]['queue_position'])

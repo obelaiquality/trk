@@ -74,10 +74,9 @@ class Base(unittest.TestCase):
             d.close()
 
     def run_sql(self, sql, *p):
-        d = sqlite3.connect(self.db_file)
-        with d:
-            d.execute(sql, p)
-        d.close()
+        with contextlib.closing(sqlite3.connect(self.db_file)) as d:
+            with d:
+                d.execute(sql, p)
 
     def msg(self, ws=1, to='Sam', status='sent', sent_at=SENT, **f):
         args = ['add', 'msg', str(ws), 'to=%s' % to, 'channel=email', 'status=%s' % status]

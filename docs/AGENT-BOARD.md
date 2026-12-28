@@ -52,6 +52,23 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 - When the lease has ended, another agent can take the ticket. If its open worktree has changed files or commits of its own, `claim` names the folder and stops. Look at the work, then add `--take`. `--next` passes such a ticket over.
 - `trk q ready` leaves out the tickets that another agent holds, and those with an open question. Ask with `trk add decision N question=".."` and leave the status alone: the answer sets the ticket free.
 
+### Verification in a worker brief
+
+`trk brief N` and `trk claim N --brief` show the number of unsettled references and up to three IDs. In JSON, see `verification`. A finding number such as `P123` can appear directly. For a label such as `ref:7`, use `trk show N --full` to find the actual reference. Read its source before you use `trk check`. Record the state you saw. Read the brief again after a write.
+
+Suppose ticket 42 covers a test exception. On a board with the `improve record` source, link it after reading the open finding directly.
+
+```sh
+trk check 42 P123 source="improve record" kind=work_item state=open via="Read P123 in the test exception log"
+trk brief 42
+```
+
+Keep P123 open even if other tests pass. When the source clears the exception, read it again and save a fresh check with the state it reports.
+
+When [proof is required](USER-GUIDE.md#proof-before-done), `needs_done_check` means no reference has a latest saved check that says `done`. A manual state cannot replace a check. Once the checks satisfy that rule, `unlinked` counts findings that still need a link. A quoted completion decision takes precedence. On other boards, unsettled references are for review only.
+
+The timeline keeps check notes, evidence imports and automatic reopen events that quote raw references. The brief omits these events. All completion and approval rules still apply, even when the hint is absent.
+
 ## Messages
 
 `trk tell 12 "The format is decided"` writes to a ticket, `trk tell @importer "Your branch is behind"` to a name, and `trk inbox` reads.
