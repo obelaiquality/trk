@@ -1413,16 +1413,21 @@ def reply_closed_note(ids):
     return ' (closed %s as replied)' % ', '.join('msg:%d' % i for i in ids) if ids else ''
 
 
+FINDING = re.compile(r'\bP(?:[4-9]|[1-9][0-9]+)\b')
+
+
 def missing_findings(db, rows):
     """Improve boards use P numbers. Ignore priorities P1–P3 and allow
     a finding to live on a separately tracked follow-up."""
     if 'improve record' not in config()['sources']:
         return
-    linked = {r[0] for r in db.execute("SELECT ref FROM refs WHERE source='improve record'")}
+    linked = None
     seen = set()
     for w in rows:
         text = ' '.join(w.get(k) or '' for k in ('title', 'details', 'problem', 'outcome', 'next_step'))
-        for ref in re.findall(r'\bP(?:[4-9]|[1-9][0-9]+)\b', text):
+        for ref in FINDING.findall(text):
+            if linked is None:  # A brief without finding numbers needs no board-wide lookup.
+                linked = {r[0] for r in db.execute("SELECT ref FROM refs WHERE source='improve record'")}
             if ref not in linked and ref not in seen:
                 seen.add(ref)
                 yield w['id'], ref
@@ -1444,6 +1449,18 @@ def require_approvals(db, ws_id, types):
                            % (ws_id, row['type'], row['id'], row['status']))
 
 
+def proof_gaps(db, ws_id, proposed=None):
+    """Evidence for the proof rule only. Other rules can still prevent completion."""
+    if signed_completion(db, ws_id):
+        return [], False, []
+    refs = db.execute('SELECT r.id, r.source, r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
+                      'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
+    unsettled = [r for r in refs if r['state'] not in REF_DONE]
+    needs_check = not any(r['last_check'] == 'done' for r in refs)
+    missing = [ref for _, ref in missing_findings(db, [proposed])] if proposed and not unsettled and not needs_check else []
+    return unsettled, needs_check, missing
+
+
 def require_proof(db, ws_id, proposed=None):
     """Config done_needs_proof: a workstream becomes done only with proof. Every write passes update_row or create_row, so the CLI,
     ingest and the web API all meet this one gate. Proof is either a ref whose newest saved check says done, with no ref on the row
@@ -1452,21 +1469,17 @@ def require_proof(db, ws_id, proposed=None):
     if ws_id is None:
         raise TrkError('done_needs_proof: a new workstream cannot start as done; add it open, then run: trk check <id> <ref> state=done via="<how you read it>" '
                        '(or record the user\'s decision: trk add decision <id> question="Done: <what>" status=decided quote="<their words>")')
-    refs = db.execute('SELECT r.ref, r.state, (SELECT c.state FROM checks c WHERE c.ref_id=r.id ORDER BY c.id DESC LIMIT 1) AS last_check '
-                      'FROM refs r WHERE r.ws_id=? ORDER BY r.id', (ws_id,)).fetchall()
-    open_refs = [r['ref'] for r in refs if r['state'] not in REF_DONE]
-    if signed_completion(db, ws_id):
+    unsettled, needs_check, missing = proof_gaps(db, ws_id, proposed)
+    if missing:
+        raise TrkError('done_needs_proof: workstream %d cannot be done. Link %s here or on a follow-up, or correct the text.'
+                       % (ws_id, ', '.join(missing)))
+    if not unsettled and not needs_check:
         return
-    if not open_refs and any(r['last_check'] == 'done' for r in refs):
-        missing = [ref for _, ref in missing_findings(db, [proposed])] if proposed else []
-        if missing:
-            raise TrkError('done_needs_proof: workstream %d cannot be done. Link %s here or on a follow-up, or correct the text.'
-                           % (ws_id, ', '.join(missing)))
-        return
-    what = 'ref %s is still unsettled' % open_refs[0] if open_refs else 'no ref has a saved check that says done'
+    ref = unsettled[0]['ref'] if unsettled else '<ref>'
+    what = 'ref %s is still unsettled' % ref if unsettled else 'no ref has a saved check that says done'
     raise TrkError('done_needs_proof: workstream %d cannot be done because %s; read the ref at its source and run: trk check %d %s state="<its word>" via="<how you read it>" '
                    '(or record the user\'s decision: trk add decision %d question="Done: <what>" status=decided quote="<their words>")'
-                   % (ws_id, what, ws_id, open_refs[0] if open_refs else '<ref>', ws_id))
+                   % (ws_id, what, ws_id, ref, ws_id))
 
 
 def apply_stage(fields, old=None):
