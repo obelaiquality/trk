@@ -33,6 +33,8 @@ Choose one command from `commands`. Replace the example evidence and keep the wo
 
 Record the source and update the next action in the same pass. Use ISO dates for `target_date` on tickets and `due` on items. Use `trk attach ID FILE "CAPTION"` for requested evidence. Save a verified finding with `trk fact add "FACT" part="PART" kind=learned proof="SOURCE"`. Choose `decided` or `dropped` when applicable. Use `replaces=ID` to correct a fact. If you tested a suggested lesson, use the brief's `lesson_command` with `applied`, `contradicted` or `unclear` and an observation. See [review](references/review.md) for delivery waits and evidence.
 
+Check the `match` on each fact. Only `ticket` links it to this ticket. For `part` or `words`, inspect `trk fact show ID` before applying advice. A similar task cannot approve this one.
+
 For conversation history on the same board, use `trk trace ID --json`. A missing link means unknown. Keep private text off the board. See “Work with agents” in the TRK README for optional receipts on a write you already need.
 
 ## Safeguards

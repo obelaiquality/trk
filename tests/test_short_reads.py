@@ -488,6 +488,23 @@ class StrongFacts(Base):
         self.assertEqual(self.facts(), [right])
         self.assertIn('facts (Night run has 20):', self.ok('brief', str(self.w)))
 
+    def test_worker_can_distinguish_word_matches_from_direct_decisions_P1650(self):
+        for subject, goal, fact in (
+                ('Find the original chat', 'Link the matching version', 'The new version of the chat icon stays blue'),
+                ('Check the export', 'Has the worker stalled?', 'An export can look stalled until the worker heartbeat arrives')):
+            with self.subTest(subject=subject):
+                row = self.ws(subject, outcome=goal)
+                self.ins('facts', part='Night run', kind='decided', text=fact, proof='older choice')
+                self.ins('facts', part='Night run', kind='learned', text='Release checklist', proof='own evidence', ws_id=row)
+                brief = self.js('brief', str(row))
+                self.assertEqual([(f['text'], f.get('match')) for f in brief['facts']],
+                                 [('Release checklist', 'ticket'), (fact, 'words')])
+                text = self.ok('brief', str(row))
+                self.assertIn('word match only', next(line for line in text.splitlines() if fact in line))
+                self.assertNotIn('word match only', next(line for line in text.splitlines() if 'Release checklist' in line))
+        named = self.js('brief', str(self.ws('Weigh on the parcel scales twice')))
+        self.assertEqual({f.get('match') for f in named['facts']}, {'part'})
+
     def test_the_name_of_a_part_in_the_title_or_the_goal_shows_its_facts(self):
         for field, words in (('title', 'Weigh on the parcel scales twice'), ('outcome', 'The parcel scale is right')):
             w = self.ws(**{'title': 'Weigh twice', field: words})

@@ -235,7 +235,12 @@ def strong_facts(db, w, item_title=''):
     good = [f for f in current if f['ws_id'] == w['id'] or f['part'] in parts or hits[f['id']] >= 2]
     good.sort(key=lambda f: (f['ws_id'] != w['id'], -hits[f['id']]))  # stable: the newest first among equals
     counts = Counter(f['part'] for f in current)
-    return good[:MAX_FACTS], [(p, counts[p]) for p in dict.fromkeys(f['part'] for f in good[:MAX_FACTS])]
+    few = good[:MAX_FACTS]
+    # A decision from a similar task is a search result. Preserve the evidence without
+    # presenting a coincidence of words as a choice made on this ticket.
+    for f in few:
+        f['match'] = 'ticket' if f['ws_id'] == w['id'] else 'part' if f['part'] in parts else 'words'
+    return few, [(p, counts[p]) for p in dict.fromkeys(f['part'] for f in few)]
 
 
 def crew(db, wid):
@@ -323,7 +328,7 @@ def brief_data(db, wid, item_id=None, reader=None):
                            "OR (kind='status' AND text GLOB '*status_text: *Reopened for review of *'))) "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
-                 parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text')} for f in few],
+                 parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text', 'match')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
     if w and not private:
         d['revision'] = C.row_revision(db, wid)
@@ -420,7 +425,8 @@ def print_worker_brief(d):
             lessons = {r['fact']: r for r in d.get('lessons', [])}
             print('facts (%s):' % ', '.join('%s has %d' % (C.safe(p['name']), p['facts']) for p in d['parts']))
             for f in d['facts']:
-                print('  f%d %s, %s: %s' % (f['id'], C.safe(f['part']), f['kind'], C.safe(f['text'])))
+                match = {'words': 'word match only', 'part': 'named part', 'ticket': 'this ticket'}[f['match']]
+                print('  f%d %s, %s (%s): %s' % (f['id'], C.safe(f['part']), f['kind'], match, C.safe(f['text'])))
                 if f['id'] in lessons:
                     seen = lessons[f['id']]
                     last = ' · %s %s' % (seen['ref'], seen['last']) if seen['last'] else ''

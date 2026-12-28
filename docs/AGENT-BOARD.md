@@ -73,6 +73,18 @@ When [proof is required](USER-GUIDE.md#proof-before-done), `needs_done_check` me
 
 The timeline keeps check notes, evidence imports and automatic reopen events that quote raw references. The brief omits these events. All completion and approval rules still apply, even when the hint is absent.
 
+### Why a fact appears
+
+Check `match` in each fact in `brief --json` or `claim --brief --json`. The text brief shows the same reason.
+
+| Match | What TRK found |
+|---|---|
+| `ticket` | The fact was saved on this ticket. |
+| `part` | The ticket title, goal or item names the part. |
+| `words` | The task and the fact share at least two uncommon words. |
+
+A recorded decision on a similar task does not approve this task. If the advice could change what you do, inspect `trk fact show ID`. Check the scope and the proof. Record what happened with `trk lesson` only after a test.
+
 ## Messages
 
 `trk tell 12 "The format is decided"` writes to a ticket, `trk tell @importer "Your branch is behind"` to a name, and `trk inbox` reads.
