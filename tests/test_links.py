@@ -131,12 +131,15 @@ class TestFindKeys(unittest.TestCase):
 
 
 class TestItemKeys(Base):
+    def keys(self):
+        with contextlib.closing(cli.connect()) as db:
+            return links.item_keys(db)
+
     def test_open_items_have_a_trk_key_and_outside_keys(self):
         w = self.ws('Alpha')
         a = self.item(w, 'Fix login ABC-526')
         b = self.item(w, 'Other', source_link='https://tracker.example/browse/DEF-7')
-        db = cli.connect()
-        km = links.item_keys(db)
+        km = self.keys()
         self.assertEqual(km['trk-%d' % a], [a])
         self.assertEqual(km['ABC-526'], [a])
         self.assertEqual(km['DEF-7'], [b])
@@ -151,7 +154,7 @@ class TestItemKeys(Base):
         self.ok('set', 'item:%d' % dropped, 'status=dropped')
         self.ok('set', 'item:%d' % waiting, 'status=waiting')
         self.ok('park', str(p), 'later')
-        km = links.item_keys(cli.connect())
+        km = self.keys()
         self.assertNotIn('trk-%d' % done, km)
         self.assertNotIn('ABC-1', km)
         self.assertNotIn('ABC-2', km)
@@ -162,12 +165,12 @@ class TestItemKeys(Base):
         q = self.ws('Closed')
         self.item(q, 'In closed ABC-6')
         self.ok('set', str(q), 'status=closed')
-        self.assertNotIn('ABC-6', links.item_keys(cli.connect()))
+        self.assertNotIn('ABC-6', self.keys())
 
     def test_shared_outside_key_keeps_every_item(self):
         w = self.ws('Alpha')
         a, b = self.item(w, 'One ABC-9'), self.item(w, 'Two', source_link='x/ABC-9')
-        self.assertEqual(links.item_keys(cli.connect())['ABC-9'], [a, b])
+        self.assertEqual(self.keys()['ABC-9'], [a, b])
 
 
 class TestGitBranch(Base):
@@ -216,7 +219,8 @@ class TestGitBranch(Base):
 
 class TestResolve(Base):
     def res(self, **kw):
-        return links.resolve(cli.connect(), **kw)
+        with contextlib.closing(cli.connect()) as db:
+            return links.resolve(db, **kw)
 
     def test_single_key_in_branch_links_the_item(self):
         w = self.ws('Alpha')
