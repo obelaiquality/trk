@@ -61,7 +61,7 @@ Before you finish a release, read `trk brief 81`. It shows up to three registere
 |---|---|
 | `awaiting receipt` | Verify the exact artifact and revision before delivery. |
 | `receipt held` | Preview again. Check new edits, claims, open dependencies and decisions. |
-| `ticket changed` | The sweep reports `changed_wait`. Read the edited ticket. If the wait still applies, register it again on the current revision and preview delivery. |
+| `ticket changed` | The sweep reports `changed_wait`. [Review the changed wait](#review-a-changed-wait) before you retry. |
 | `source ended` | Look for evidence or cancellation. Confirm the next action with the ticket owner. |
 
 These reads leave the queue, claims and inbox unchanged. They omit parked and restricted links. A source can end without delivering anything. For older text-only holds, use the sweep and inspect the evidence.
@@ -83,6 +83,22 @@ Registration accepts active, unblocked work. To replace an existing hold, first 
 If every reviewed ticket acquires a claim while you check the release, you can still record its verified contents. Use `--bindings none` with the preview's `--if-event eID`, verified `refs=` and proof. This moves zero tickets even if the claims end during the check. Their briefs show the held receipt. Preview again after the holders finish.
 
 A late handback stays in the timeline. It cannot replace a registered release wait or redirect a decision or playtest. Read the report before changing the instructions. A fresh report on a registered ticket counts as a change and blocks the old instruction.
+
+### Review a changed wait
+
+`trk wait` cannot replace an existing hold. Use your own name in place of `iris`.
+
+1. Read `trk brief 42 --as iris --json` and `trk show 42 --json`. Check the edits, `waiting_on` and `waiting_reason`. If `claim.live` is true, check `claim.holder`. Stop if another worker holds the ticket or if a different wait, decision, approval, dependency or open worktree needs attention.
+2. Preview `trk deliver 81 key="Candidate 8" refs=asset-73 --json` without `--apply`. If `receipt` has an event ID, stop. Inspect its proof in `trk timeline 81 --json` and review the next action with the owner. Do not register a delivered revision again.
+3. If `receipt` is null, match the ticket, binding and reference in `pending` to the registration in `trk timeline 42 --json`. Stop on a mismatch. Confirm with the owner that this release wait is the only hold and still applies.
+
+To resume work, replace `e92` with the current `revision` from the brief for #42. This command clears both wait fields.
+
+```sh
+trk set 42 stage=developing --if-event e92 --actor iris
+```
+
+Read `trk brief 42 --as iris --json` again. Use its new `revision` in the `trk wait` command above. If a command fails, stop and recheck the ticket and receipt. After registration, preview delivery again to get the new binding.
 
 ## At handoff
 

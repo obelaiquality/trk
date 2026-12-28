@@ -35,6 +35,31 @@ class PortableSkill(unittest.TestCase):
 
 
 class PortableExample(Base):
+    def test_changed_wait_example_resumes_only_the_reviewed_revision(self):
+        def revision():
+            return json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))['revision']
+
+        self.ok('claim', '1', '--as', 'iris')
+        wait = ['wait', '1', 'source=2', 'key=Candidate 8', 'ref=asset-73', 'then=ready', 'next=Inspect', '--as', 'iris']
+        self.ok(*wait, '--if-event', revision())
+        old = revision()
+        self.ok('event', '1', 'Check the revised instructions', '--actor', 'iris')
+        self.assertIn('existing hold', self.cli(*wait, '--if-event', revision())[2])
+        doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
+        sample = re.search(r'^trk set 42 stage=developing .*$', doc, re.M)
+        self.assertIsNotNone(sample, 'show the guarded resume before a second registration')
+        args = shlex.split(sample[0])[1:]
+        args[1] = '1'
+        guard = args.index('--if-event') + 1
+        args[guard] = old
+        self.assertIn('changed since', self.cli(*args)[2])
+        args[guard] = revision()
+        self.ok(*args)
+        self.ok(*wait, '--if-event', revision())
+        self.ok('release', '1', '--as', 'iris')
+        preview = self.ok('deliver', '2', 'key=Candidate 8', 'refs=asset-73', '--json')
+        self.assertEqual(json.loads(preview)['eligible'], [1])
+
     def test_wait_guide_keeps_a_failed_registration_owned_and_separates_preview_P1608(self):
         doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
         groups = re.findall(r'```sh\n(trk (?:wait|deliver) .*?)\n```', doc, re.S)
