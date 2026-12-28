@@ -61,6 +61,7 @@ Before you finish a release, read `trk brief 81`. It shows up to three registere
 |---|---|
 | `awaiting receipt` | Verify the exact artifact and revision before delivery. |
 | `receipt held` | Preview again. Check new edits, claims, open dependencies and decisions. |
+| `ticket changed` | The sweep reports `changed_wait`. Read the edited ticket. If the wait still applies, register it again on the current revision and preview delivery. |
 | `source ended` | Look for evidence or cancellation. Confirm the next action with the ticket owner. |
 
 These reads leave the queue, claims and inbox unchanged. They omit parked and restricted links. A source can end without delivering anything. For older text-only holds, use the sweep and inspect the evidence.
@@ -68,6 +69,8 @@ These reads leave the queue, claims and inbox unchanged. They omit parked and re
 Unread messages from other workers on the source block delivery, even when nobody holds the ticket. The source holder reads them with `trk inbox --as lead --full` using their own name. Releasing the claim or using `--peek` leaves unread messages pending. Resolve open source dependencies, decisions and approvals before applying a receipt.
 
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
+
+A write can renew your own expired claim between preview and delivery. If the result says `claimed`, check the holder before doing anything else. Only release your own claim when finished. Refresh the preview and retry with the same proof.
 
 `on=@reviewer` requests one local inbox notice with the ticket and receipt IDs. `on=Reviewer` is a label only. Neither sends anything outside this board. Reviewers keep their own decision.
 
