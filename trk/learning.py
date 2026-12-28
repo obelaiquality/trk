@@ -5,7 +5,7 @@ from contextlib import closing
 from trk import cli as C, facts, who as W
 
 OUTCOMES = ('applied', 'contradicted', 'unclear')
-USAGE = ('usage: trk lesson ID FACT applied|contradicted|unclear proof=".." [--as NAME] [--json]\n'
+USAGE = ('usage: trk lesson ID FACT applied|contradicted|unclear proof=".." [--if-event eID] [--as NAME] [--json]\n'
          '       trk lesson summary [FACT] [--json]')
 # A completed task can still supply evidence. A communications or data boundary takes precedence.
 
@@ -74,8 +74,11 @@ def for_brief(db, wid, few):
         contrary = next((r for r in results if r['outcome'] == 'contradicted'), None)
         if contrary and contrary != last:
             label += ', contradicted on #%d (%s)' % (contrary['target'], contrary['ref'])
-        rows.append(dict(fact=fid, source=selected[fid]['ws_id'], proof=W.line(selected[fid]['proof']),
-                         last=label, ref=last and last['ref']))
+        row = dict(fact=fid, source=selected[fid]['ws_id'], proof=W.line(selected[fid]['proof']),
+                   last=label, ref=last and last['ref'])
+        if contrary:
+            row['counterexample'] = dict(target=contrary['target'], ref=contrary['ref'], proof=W.line(contrary['proof']))
+        rows.append(row)
     return rows
 
 
@@ -104,7 +107,7 @@ def summary(db, fid=None):
     return rows
 
 
-def record(db, wid, fid, outcome, proof, actor):
+def record(db, wid, fid, outcome, proof, actor, expect=None):
     """Caller holds the write lock. Retrying even an older observation cannot undo a correction."""
     if not active(db, wid) or not current(db, [fid]):
         raise C.TrkError('use an active visible workstream and a current visible learned fact')
@@ -112,6 +115,7 @@ def record(db, wid, fid, outcome, proof, actor):
     for old in observations(db, {fid}, wid):
         if all(old[k] == v for k, v in entry.items()):
             return dict(target=wid, fact=fid, outcome=outcome, ref=old['ref'], duplicate=True)
+    C.check_revision(db, wid, expect, actor)
     eid = C.add_event(db, wid, None, actor, C.default_session(), 'lesson', json.dumps(entry, ensure_ascii=False))
     return dict(target=wid, fact=fid, outcome=outcome, ref=C.event_ref(eid), duplicate=False)
 
@@ -123,8 +127,8 @@ def number(s):
 
 
 def cmd_lesson(args):
-    pos, opts = C.parse(args, vals=('as',), bools=('json',))
-    if pos[:1] == ['summary'] and len(pos) <= 2 and 'as' not in opts:
+    pos, opts = C.parse(args, vals=('as', 'if-event'), bools=('json',))
+    if pos[:1] == ['summary'] and len(pos) <= 2 and 'as' not in opts and 'if-event' not in opts:
         fid = number(pos[1].removeprefix('f')) if len(pos) == 2 else None
         with closing(C.connect(readonly=True)) as db:
             db.execute('BEGIN')
@@ -152,7 +156,7 @@ def cmd_lesson(args):
         raise C.UsageError('proof must have 1 to 300 characters. Name the test or observation.')
     actor = W.known(opts.get('as'), 'lesson')
     with closing(C.connect()) as db, C.Tx(db):
-        receipt = record(db, wid, fid, pos[2], proof, actor)
+        receipt = record(db, wid, fid, pos[2], proof, actor, opts.get('if-event'))
     if opts.get('json'):
         return C.jprint(receipt)
     print('%s %s #%d f%d %s' % ('already recorded' if receipt['duplicate'] else 'ok', receipt['ref'], wid, fid, pos[2]))

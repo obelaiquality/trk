@@ -66,7 +66,11 @@ class WorkBrief(Base):
             with self.subTest(status=status):
                 w = self.ws("Internal", problem="private subject", status=status)
                 self.frame(w, "restricted")
-                prompt = self.prompt(w)
+                i = self.item(w, "Private child")
+                rc, out, err = self.cli("work", str(i), "--print")
+                self.assertNotEqual(rc, 0)
+                prompt = out + err
+                self.assertNotIn("Private child", prompt)
                 self.assertNotIn("private subject", prompt)
                 self.assertNotIn("restricted.png", prompt)
 
@@ -82,8 +86,12 @@ class WorkBrief(Base):
             self.assertNotIn(phrase, prompt)
 
     def test_restricted_parent_and_plain_parent_do_not_expand(self):
-        for fields in ({"comms_rules": "internal only", "problem": "private subject"},
-                       {"details": "private subject"}, {}):
+        w = self.ws("Generic", comms_rules="internal only", problem="private subject")
+        i = self.item(w, "Private child")
+        rc, out, err = self.cli("work", str(i), "--print")
+        self.assertNotEqual(rc, 0)
+        self.assertNotRegex(out + err, "private subject|Private child")
+        for fields in ({"details": "private subject"}, {}):
             prompt = self.prompt(self.ws("Generic", **fields))
             self.assertNotIn("private subject", prompt)
             self.assertIn("Verify recovery. Log progress", prompt)
@@ -139,5 +147,10 @@ class WorkBrief(Base):
         self.assertNotEqual(0, self.cli('work', str(item), '--brief', '--print')[0])
         self.assertEqual(before, counts())
         argv = shlex.split(self.ok('work', str(item), '--print'))
-        self.assertEqual(brief, argv[-1].replace(' --session ' + argv[-2], ''))
+        # Starting the session records a new event. Only that revision and session ID differ.
+        launched = argv[-1].replace(' --session ' + argv[-2], '')
+        self.assertNotEqual(brief, launched)
+        self.assertEqual(self.ok('work', str(item), '--brief').strip(), launched)
+        import re
+        self.assertEqual(re.sub(r'--if-event e\d+', '', brief), re.sub(r'--if-event e\d+', '', launched))
         self.assertEqual(tuple(n + 1 for n in before), counts())

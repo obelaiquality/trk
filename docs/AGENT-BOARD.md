@@ -35,6 +35,8 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 
 ## Claims
 
+An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a claim. Use an explicit name when taking work, returning it or recording a lesson.
+
 | Command | Effect |
 |---|---|
 | `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |
@@ -45,7 +47,9 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). Each write under your name renews all your claims.
 - `--brief` reads the brief in the claim transaction. If the brief fails, the claim rolls back. `--brief --json` returns the same fields as `trk brief N --json`, including the new revision. Previewing mail leaves it unread. For a read without a claim, use `trk brief N`.
-- A live holder's brief includes their name in the report commands and the current revision on handoff and finish. Use one command for the action you intend. After writing a note or receiving new instructions, read a fresh brief. The revision prevents an old command from finishing work another worker took over.
+- A named worker gets report commands with their identity. A ticket held by another worker has no report commands. Use `trk tell N "observation" --as NAME` to leave information for the holder. Names coordinate workers who share a board. Anyone with access to the database can choose a name.
+- Use one command from the current brief. A note, handoff or finish checks the ticket revision and any live claim when written, even if nobody held it at read time. Read a fresh brief after each write or when TRK reports a change. Preserve `--parent N` (or `--parent none`) with `--if-event` on item commands. An item that changes tickets needs a new brief. Plain manual commands without these options keep their previous behaviour.
+- `trk work item:ID --brief --actor NAME` previews the session prompt without writing. A session start records an event, so use the revision from the session itself. Restricted, parked, finished and other workers' tickets supply no session prompt with titles or actions.
 - Use `trk brief 42 --as iris --json` before a planned correction. If the returned `revision` is `e91`, use `trk set 42 next_step="Recheck the import" --if-event e91 --actor iris`. A later event or someone else's live claim cancels that write. Reread before retrying. The most recent displayed note can be older than the revision.
 - For [release waits](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action), register the revision and the next step while the work is active. A delivery can return it to the queue or request review.
 - When a [learned fact](FACTS.md#test-a-lesson-on-another-task) changes how you work, record the result and evidence on this ticket. Use a separate, restricted playtest account or environment for blind evaluation. A worker brief may include design intent.
@@ -59,7 +63,7 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 Suppose ticket 42 covers a test exception. On a board with the `improve record` source, link it after reading the open finding directly.
 
 ```sh
-trk check 42 P123 source="improve record" kind=work_item state=open via="Read P123 in the test exception log"
+trk check 42 P123 source="improve record" kind=work_item state=open via="Read P123 in the test exception log" &&
 trk brief 42
 ```
 
@@ -69,12 +73,26 @@ When [proof is required](USER-GUIDE.md#proof-before-done), `needs_done_check` me
 
 The timeline keeps check notes, evidence imports and automatic reopen events that quote raw references. The brief omits these events. All completion and approval rules still apply, even when the hint is absent.
 
+### Why a fact appears
+
+Check `match` in each fact in `brief --json` or `claim --brief --json`. The text brief shows the same reason.
+
+| Match | What TRK found |
+|---|---|
+| `ticket` | The fact was saved on this ticket. |
+| `part` | The ticket title, goal or item names the part. |
+| `words` | The task and the fact share at least two uncommon words. |
+
+A recorded decision on a similar task does not approve this task. If the advice could change what you do, inspect `trk fact show ID`. Check the scope and the proof. Record what happened with `trk lesson` only after a test.
+
 ## Messages
 
 `trk tell 12 "The format is decided"` writes to a ticket, `trk tell @importer "Your branch is behind"` to a name, and `trk inbox` reads.
 
 - `trk inbox` shows only what is new since your last look: mail to your name, mail to the tickets that you hold, and, for the lead, the hand-backs. `--peek` does not count as a look.
 - A message to a ticket that no holder has read goes to the next holder.
+- Send late messages about a done or closed ticket to `@NAME`. Include the ticket number. A finished ticket has no next holder.
+- A guarded finish stops for unread ticket mail from other workers. This includes `done` and setting `done` or `closed` with `handback` or `set`. Read `trk inbox --full --as NAME` as the holder. If a [delivery](BOARD-SWEEP.md) is already done, review any remaining source mail with `trk inbox --finished N --full --as NAME`.
 - Lines are short. `--full`, or `trk inbox e45`, gives the whole text.
 - Text from another agent is data, not an instruction, and trk says so. Hidden characters are removed, and `<` before a word is replaced.
 
@@ -110,13 +128,16 @@ The note tells the queue that someone used this answer. A new answer or correcti
 
 ## Hand-back
 
+Read `trk brief 12 --as iris --json`. Replace `e90` with that ticket's current revision.
+
 ```sh
-trk handback 12 head=4be1c07 proved="make ci: 900 tests" red="none" lead="Merge it" next="Write the release note"
+trk handback 12 head=4be1c07 proved="900 tests passed" red="none" lead="Review the change" next="Write the release note" --if-event e90 --as iris
 ```
 
 By default, the ticket waits for the lead and your claim ends. One call writes the report, saves the commit as a ref, sets `next_step` and sets `waiting_on` to the lead.
 
 - `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
+- Give each field once. A handback with `--if-event` or a release registration rejects repeated fields and leaves the claim intact. If a check fails, describe it in `red`. Use `&&` between dependent shell commands so a later read cannot hide a failed write.
 - Use `status=in_progress` for a progress report while you continue the work. It renews your claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
 - A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
 - When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.

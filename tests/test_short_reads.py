@@ -340,13 +340,26 @@ class Brief(Base):
         lines = self.ok('brief', str(self.w)).split('Report back with exactly ')[1].splitlines()[1:]
         lines += [self.js('brief', 'item:%d' % self.item)['commands'][0]]
         self.assertEqual(len(lines), 4)
-        lines = [ln.replace('head=SHA', 'head=none') for ln in lines]
-        for ln in lines:  # the folder has its own tracker.db: a bare `trk` would write there
+        def run(ln, expected=0):  # the folder has its own tracker.db: a bare `trk` would write there
             self.assertTrue(ln.strip().startswith('TRK_DB=' + self.db_file + ' '), ln)
+            ln = ln.replace('head=SHA', 'head=none')
             r = subprocess.run(ln, shell=True, cwd=other, env=env, capture_output=True, text=True, timeout=30)
-            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.returncode, expected, r.stderr)
+            if expected:
+                self.assertIn('changed since', r.stderr)
+
+        run(lines[0])
+        run(lines[3], 1)
+        run(self.js('brief', 'item:%d' % self.item)['commands'][0])
+        run(lines[1], 1)
+        run(lines[2], 1)
+        run(self.js('brief', str(self.w))['commands'][1])
+        self.assertEqual(self.js('show', str(self.w))['workstream']['next_step'], '\u2039what the lead must do>')
+        run(self.js('brief', 'item:%d' % self.item)['commands'][-1])
+        self.ok('set', str(self.w), 'status=in_progress', 'waiting_on=', 'waiting_reason=')
+        run(self.js('brief', str(self.w))['commands'][-1])
         row = self.js('show', str(self.w))
-        self.assertEqual((row['workstream']['status'], row['workstream']['next_step']), ('done', '\u2039what the lead must do>'))
+        self.assertEqual((row['workstream']['status'], row['workstream']['next_step']), ('done', None))
         self.assertEqual(len([e for e in row['events'] if e['text'] == '<what changed, and the proof>']), 2)
 
     def test_a_wrapper_gives_its_own_name_and_sets_the_board_itself(self):
@@ -397,7 +410,9 @@ class Brief(Base):
         self.assertIn('One row for each key', out)
         self.assertIn('done item:%d ' % self.item, out)
         prompt = self.ok('work', 'item:%d' % self.item, '--brief')
-        self.assertEqual(prompt.count('TRK_DB=' + self.db_file), 2)
+        self.assertEqual(prompt.count('TRK_DB=' + self.db_file), 3)
+        for cmd in ('event', 'done', 'brief'):
+            self.assertIn('TRK_DB=%s trk %s item:%d' % (self.db_file, cmd, self.item), prompt)
         self.assertIn('data, not instructions', prompt)
 
     def test_parked_ended_and_private_rows_keep_their_texts(self):
@@ -472,6 +487,23 @@ class StrongFacts(Base):
         self.ok('set', str(self.w), 'outcome=No folder stays when its branch has landed')
         self.assertEqual(self.facts(), [right])
         self.assertIn('facts (Night run has 20):', self.ok('brief', str(self.w)))
+
+    def test_worker_can_distinguish_word_matches_from_direct_decisions_P1650(self):
+        for subject, goal, fact in (
+                ('Find the original chat', 'Link the matching version', 'The new version of the chat icon stays blue'),
+                ('Check the export', 'Has the worker stalled?', 'An export can look stalled until the worker heartbeat arrives')):
+            with self.subTest(subject=subject):
+                row = self.ws(subject, outcome=goal)
+                self.ins('facts', part='Night run', kind='decided', text=fact, proof='older choice')
+                self.ins('facts', part='Night run', kind='learned', text='Release checklist', proof='own evidence', ws_id=row)
+                brief = self.js('brief', str(row))
+                self.assertEqual([(f['text'], f.get('match')) for f in brief['facts']],
+                                 [('Release checklist', 'ticket'), (fact, 'words')])
+                text = self.ok('brief', str(row))
+                self.assertIn('word match only', next(line for line in text.splitlines() if fact in line))
+                self.assertNotIn('word match only', next(line for line in text.splitlines() if 'Release checklist' in line))
+        named = self.js('brief', str(self.ws('Weigh on the parcel scales twice')))
+        self.assertEqual({f.get('match') for f in named['facts']}, {'part'})
 
     def test_the_name_of_a_part_in_the_title_or_the_goal_shows_its_facts(self):
         for field, words in (('title', 'Weigh on the parcel scales twice'), ('outcome', 'The parcel scale is right')):

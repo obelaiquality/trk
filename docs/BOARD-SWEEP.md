@@ -5,11 +5,15 @@ Run `trk sweep` for a read-only review. Each group shows up to 20 workstream IDs
 | Command | Effect |
 |---|---|
 | `trk sweep --enable` | Check this board now and enable periodic checks. |
-| `trk sweep --last --json` | Read the last saved report without scanning. |
+| `trk sweep --last --json` | Read the last saved report. Check visibility only for the listed IDs. |
 | `trk sweep --due` | Check only if enabled and due. |
 | `trk sweep --disable` | Stop future checks. Keep the previous report. |
 
-After a CLI event or a non-preview CLI tick, TRK checks whether six hours have passed. It skips an unchanged event number on the same day. No daemon, model, provider API or network request is needed. An idle board uses no resources. The automatic check starts after the original write commits. It uses zero lock wait and a 25 ms SQLite progress budget. It can retry after contention. The time budget applies to SQL work, not disk latency. Manual sweeps run to completion.
+When enabled, TRK checks whether six hours have passed after a successful board change. This includes `add`, `set`, `check`, `event`, `done`, `park`, `unpark`, `ingest`, handbacks, waits, deliveries, playtest card changes, workstream edits in the app and non-preview ticks. It skips an unchanged event number on the same day. Reading a brief or previewing a delivery does not start a sweep.
+
+The check starts after the write commits. It uses zero lock wait and a 25 ms SQLite progress budget. Disk latency can add time. If the database is busy, the next write can retry. An idle board does no work. There is no background process or model call.
+
+The saved report keeps its original day and event number. `stale=true` in JSON means the day, board event or visibility changed. The report omits IDs that are now parked or restricted. Use `trk sweep` for a current view before acting. Manual sweeps run to completion.
 
 The sweep expires up to 50 open, unsnoozed tick suggestions for completed or closed workstreams. It leaves decisions, human waits, priority, queue rank and dependencies intact. A reopened dependency can block work again. Suggestions from other sources stay intact.
 
@@ -33,15 +37,23 @@ The sweep compares the entire wait with the delivery key, ignoring case and extr
 Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. A worker with a clean Git change can [register it in the hand-back](AGENT-BOARD.md#hand-back-a-change-that-needs-a-release). Otherwise, use the separate wait below. For example, a worker changes a platform on #42 and the release is tracked on #81.
 
 ```sh
-trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --as iris
+trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --if-event e89 --as iris &&
 trk release 42 --as iris
-trk deliver 81 key="Candidate 8" refs=asset-73 --json
-trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-73" --if-event e90 --bindings e91 --as lead --apply
 ```
 
-Release your claim only when you hold one and have handed off the work. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records supplied evidence. It does not inspect a package or guess from a version number. An adapter can prove inclusion and pass a comma-separated list of exact references.
+Use the `revision` in `trk brief 42 --as iris --json` for `e89`. The second command runs only if registration succeeds. Only release a claim that you hold and have handed off.
+
+The release lead previews the delivery separately. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records evidence supplied by the lead or a build adapter.
+
+```sh
+trk deliver 81 key="Candidate 8" refs=asset-73 --as lead --json
+```
 
 Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits.
+
+```sh
+trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-73" --if-event e90 --bindings e91 --as lead --apply
+```
 
 Before you finish a release, read `trk brief 81`. It shows up to three registered waits on that source. Use the delivery preview for the full list. If a source ends or a receipt leaves a matching wait in place, `trk q brief --json` includes up to three affected ticket IDs in `release_review`, in queue order. Read `trk brief 42` on the first affected ticket.
 
@@ -49,13 +61,18 @@ Before you finish a release, read `trk brief 81`. It shows up to three registere
 |---|---|
 | `awaiting receipt` | Verify the exact artifact and revision before delivery. |
 | `receipt held` | Preview again. Check new edits, claims, open dependencies and decisions. |
+| `ticket changed` | The sweep reports `changed_wait`. [Review the changed wait](#review-a-changed-wait) before you retry. |
 | `source ended` | Look for evidence or cancellation. Confirm the next action with the ticket owner. |
 
 These reads leave the queue, claims and inbox unchanged. They omit parked and restricted links. A source can end without delivering anything. For older text-only holds, use the sweep and inspect the evidence.
 
 Unread messages from other workers on the source block delivery, even when nobody holds the ticket. The source holder reads them with `trk inbox --as lead --full` using their own name. Releasing the claim or using `--peek` leaves unread messages pending. Resolve open source dependencies, decisions and approvals before applying a receipt.
 
+If the source is already done, nobody can claim it. A named delivery preview shows `source_mail` when that reader still has messages to review. Use `trk inbox --finished 81 --full --as lead` with the source number and the same reader name. Read each page. Resolve any concerns before you preview and apply the receipt again. This review only moves that reader's position on the finished ticket. Looking up individual events or using `--peek` leaves the position unchanged. No claim, ticket, receipt or other inbox changes.
+
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
+
+A write can renew your own expired claim between preview and delivery. If the result says `claimed`, check the holder before doing anything else. Only release your own claim when finished. Refresh the preview and retry with the same proof.
 
 `on=@reviewer` requests one local inbox notice with the ticket and receipt IDs. `on=Reviewer` is a label only. Neither sends anything outside this board. Reviewers keep their own decision.
 
@@ -63,11 +80,30 @@ For a software release use `then=ready next="Run the external smoke check"`. The
 
 An integration with its own start checks can set `TRK_MANUAL_READY_AREAS` to a comma-separated list of `plan_area` values. Matching tickets require the integration's usual manual start check. Delivery can still send them for review.
 
+Create a ticket in a reserved area with `status=waiting`. Start it with the integration's reviewed update. A bulk import can add evidence or edit a note. If it tries to start reserved work or remove a reserved area, TRK rolls back the batch. Use a separate reviewed update for an area change.
+
 Registration accepts active, unblocked work. To replace an existing hold, first review it with its owner. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends. Read the latest brief before correcting a changed ticket. A matching name alone never rewrites an old wait.
 
 If every reviewed ticket acquires a claim while you check the release, you can still record its verified contents. Use `--bindings none` with the preview's `--if-event eID`, verified `refs=` and proof. This moves zero tickets even if the claims end during the check. Their briefs show the held receipt. Preview again after the holders finish.
 
 A late handback stays in the timeline. It cannot replace a registered release wait or redirect a decision or playtest. Read the report before changing the instructions. A fresh report on a registered ticket counts as a change and blocks the old instruction.
+
+### Review a changed wait
+
+Keep the ticket in integration during review. Only the live claim holder can reaffirm the wait. If nobody holds the ticket, the worker who registered the current wait can reaffirm it. Use your own name in place of `iris`.
+
+1. Read `trk brief 42 --as iris --json` and `trk show 42 --json`. Check the edits, `waiting_on` and `waiting_reason`. If `claim.live` is true, check `claim.holder`. Stop if another worker holds the ticket or if a different wait, decision, approval, dependency or open worktree needs attention.
+2. Preview `trk deliver 81 key="Candidate 8" refs=asset-73 --json` without `--apply`. If `receipt` has an event ID, stop. Inspect its proof in `trk timeline 81 --json` and review the next action with the owner. Do not register a delivered revision again.
+3. If `receipt` is null, match the ticket, binding and reference in `pending` to the registration in `trk timeline 42 --json`. Check the source, key, next step, stage and reviewer. Confirm with the owner that the same plan still applies. Stop on a mismatch, an ended source or a text-only hold. Review those cases manually.
+
+For a `ticket changed` notice after a note, use the reviewed `binding` for `e91` and the target brief's current `revision` for `e92`.
+
+```sh
+# Stop if the release already has a receipt for this reference.
+trk wait 42 source=81 key="Candidate 8" ref=asset-73 --reaffirm e91 --if-event e92 --as iris
+```
+
+This records a fresh binding without clearing the hold or changing the plan. If it fails, stop and recheck the ticket and receipt. Leave the hold in place. After success, release your own claim when finished. Preview delivery again to get the new binding.
 
 ## At handoff
 

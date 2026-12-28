@@ -1,4 +1,5 @@
 tracker.db*
+*.traces.jsonl
 trk.config.json
 drafts/
 media/

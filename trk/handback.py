@@ -63,7 +63,7 @@ def move_to(db, name, box, event_id):
 
 # ---------------------------------------------------------------- write
 
-def fields_of(rest):
+def fields_of(rest, *, guarded=False):
     f = {}
     for a in rest:
         k, eq, v = a.partition('=')
@@ -84,10 +84,11 @@ def fields_of(rest):
         raise C.UsageError('status=%s is not one of %s' % (f['status'][:30], ', '.join(STATUSES)))
     if f.get('to'):
         W.checked(f['to'], 'to=')
-    if any(k in f for k in RELEASE):
+    registering = any(k in f for k in RELEASE)
+    if (guarded or registering) and len({a.partition('=')[0] for a in rest}) != len(rest):
+        raise C.UsageError('give each hand-back field only once')
+    if registering:
         from trk import waits
-        if len({a.partition('=')[0] for a in rest}) != len(rest):
-            raise C.UsageError('give each release hand-back field only once')
         if f['status'] != 'waiting' or f['red'] != 'none' or len(f['head']) not in (40, 64) or not f.get('next'):
             raise C.UsageError('a release hand-back needs a full commit ID, red=none, next= and status=waiting')
         plan = {k: f[k] for k in RELEASE + ('next',) if k in f}
@@ -129,7 +130,7 @@ def save_ref(db, n, head, who):
     return 'in_review'
 
 
-def do_handback(db, n, f, who, session):
+def do_handback(db, n, f, who, session, *, guarded=False):
     """Caller owns the transaction. Return the event id, reason for no change and commit state."""
     w = db.execute('SELECT * FROM workstreams WHERE id=?', (n,)).fetchone()
     if w is None:
@@ -146,6 +147,9 @@ def do_handback(db, n, f, who, session):
             why = 'a release wait is registered'
     if why and 'plan' in f:
         raise C.TrkError('cannot register the hand-back because ' + why)
+    if guarded and not why and f['status'] in ('done', 'closed'):
+        from trk import writes
+        writes.check_finish(db, n, who)
     eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
     if why:
         return eid, why, None
@@ -181,11 +185,12 @@ def cmd_handback(args):
         return show(pos[1], opts)
     if not pos or not C.is_id(pos[0]):
         raise C.UsageError(USAGE)
-    f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
+    f = fields_of(pos[1:], guarded='if-event' in opts)
+    n, who = int(pos[0]), W.known(opts.get('as'), 'a hand-back')
     db = C.connect()
-    with C.Tx(db):
+    with C.board_change(db):
         C.check_revision(db, n, opts.get('if-event'), who)
-        eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session())
+        eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session(), guarded='if-event' in opts)
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
         kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
     if why:

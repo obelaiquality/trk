@@ -41,6 +41,8 @@ Saving a fact writes one row and no event. A replaced or retired fact leaves the
 
 ## Test a lesson on another task
 
+When working in parallel, use the `lesson_command` from `trk brief ID --as NAME --json`. Keep `--if-event`. A new observation requires the same ticket revision and no conflicting live claim. If someone already reported a different result, read the evidence before correcting it. An exact retry returns its original receipt and leaves later results in place.
+
 Use this optional command after you test a current `learned` fact. Give the target workstream, the exact fact ID and a short reference to the result.
 
 Link the fact to the source task with `ws=` when you save it. For example, a camera comparison belongs to the task that supplied the pictures. Another artist can find it with two relevant terms in the new task's title or goal. The worker brief identifies the source, its evidence and a contrary result if there is one. Test the new scene independently before recording a result. Keep unverified guesses out of the evidence.
@@ -57,7 +59,7 @@ Use `applied` when the result supports the fact, `contradicted` when the test sh
 
 Each observation adds a task event. An exact retry returns its original event reference. The summary uses the latest result per task and fact. It separates the source task, other tasks and facts without a linked source. Different task IDs alone cannot prove independent tests. Use `summary f12` to read the evidence. The results never change a fact or approve a task.
 
-A brief can show the original proof and the latest result for a relevant learned fact. A contradiction on another task remains visible. Parked tasks, tasks with communication restrictions, sensitive data classes and failed data boundaries stay out. A completed task can supply evidence. Only active tasks accept new observations. Replacement and retirement remove a lesson from current results. The task timeline keeps the original events.
+A brief shows the latest result and at most one current counterexample per relevant learned fact. The most recent visible contradiction includes the task, event reference and up to 120 characters of proof, even after a later success on another task. The optional JSON field is `counterexample`. Parked tasks, tasks with communication restrictions, sensitive data classes and failed data boundaries stay out. A completed task can supply evidence. Only active tasks accept new observations. Replacement and retirement remove a lesson from current results. The task timeline keeps the original events.
 
 ## Many parts: groups
 

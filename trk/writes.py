@@ -51,24 +51,31 @@ def end_items(db, wid, to, reason, actor, session):
     return len(ids)
 
 
-def finish(db, wid, fields, actor, session, with_items=False, expect=None):
+def check_finish(db, wid, actor, with_items=False):
+    """Check a guarded finish after its revision and before recording the result."""
+    from trk import claims, mail, waits
+    w = claims.ticket(db, wid)
+    if not waits.visible(w) or w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
+        raise C.TrkError('a guarded finish needs active work without a wait. Read trk brief %d' % wid)
+    hold = waits.hold(db, wid, actor)
+    if hold:
+        raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
+    if mail.ticket_pending(db, wid, actor):
+        raise C.TrkError('unread message on #%d. Have its holder read trk inbox --full before finishing' % wid)
+    if not with_items and db.execute(OPEN, (wid,)).fetchone():
+        raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
+
+
+def finish(db, wid, fields, actor, session, with_items=False, expect=None, receipt=None):
     """An explicit finish ends the writer's own lease in the same transaction."""
     from trk import claims
     if expect is not None:
-        from trk import waits
         C.check_revision(db, wid, expect, actor)
-        w = claims.ticket(db, wid)
-        if not waits.visible(w) or w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
-            raise C.TrkError('a guarded finish needs active work without a wait. Read trk brief %d' % wid)
-        hold = waits.hold(db, wid, actor)
-        if hold:
-            raise C.TrkError('cannot finish #%d with an %s. Read trk brief %d' % (wid, hold, wid))
-        if not with_items and db.execute(OPEN, (wid,)).fetchone():
-            raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
+        check_finish(db, wid, actor, with_items)
         fields = dict(fields, next_step=None)
     change = not ended(db, wid)
     if change or not with_items:
-        C.update_row(db, 'workstreams', wid, fields, actor, session)
+        C.update_row(db, 'workstreams', wid, fields, actor, session, receipt=receipt)
     if change:
         claim = claims.claim_of(db, wid)
         if claim and claim['holder'] == actor:
@@ -81,7 +88,7 @@ def done_with_items(wid, fields, items, reason, actor, session, expect=None):
     A row that has ended already keeps its status and reason. -> True when the row itself was changed"""
     to = items_option(items, wid)
     db = C.connect()
-    with C.Tx(db):
+    with C.board_change(db):
         change = finish(db, wid, fields, actor, session, with_items=True, expect=expect)
         n = end_items(db, wid, to, reason, actor, session)
     print('ok: %d item%s %s' % (n, '' if n == 1 else 's', 'dropped' if to is None else 'moved to workstream %d' % to))
@@ -102,7 +109,7 @@ def set_and_append(args):
     return C.kv(put), {k: '\n'.join(v) for k, v in add.items()}
 
 
-def append(db, table, rid, fields, add, actor, session):
+def append(db, table, rid, fields, add, actor, session, receipt=None):
     """Add texts to the end of fields. The old value is read here, inside the write transaction, so two workers cannot lose each other's
     text (read, then `set`, keeps only the last one)."""
     cs = C.cols(db, table)
@@ -118,9 +125,11 @@ def append(db, table, rid, fields, add, actor, session):
             raise C.UsageError('%s holds one value: use %s=, not %s+=' % (k, k, k))
         new[k] = '%s\n%s' % (old[k], text) if k in cs and old[k] else text
     own = not fields and table in ('workstreams', 'items')
-    C.update_row(db, table, rid, new, actor, session, event=not own)
+    C.update_row(db, table, rid, new, actor, session, event=not own, receipt=receipt)
     if own:
         # The usual event keeps the whole old and new text (event_values). For a text that only grows, that is the sum of all its versions.
         who = '' if table == 'workstreams' else 'items %s: ' % rid
-        C.add_event(db, rid if table == 'workstreams' else old['ws_id'], None if table == 'workstreams' else rid, actor, session, 'field',
-                    who + '; '.join('%s: (append) -> %s' % (k, C.trunc(t, 80)) for k, t in add.items()))
+        eid = C.add_event(db, rid if table == 'workstreams' else old['ws_id'], None if table == 'workstreams' else rid,
+                          actor, session, 'field', who + '; '.join('%s: (append) -> %s' % (k, C.trunc(t, 80)) for k, t in add.items()))
+        if receipt:
+            receipt.capture(db, eid)

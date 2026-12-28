@@ -365,6 +365,21 @@ class TestHook(Base):
             self.assertEqual(self.hook('UserPromptSubmit', prompt=p)[1:], ('', ''))
         self.assertEqual(self.q("SELECT count(*) n FROM events WHERE actor='hook'")[0]['n'], 1)
 
+    def test_hook_gives_the_revision_after_linking_and_hides_restricted_titles(self):
+        for hidden, sid in ((True, S1), (False, S2)):
+            w = self.ws('Example', boundary_ok=0 if hidden else 1)
+            i = self.item(w, 'Example item')
+            with mock.patch.dict(os.environ, TRK_ACTOR='artist'):
+                code, out, err = self.hook('UserPromptSubmit', sid=sid, prompt='trk-%d' % i)
+            self.assertEqual((code, err), (0, ''))
+            text = json.loads(out)['hookSpecificOutput']['additionalContext']
+            if hidden:
+                self.assertNotRegex(text, 'Example| done | event ')
+            else:
+                done = 'done ' + text.rsplit(' done ', 1)[1].split(' when ', 1)[0]
+                self.ok(*shlex.split(done))
+                self.assertEqual(self.q('SELECT status FROM items WHERE id=?', i)[0]['status'], 'done')
+
     def test_branch_key_links_at_session_start(self):
         repo = fake_git(os.path.join(self.tmp, 'app'), 'ref: refs/heads/dev/abc-526-login\n')
         w = self.ws('Alpha')

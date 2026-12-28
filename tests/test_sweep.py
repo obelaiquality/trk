@@ -5,6 +5,99 @@ from trk import cli
 
 
 class Sweep(Ready):
+    def test_agent_writes_refresh_a_due_report_without_a_tick_P1612(self):
+        source = str(self.ws('Version'))
+        for change in ('set', 'handback', 'wait', 'deliver', 'done', 'add', 'check'):
+            with self.subTest(change=change):
+                n = str(self.ws('Review'))
+                wait = ['wait', n, 'source=' + source, 'key=Build ' + n, 'ref=r1', 'then=ready',
+                        'next=Check the copy', '--as', 'worker']
+                if change == 'deliver':
+                    self.ok(*wait)
+                commands = {
+                    'set': ['set', n, 'stage=integration', 'waiting_on=Build 4'],
+                    'handback': ['handback', n, 'head=none', 'proved=Pass', 'red=none', 'lead=Read', '--as', 'worker'],
+                    'wait': wait,
+                    'deliver': ['deliver', source, 'key=Build ' + n, 'refs=r1', 'proof=receipt', '--apply', '--as', 'lead'],
+                    'done': ['done', n, 'Verified the results'],
+                    'add': ['add', 'ws', 'The next question'],
+                    'check': ['check', n, 'r1', 'source=code', 'kind=change', 'state=done', 'via=local log'],
+                }
+                report = cli.sweep_report
+                previous = json.loads(self.ok('sweep', '--enable', '--json'))
+                with patch.object(cli.time, 'time', return_value=2500000000), patch.object(
+                        cli, 'sweep_report', wraps=report) as review:
+                    self.ok(*commands[change])
+                    latest = json.loads(self.ok('sweep', '--last', '--json'))
+                    self.assertGreater(latest['event'], previous['event'])
+                    self.assertEqual(latest['event'], self.d.execute('SELECT MAX(id) FROM events').fetchone()[0])
+                    self.assertEqual(latest['review'], report(self.d)[0])
+                    self.ok('set', source, 'status_text=Read after ' + change)
+                    review.assert_called_once()
+
+    def test_last_filters_changed_sharing_and_marks_the_saved_event_P1613(self):
+        visible = self.ws('Follow up')
+        for change in ('comms_rules=restricted', 'boundary_ok=0', 'data_class=hr', 'park'):
+            with self.subTest(change=change):
+                n = self.ws('Review the build')
+                report = json.loads(self.ok('sweep', '--enable', '--json'))
+                self.assertIn(n, report['review']['missing_next_step'])
+                if change == 'park':
+                    self.ok('park', str(n), 'Return next quarter')
+                else:
+                    self.ok('set', str(n), change)
+                with patch.object(cli, 'sweep_report', side_effect=AssertionError('unexpected rescan')):
+                    last = json.loads(self.ok('sweep', '--last', '--json'))
+                    self.assertEqual(last['review']['missing_next_step'], [visible])
+                    self.assertTrue(last['stale'])
+                    self.assertEqual(last['event'], report['event'])
+                    self.assertIn('stale=True', self.ok('sweep', '--last'))
+
+    def test_no_due_scan_on_reads_refusals_or_unchanged_retries(self):
+        n = str(self.ws('Release'))
+        args = ['deliver', n, 'key=Build 1', 'refs=r1', 'proof=receipt', '--as', 'lead']
+        self.ok(*args, '--apply')
+        self.ok('sweep', '--enable')
+        self.ok('set', n, 'status_text=New day')
+        with patch.object(cli.time, 'time', return_value=2500000000), patch.object(
+                cli, 'sweep_report', side_effect=AssertionError('unexpected rescan')):
+            self.ok('brief', n, '--as', 'worker')
+            self.ok(*args)
+            self.ok(*args, '--apply')
+            self.assertNotEqual(self.cli('set', n, 'status_text=Old data', '--if-event', 'e0')[0], 0)
+            self.assertNotEqual(self.cli('handback', n, 'head=none', 'proved=ok', 'lead=ok', 'red=none',
+                                         '--as', 'worker', '--if-event', 'e0')[0], 0)
+
+    def test_play_card_and_saved_report_are_separate(self):
+        n = self.ws('Check a landing', stage='integration', status='waiting', waiting_on='Build 2')
+        pid = self.ok('play', 'new', 'Build 2').split()[2]
+        self.ok('play', 'ask', pid, 'Did the landing feel fair?', 'rows=' + str(n))
+        self.ok('sweep', '--enable')
+        with patch.object(cli.time, 'time', return_value=2500000000):
+            self.ok('play', 'ready', pid)
+            last = json.loads(self.ok('sweep', '--last', '--json'))
+            self.assertEqual(last['review']['integration_with_ready_card'], [n])
+            self.assertFalse(last.get('stale'))
+            self.ok('set', str(n), 'stage=playtest', 'waiting_on=Reviewer')
+            self.assertTrue(json.loads(self.ok('sweep', '--last', '--json'))['stale'])
+            self.assertNotIn('integration_with_ready_card', json.loads(self.ok('sweep', '--json'))['review'])
+            self.ok('sweep', '--disable')
+            self.assertFalse(json.loads(self.ok('sweep', '--last', '--json'))['enabled'])
+
+    def test_one_review_after_a_batch_and_none_after_rollback(self):
+        a, b = self.ws('Release'), self.ws('Question')
+        self.ok('sweep', '--enable')
+        events = [{'ws_id': n, 'text': 'Received evidence'} for n in [a, b]]
+        with patch.object(cli.time, 'time', return_value=2500000000), patch.object(
+                cli, 'sweep_report', wraps=cli.sweep_report) as report:
+            with self.assertRaises(cli.TrkError):
+                cli.do_ingest(self.d, {'events': events + [{'unknown': 1}]})
+            report.assert_not_called()
+            cli.do_ingest(self.d, {'events': events})
+            report.assert_called_once()
+            self.assertEqual(self.d.execute('SELECT COUNT(*) FROM events').fetchone()[0], 2)
+            self.assertFalse(self.d.in_transaction)
+
     def test_legacy_integration_waits_surface_without_changing_any_hold_P1578(self):
         for build in ("Preview 12", "Candidate 35"):
             with self.subTest(build=build):
