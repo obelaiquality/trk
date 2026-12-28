@@ -19,6 +19,27 @@ test('notes are escaped and long text remains available', () => {
   assert.match(panel('field','next_step: a -> b'), /Changed next step/);
 });
 
+test('overview offers a local conversation lookup only for current visible metadata', () => {
+  const w = {id:17, title:'Example', status:'done'};
+  const d = {workstream:w, events:[]};
+  S.ws.set(w.id, w); S.tab = 1; S.details.set(w.id, d);
+  const page = () => wsPageHtml(w.id);
+  assert.doesNotMatch(page(), /Conversation history|trk trace/);
+  const rows = ['receipt','citation','legacy','receipt','receipt'].map((basis, i) =>
+    ({basis, provider:'local', event:String(72+i), first:'4', last:'9', session:'hidden-key'}));
+  d.traces = {count:7, rows};
+  const html = page();
+  assert.match(html, /<details[^>]*><summary>Conversation history[^<]*5 of 7/);
+  for (const r of rows) assert.ok(html.includes('local · e' + r.event + ' · messages 4–9 · ' + r.basis));
+  assert.match(html, /data-selectable>trk trace 17 --json</);
+  assert.match(html, /data-act="copy" data-text="trk trace 17 --json"/);
+  assert.doesNotMatch(html, /hidden-key/);
+  rows[0].provider = '<img onerror=x>';
+  assert.doesNotMatch(page(), /<img onerror/);
+  S.ws.set(w.id, {...w, comms_rules:'restricted'});
+  assert.doesNotMatch(page(), /Conversation history|trk trace/);
+});
+
 // Exercise the actual fixed-height log and both places where the ticket displays the event.
 function views(kind, text) {
   const row = {id:72, ws_id:5, ts:'2026-01-01T10:00:00Z', kind, text};

@@ -158,6 +158,18 @@ function timelineHtml(w) {
   return add + bar + (list || quiet(all.length ? 'No events match the filter.' : 'No events yet. Add a note above.'));
 }
 
+function conversationHistory(w, d) {
+  if (!d.traces?.rows?.length || !Number.isSafeInteger(w.id) || w.id < 1) return '';
+  // A board refresh can change visibility before the matching detail arrives.
+  if (['id', 'parked', 'status', 'data_class', 'boundary_ok', 'comms_rules'].some(k => w[k] !== d.workstream?.[k])) return '';
+  const {count, rows} = d.traces;
+  const shown = count > rows.length ? `${rows.length} of ${esc(count)}` : esc(count);
+  const line = r => `<div class="li">${esc(r.provider)} · e${esc(r.event)} · messages ${esc(r.first)}–${esc(r.last)} · ${esc(r.basis)}</div>`;
+  const command = `trk trace ${w.id} --json`;
+  return `<details class="event-preview"><summary>Conversation history · ${shown}</summary>${rows.map(line).join('')}
+    <div><code class="mono" data-selectable>${command}</code> <button type="button" class="btn sm" data-act="copy" data-text="${command}" aria-label="Copy conversation history command">${icon('copy')}Copy command</button></div></details>`;
+}
+
 function tabBody(w, d, tab, mode) {
   if (!d) return `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
   switch (tab) {
@@ -173,7 +185,7 @@ function tabBody(w, d, tab, mode) {
       const details = 'details' in w ? w.details : d.workstream?.details;
       return questionsHtml(d) + unclearHtml(S.tl.get(w.id) || d.events) + block('Problem', w.problem, 'problem') + stripHtml(rowPictures({ ...w, details }, d, S.tl.get(w.id) || d.events)) + detailsHtml(details) + block(w.stage ? 'Definition of done' : 'Outcome', w.outcome, 'outcome') + block('Verification', w.stage === 'verified' ? w.status_reason : null)
         + block('Why parked', w.status === 'parked' ? w.parked_reason : null) + block('Status note', w.status_text || w.status_reason, 'status_text')
-        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + rowSectionHtml(d.play, S.play.list && S.play.list.word) + apHtml + unHtml + sp;
+        + (mode === 'panel' ? `<div class="sect">${propsHtml(w, d, true)}</div>` : '') + rowSectionHtml(d.play, S.play.list && S.play.list.word) + apHtml + conversationHistory(w, d) + unHtml + sp;
     }
     case 2: {
       const closed = (i) => i.status === 'done' || i.status === 'dropped';

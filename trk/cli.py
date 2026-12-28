@@ -5407,7 +5407,22 @@ def api_board(db):
                            **({'play_word': 'Playtest'} if cfg['stage_profile'] == 'game' else {}))}
 
 
-def api_ws(db, wid):
+def _trace_preview(db, wid):
+    """Leave session, version and anchor digests in the local CLI lookup."""
+    from trk import trace
+    try:
+        links = trace.links(wid, db)
+    except TrkError:
+        return {}  # An unavailable index or anchor cannot block ticket detail.
+    if not links:
+        return {}
+    # Decimal text retains exact 64-bit ordinals in the browser.
+    rows = [dict(provider=r['provider'], event=str(r['event']), first=str(r['first']),
+                 last=str(r['last']), basis=r.get('basis', 'receipt')) for r in links[:5]]
+    return {'traces': dict(count=len(links), rows=rows)}
+
+
+def api_ws(db, wid, *, history=True):
     w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
     if not w:
         return None
@@ -5432,7 +5447,8 @@ def api_ws(db, wid):
             'commitments': q('SELECT * FROM commitments WHERE ws_id=? ORDER BY id'),
             'sessions': q('SELECT * FROM sessions WHERE ws_id=? ORDER BY last_active DESC'),
             'events': q('SELECT * FROM events WHERE ws_id=? ORDER BY id DESC LIMIT 50'),
-            'play': __import__('trk.play', fromlist=['x']).for_ws(db, wid)}
+            'play': __import__('trk.play', fromlist=['x']).for_ws(db, wid),
+            **(_trace_preview(db, w['id']) if history else {})}
 
 
 LIST_TABLES = {
@@ -6007,13 +6023,13 @@ def serve(port, open_browser=False):
             if res == 'ws' and m == 'POST' and rid is None:
                 with board_change(db):
                     new = create_row(db, 'workstreams', data, A)
-                return self.jsend(201, api_ws(db, new)['workstream'])
+                return self.jsend(201, api_ws(db, new, history=False)['workstream'])
             if res == 'ws' and m == 'PATCH' and rid and is_id(rid):
                 if not db.execute('SELECT 1 FROM workstreams WHERE id=?', (int(rid),)).fetchone():
                     return self.err(404, 'workstream not found')
                 with board_change(db):
                     update_row(db, 'workstreams', int(rid), data, A)
-                return self.jsend(200, api_ws(db, int(rid))['workstream'])
+                return self.jsend(200, api_ws(db, int(rid), history=False)['workstream'])
             if res == 'items' and m == 'POST' and rid is None:
                 with Tx(db):
                     new = create_row(db, 'items', data, A)

@@ -116,7 +116,7 @@ These three commands are plain functions in `trk/cli.py`. None calls a model or 
 | `POST /api/roa/learn` | Accept or dismiss a weekly estimate note |
 | `GET /api/sessions[?unlinked=1]` | Sessions, newest first, at most 100, with `candidates` for the unlinked ones. `unlinked=1` here means no item (a session with a workstream but no item is still listed, so the app can offer item links); the CLI's `--unlinked` also needs no workstream. Read only |
 | `PATCH /api/sessions/<id>` | Link or unlink by hand: only `item_id` and `ws_id` (integer or null). Sets `link_source=manual`, actor `ui` |
-| `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events |
+| `GET /api/ws/<id>` | The workstream (with `details`), its `spec` summary (or null), its items, messages, stakeholders, approvals, decisions, dependencies, deploys, risks, commitments, sessions and the last 50 events. When [verified archive links](SESSIONS.md) exist, optional `traces` gives their count and up to five rows with provider, event, message range and evidence type. The browser receives no transcript or archive identifiers. |
 | `GET /api/views/<name>` | Rows of a view (`autopilot` returns the open suggestions) |
 | `GET /api/suggestions?status=&ws=` | Open suggestions by default (snoozed ones carry `snoozed: 1`); `status=all` or a status name; `ws` filters by workstream |
 | `GET /api/list/<table>?status=&ws=` | Rows of `items`, `messages`, `approvals`, `decisions`, `risks`, `deploys`, `commitments`, `dependencies` or `stakeholders`, with the workstream title |
