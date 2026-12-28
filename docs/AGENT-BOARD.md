@@ -18,11 +18,20 @@ To start a worker on ticket N, run `trk brief N --as NAME` with the worker's nam
 | `trk wt removed PATH` | Record that the folder is gone. Refused while it exists. |
 | `trk wt keep PATH "why"` | The folder stays, and the ticket can end. |
 | `trk wt scan REPO [--json]` | List the worktrees with no ticket, with the ticket that `-N` at the end of the branch suggests. Writes nothing. |
+| `trk wt review [ROOT --marker BASENAME] [--json]` | Group records by folder. Include unregistered copies under an optional local root. |
 
 - A ticket cannot become `done` or `closed` while it has an open worktree. The refusal names the folder and the next command.
 - The rule is in the database. It also holds for the page, `trk ingest` and older clients.
 - When another live ticket has the same folder, the first ticket can end. The last one is held.
 - trk makes and removes no folder. It only reads git, waits at most 5 seconds for one read, and works without git.
+
+### Review folders
+
+`trk wt review` checks recorded paths. Each ticket shows its state, any live claim, a recorded landing and the latest hand-back ID when available. A shared folder appears once. If any owner has a communication or data restriction or is parked, the review omits that path and its children.
+
+Use `trk wt review ./copies --marker project.json` to check only direct children of `./copies`. A regular marker file identifies extra copies even without Git. The review reads no file contents and follows no symbolic links.
+
+`unregistered` means no record. `returned` means a folder exists where all records say removed. For active records, `missing` means the path is absent, `no_marker` means a regular marker was not found and `unchecked` means the directory could not be verified. The review changes nothing. Check the work with the owner before acting. A missing path or recorded landing cannot establish that the work is safe to discard.
 
 ## Claims
 
