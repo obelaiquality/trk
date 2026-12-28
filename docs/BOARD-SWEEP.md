@@ -41,7 +41,9 @@ trk deliver 81 key="Candidate 8" refs=asset-73 proof="Manifest 821 lists asset-7
 
 Release your claim only when you hold one and have handed off the work. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records supplied evidence. It does not inspect a package or guess from a version number. An adapter can prove inclusion and pass a comma-separated list of exact references.
 
-Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits. The source holder should read new ticket mail with `trk inbox --as lead --full` before delivering. Resolve any open decisions and approvals first.
+Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits.
+
+Unread messages from other workers on the source block delivery, even when nobody holds the ticket. The source holder reads them with `trk inbox --as lead --full` using their own name. Releasing the claim or using `--peek` leaves unread messages pending. Resolve open source dependencies, decisions and approvals before applying a receipt.
 
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
 

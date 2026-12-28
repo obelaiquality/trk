@@ -7,6 +7,22 @@ from tests.test_worktrees import Board
 
 
 class Worker(Board):
+    def test_appending_a_step_keeps_the_handback_private_P1579(self):
+        for field in ('lead', 'next'):
+            with self.subTest(copied=field):
+                n = str(self.ws('Inspect ' + field))
+                private = 'Internal ' + field + '\nSecond line'
+                extra = ['lead=Review', 'next=' + private] if field == 'next' else ['lead=' + private]
+                self.ok('handback', n, 'head=none', 'red=none', 'proved=ok', *extra, '--as', 'worker')
+                self.ok('set', n, 'next_step+=Follow up')
+                self.ok('set', n, 'next_step+=Review again')
+                row = lambda *flags: next(w for w in json.loads(self.ok('export', *flags))['workstreams'] if w['id'] == int(n))
+                self.assertEqual(row()['next_step'], private + '\nFollow up\nReview again')
+                self.assertNotIn('Internal ' + field, self.ok('export', '--redact'))
+                self.ok('set', n, 'next_step=Publish results')
+                self.ok('set', n, 'next_step+=Share dates')
+                self.assertEqual(row('--redact')['next_step'], 'Publish results\nShare dates')
+
     def test_redaction_includes_copies_from_a_handback(self):
         for status in ('waiting', 'done'):
             with self.subTest(status=status):
@@ -74,6 +90,7 @@ class Worker(Board):
             view = self.ok('q', 'brief', '--json')
             self.assertNotIn('Details for the reader', view)
             self.assertNotIn('Unrelated', view)
+            self.assertIn('pending', json.loads(view))
             self.assertEqual(json.loads(view)['pending']['refs'], [expected])
         with patch.dict(os.environ, TRK_ACTOR=''):
             self.assertNotIn('pending', json.loads(self.ok('q', 'brief', '--json')))
