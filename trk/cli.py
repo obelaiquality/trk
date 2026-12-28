@@ -1492,6 +1492,25 @@ def require_proof(db, ws_id, proposed=None):
                    % (ws_id, what, ws_id, ref, ws_id))
 
 
+def manual_ready_areas():
+    return {s.strip() for s in os.environ.get('TRK_MANUAL_READY_AREAS', '').split(',') if s.strip()}
+
+
+def check_automatic_start(fields, old=None):
+    """A project adapter can reserve starts for its reviewed update command."""
+    manual = manual_ready_areas()
+    if not manual:
+        return
+    previous = dict(old) if old is not None else {}
+    prior = previous.get('plan_area')
+    area = fields.get('plan_area', prior)
+    if prior in manual and area != prior:
+        raise TrkError('change an area that requires manual review with a separate reviewed update')
+    state = fields.get('status', previous.get('status', 'in_progress'))
+    if area in manual and state == 'in_progress' and (area != prior or previous.get('status') != state):
+        raise TrkError('manual review required to start this work. Create it with status=waiting and use the reviewed start command.')
+
+
 def apply_stage(fields, old=None):
     """Resolve the optional stage before the shared status, proof and event logic."""
     previous = dict(old) if old is not None else {}
@@ -1532,6 +1551,7 @@ def create_row(db, table, fields, actor=None, session=None, event=True, proof=Tr
     pk = TABLES_PK.get(table) or LOG_PK[table]
     if table == 'workstreams':
         apply_stage(fields)
+        check_automatic_start(fields)
         if not fields.get('title'):
             raise TrkError('title is required')
         fields.setdefault('last_activity', today())
@@ -1589,7 +1609,7 @@ LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'pla
           'worktrees': 'id', 'claims': 'ws_id'}
 
 
-def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True, receipt=None):
+def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True, receipt=None, *, imported=False):
     """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
     actor = actor or default_actor()
     session = session or default_session()
@@ -1618,6 +1638,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
                 if report and handback.read_text(report[0])['to'] == old['waiting_on']:
                     fields['waiting_reason'] = None
         apply_stage(fields, old)
+        if imported:
+            check_automatic_start(fields, old)
         if set(fields) != {'queue_rank'}:
             fields.setdefault('last_activity', today())
         if 'status' in fields and fields['status'] != old['status']:
@@ -5193,7 +5215,7 @@ def _ingest_rows(db, data, actor, session):
                 raise TrkError('ingest: workstreams entries must be {"id":N,"set":{...}}')
             ingest_check('workstreams', w['set'])
             if db.execute('SELECT 1 FROM workstreams WHERE id=?', (w['id'],)).fetchone():
-                update_row(db, 'workstreams', w['id'], w['set'], actor, session)
+                update_row(db, 'workstreams', w['id'], w['set'], actor, session, imported=True)
             elif 'title' in w['set']:
                 f = dict(w['set'])
                 f['id'] = w['id']

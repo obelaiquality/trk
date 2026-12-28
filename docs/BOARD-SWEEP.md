@@ -80,6 +80,8 @@ For a software release use `then=ready next="Run the external smoke check"`. The
 
 An integration with its own start checks can set `TRK_MANUAL_READY_AREAS` to a comma-separated list of `plan_area` values. Matching tickets require the integration's usual manual start check. Delivery can still send them for review.
 
+Create a ticket in a reserved area with `status=waiting`. Start it with the integration's reviewed update. A bulk import can add evidence or edit a note. If it tries to start reserved work or remove a reserved area, TRK rolls back the batch. Use a separate reviewed update for an area change.
+
 Registration accepts active, unblocked work. To replace an existing hold, first review it with its owner. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends. Read the latest brief before correcting a changed ticket. A matching name alone never rewrites an old wait.
 
 If every reviewed ticket acquires a claim while you check the release, you can still record its verified contents. Use `--bindings none` with the preview's `--if-event eID`, verified `refs=` and proof. This moves zero tickets even if the claims end during the check. Their briefs show the held receipt. Preview again after the holders finish.

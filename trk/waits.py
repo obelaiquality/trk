@@ -5,7 +5,6 @@ The worker chooses the next stage before delivery. Nobody closes a ticket here.
 """
 import hashlib
 import json
-import os
 import re
 from contextlib import closing
 
@@ -224,7 +223,7 @@ def deliver(db, source, name, proof, refs, actor, expect=None, bindings=None):
     receipt = next((e for e, r in previous if refs.issubset(r['refs'])), None)
     eligible, advanced, pending, matched = [], [], [], []
     # An adapter may have its own approval gate on starting particular kinds of work.
-    manual = {x.strip() for x in os.environ.get('TRK_MANUAL_READY_AREAS', '').split(',') if x.strip()}
+    manual = C.manual_ready_areas()
     if actor and not receipt:
         body = json.dumps(dict(key=name, proof=proof, refs=sorted(refs)), sort_keys=True)
         receipt = C.event_ref(C.add_event(db, source, None, actor, C.default_session(), 'delivery', body))
