@@ -4644,18 +4644,44 @@ def cmd_q(args):
             allowed = {r[0] for r in db.execute('SELECT w.id FROM workstreams w WHERE ' + SHARE_SQL)}
             waits = [w for w in run_view(db, 'needs_me') if w['ws_id'] is None or w['ws_id'] in allowed]
             held = {w['ws_id'] for w in waits}
-            decisions = []
+            decisions, acted = [], []
             if held:
                 # Use the same view as the owner list, including boards with many waits.
                 views_sql, params = views(db)
                 held_sql = views_sql['needs_me'][0]
-                decisions = [dict(d) for d in db.execute(
-                    'SELECT ws_id, status, question, quote FROM decisions WHERE ws_id IN '
-                    '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY id', params) if d['ws_id'] in held]
+                last, unanswered = {}, set()
+                for d in db.execute(
+                        'SELECT d.ws_id, d.status, d.question, d.quote, d.id, d.decided_on, w.owner '
+                        'FROM decisions d JOIN workstreams w ON w.id=d.ws_id WHERE d.ws_id IN '
+                        '(SELECT ws_id FROM (' + held_sql + ')) ORDER BY d.id', params):
+                    if d['ws_id'] in held:
+                        decisions.append({k: d[k] for k in ('ws_id', 'status', 'question', 'quote')})
+                        last[d['ws_id']] = d
+                        if d['status'] == 'open':
+                            unanswered.add(d['ws_id'])
+                # Match Studio's acted(): the latest literal answer marker wins. Only
+                # without a marker does an owner event on a strictly later day count.
+                for ticket, d in last.items():
+                    if ticket in unanswered or d['status'] != 'decided' or not d['owner']:
+                        continue
+                    answered = db.execute(
+                        "SELECT max(id) FROM events WHERE ws_id=? AND (instr(text,?)=1 OR "
+                        "(kind='decision' AND instr(coalesce(text,'None'),?)>0))",
+                        (ticket, 'decisions %s:' % d['id'], d['question'])).fetchone()[0]
+                    if not (answered or d['decided_on']):
+                        continue
+                    after = 'id>?' if answered else 'substr(ts,1,10)>?'
+                    actors = db.execute('SELECT actor FROM events WHERE ws_id=? AND ' + after,
+                                        (ticket, answered or d['decided_on']))
+                    owner = d['owner'].lower()  # SQLite lower() only handles ASCII.
+                    if any(str(row[0]).lower() == owner for row in actors):
+                        acted.append(ticket)
             from trk import who
             ready = [r for r in run_view(db, 'ready') if r['id'] in allowed][:7]
             unclear = [u for u in run_view(db, 'unclear') if u['ws_id'] in allowed]
             report = {'ready': ready, 'needs_me': waits, 'unclear': unclear, 'decisions': decisions}
+            if decisions:
+                report['acted'] = acted
             actor, known = who.whoami()
             if known and who.NAME.fullmatch(actor):
                 from trk import mail
