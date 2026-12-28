@@ -156,6 +156,15 @@ class PortableExample(Base):
         self.ok(*args[args.index('event'):])
         self.assertEqual(self.q("select actor from events where ws_id=1 order by id desc limit 1")[0]['actor'], 'iris')
 
+    def test_portable_skill_can_check_a_missing_conversation_on_the_current_board(self):
+        page = ROOT / 'skills/trk-work/SKILL.md'
+        example = re.search(r'`(trk trace ID --json)`', page.read_text(encoding='utf-8'))
+        self.assertIsNotNone(example)
+        original = self.q('select count(*) as events from events')
+        lookup = json.loads(self.ok(*shlex.split(example[1].replace('ID', '1'))[1:]))
+        self.assertEqual(lookup['links'], [])
+        self.assertEqual(original, self.q('select count(*) as events from events'))
+
     def test_skill_records_a_first_reference(self):
         page = ROOT / 'skills/trk-work/references/review.md'
         example = next(line for line in page.read_text(encoding='utf-8').splitlines()
