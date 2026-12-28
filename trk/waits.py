@@ -127,7 +127,7 @@ def cmd_wait(args):
     print('%s #%d waits for %s from #%d, then %s' % (out['event'], n, f['key'], out['source'], f['then']))
 
 
-def candidates(db, source, name):
+def registrations(db):
     """Only the last registration on a ticket can advance. A note can never be one."""
     rows = db.execute("""SELECT * FROM (SELECT w.*, e.text AS plan, e.id AS binding FROM workstreams w
         JOIN events e ON e.id=(SELECT MAX(id) FROM events WHERE ws_id=w.id AND item_id IS NULL AND kind='wait_for')
@@ -136,10 +136,16 @@ def candidates(db, source, name):
         if not visible(w):
             continue
         p = decode(w['plan'])
-        if (p.get('key') == name and type(p.get('source')) is int and p['source'] == source
+        if (isinstance(p.get('key'), str) and p['key'] and type(p.get('source')) is int
                 and isinstance(p.get('ref'), str) and REF.fullmatch(p['ref'])
                 and p.get('then') in ('ready', 'playtest', 'decision')
                 and (p.get('on') is None if p['then'] == 'ready' else isinstance(p.get('on'), str) and p['on'].strip())):
+            yield w, p
+
+
+def candidates(db, source, name):
+    for w, p in registrations(db):
+        if p['source'] == source and p['key'] == name:
             yield w, p
 
 

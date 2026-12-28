@@ -4663,6 +4663,11 @@ def cmd_q(args):
                 if rows:
                     report['pending'] = {'for': actor, 'refs': [event_ref(r['id']) for r in rows[:mail.PREVIEW]],
                                          'more': len(rows) > mail.PREVIEW}
+            from itertools import islice
+            from trk import wait_review
+            review = [r['ticket'] for r in islice(wait_review.links(db), 3)]
+            if review:
+                report['release_review'] = review
             return jprint(report)
         finally:
             db.close()

@@ -34,6 +34,68 @@ class Release(Board):
     def count(self):
         return self.sql('SELECT COUNT(*) FROM events')[0][0]
 
+    def test_open_queue_calls_out_a_leftover_hold_P1578(self):
+        # A close and a receipt held by a later edit are both reasons to look,
+        # neither one gives the worker permission to change the ticket.
+        for trigger in ('source ended', 'receipt held'):
+            with self.subTest(trigger=trigger):
+                self.source = self.ws('Rollout')
+                n = self.ws('Check ' + trigger, priority='P1')
+                self.wait(n)
+                if trigger == 'source ended':
+                    self.ok('set', str(self.source), 'status=closed', 'status_reason=Cancelled')
+                else:
+                    self.ok('event', str(n), 'A late failure')
+                    self.assertEqual(self.deliver()['advanced'], [])
+                count = self.count()
+                report = json.loads(self.ok('q', 'brief', '--json'))
+                self.assertEqual((self.count(), self.row(n)['stage']), (count, 'integration'))
+                self.assertIn(n, report.get('release_review', []))
+                record = json.loads(self.ok('brief', str(n), '--json'))['releases'][0]
+                self.assertEqual((record['source'], record['ticket'], record['state']), (self.source, n, trigger))
+                self.assertIn(trigger, self.ok('brief', str(n)))
+
+    def test_queue_and_both_worker_briefs_show_only_live_public_links(self):
+        bound = self.wait(ref='branch/rc5')
+        brief = lambda n: json.loads(self.ok('brief', str(n), '--json')).get('releases', [])
+        cue = lambda: json.loads(self.ok('q', 'brief', '--json')).get('release_review', [])
+        link = dict(source=self.source, ticket=self.n, binding=bound['event'], state='awaiting receipt')
+        for w in (self.n, self.source):
+            self.assertEqual(brief(w), [link])
+            self.assertNotIn('branch/rc5', self.ok('brief', str(w)))
+        for source, key, ref in ((self.ws(), 'rc 35', 'branch/rc5'), (self.source, 'rc 350', 'branch/rc5'),
+                                 (self.source, 'rc 35', 'branch/RC5')):
+            self.deliver(source=source, key=key, refs=ref)
+            self.assertEqual(cue(), [])
+        self.ok('claim', str(self.n), '--as', 'busy')
+        self.assertEqual(self.deliver(refs='branch/rc5')['advanced'], [])
+        for w in (self.n, self.source):
+            self.ok('set', str(w), 'comms_rules=private')
+            self.assertEqual((cue(), brief(self.n), brief(self.source)), ([], [], []))
+            self.ok('set', str(w), 'comms_rules=')
+        self.assertEqual(cue(), [self.n])
+        self.ok('set', str(self.n), 'waiting_on=Another build')
+        self.assertEqual((cue(), brief(self.source)), ([], []))
+
+    def test_bounded_review_keeps_queue_order_and_ignores_changed_or_bogus_plans(self):
+        rows = [self.ws(priority='P1', queue_rank=rank) for rank in (22, 17, 4, 13, 2, 33)]
+        for n in rows:
+            self.wait(n)
+        self.ins('events', ws_id=rows[4], kind='wait_for', text='{"source":true,"key":"rc 35","ref":"abc1"}')
+        self.ins('events', ws_id=rows[3], kind='wait_for', text='not a plan')
+        legacy = self.ws(status='waiting', stage='integration', waiting_on='rc 35', priority='P1', queue_rank=1)
+        self.ok('set', str(self.source), 'status=closed', 'status_reason=No rollout')
+        self.assertEqual(json.loads(self.ok('q', 'brief', '--json'))['release_review'], rows[2::-1])
+        self.assertNotIn('releases', json.loads(self.ok('brief', str(legacy), '--json')))
+        self.assertNotIn('releases', json.loads(self.ok('brief', str(self.source), '--json')))
+
+    def test_delivery_suppresses_the_cue_unless_a_registered_hold_survives(self):
+        self.wait(after='playtest', extra=('on=reader',))
+        self.assertEqual(self.deliver()['advanced'], [self.n])
+        self.assertNotIn('release_review', json.loads(self.ok('q', 'brief', '--json')))
+        for n in (self.n, self.source):
+            self.assertNotIn('releases', json.loads(self.ok('brief', str(n), '--json')))
+
     def test_deliver_only_the_declared_transition_P1578(self):
         for stage, who in [('ready', None), ('playtest', 'Reviewer'), ('decision', 'Owner')]:
             with self.subTest(stage=stage):

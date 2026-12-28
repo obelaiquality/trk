@@ -33,6 +33,29 @@ def _deliveries(db):
     return delivered
 
 
+def links(db, ticket=None):
+    """One snapshot, in queue order. Project IDs and state only, even on the source."""
+    from trk.waits import registrations
+    if not db.execute("SELECT 1 FROM events WHERE kind='wait_for' LIMIT 1").fetchone():
+        return
+    sources = dict(db.execute('SELECT w.id,w.status FROM workstreams w WHERE ' + cli.SHARE_SQL))
+    delivered = _deliveries(db)
+    for w, plan in registrations(db):
+        source, n, name = plan['source'], w['id'], plan['key']
+        if ticket is not None and ticket not in (source, n):
+            continue
+        if source not in sources or source == n or name != key(w['waiting_on']):
+            continue
+        state = 'awaiting receipt'
+        if (source, plan['ref']) in delivered.get(name, ()):
+            state = 'receipt held'
+        elif sources[source] in ('done', 'closed'):
+            state = 'source ended'
+        elif ticket is None:
+            continue
+        yield dict(ticket=n, source=source, binding=cli.event_ref(w['binding']), state=state)
+
+
 def review(db):
     """Return up to 20 IDs per nonempty group in the same order as the sweep."""
     findings = {}

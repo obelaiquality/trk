@@ -43,6 +43,16 @@ Release your claim only when you hold one and have handed off the work. The prev
 
 Replace `e90` and `e91` with the source `revision` and comma-separated `bindings` from the preview. These options restrict a delayed write to the source and waits you reviewed. A later change to the source stops the write. A late registration stays pending, even for the same revision. Without those options `deliver` checks all current waits.
 
+Before you finish a release, read `trk brief 81`. It shows up to three registered waits on that source. Use the delivery preview for the full list. If a source ends or a receipt leaves a matching wait in place, `trk q brief --json` includes up to three affected ticket IDs in `release_review`, in queue order. Read `trk brief 42` on the first affected ticket.
+
+| What you see | What to check |
+|---|---|
+| `awaiting receipt` | Verify the exact artifact and revision before delivery. |
+| `receipt held` | Preview again. Check new edits, claims, open dependencies and decisions. |
+| `source ended` | Look for evidence or cancellation. Confirm the next action with the ticket owner. |
+
+These reads leave the queue, claims and inbox unchanged. They omit parked and restricted links. A source can end without delivering anything. For older text-only holds, use the sweep and inspect the evidence.
+
 Unread messages from other workers on the source block delivery, even when nobody holds the ticket. The source holder reads them with `trk inbox --as lead --full` using their own name. Releasing the claim or using `--peek` leaves unread messages pending. Resolve open source dependencies, decisions and approvals before applying a receipt.
 
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.

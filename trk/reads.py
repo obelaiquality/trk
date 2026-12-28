@@ -256,7 +256,12 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['item']['title'] = '[restricted]'
             d['item']['owner'] = None
     if w and not ended and not private:
-        from trk import learning
+        from trk import learning, wait_review
+        from itertools import islice
+        releases = list(islice(wait_review.links(db, wid), 4))
+        if releases:
+            d['releases'] = releases[:3]
+            d['more_releases'] = len(releases) > 3
         few, parts = strong_facts(db, w, it['title'] if it else '')
         lessons = learning.for_brief(db, wid, few)
         if lessons:
@@ -308,6 +313,11 @@ def print_worker_brief(d):
         if d.get('claim'):
             c = d['claim']
             print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        for r in d.get('releases', []):
+            print('  %s  #%d waits for #%d (%s). Review the wait before a handoff.' %
+                  (r['binding'], r['ticket'], r['source'], r['state']))
+        if d.get('more_releases'):
+            print('  More release waits. Check the delivery preview for the full list.')
         if d.get('inbox'):
             box = d['inbox']
             print('Pending inbox for %s (read-only preview%s)' % (box['for'], ', more pending' if box['more'] else ''))
