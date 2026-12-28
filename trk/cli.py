@@ -4716,7 +4716,9 @@ def board_export(db, redact=False):
         for w in out['workstreams']:
             w.pop('details', None)
             if w['id'] in copied:
-                if w.get('next_step') in copied[w['id']]:
+                # A later += preserves the original hand-back, followed by a newline.
+                step = w.get('next_step') or ''
+                if any(text and (step == text or step.startswith(text + '\n')) for text in copied[w['id']]):
                     w.pop('next_step', None)
                 if (w.get('status_reason') or '').startswith('hand-back e'):
                     w.pop('status_reason', None)

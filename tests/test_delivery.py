@@ -210,6 +210,48 @@ class Release(Board):
         self.assertEqual(self.row(later)['stage'], 'integration')
         self.assertEqual(self.deliver()['advanced'], [later])
 
+    def test_unread_source_mail_survives_a_missing_claim_P1578(self):
+        for state in ('unclaimed', 'released'):
+            with self.subTest(source=state):
+                self.source = self.ws('Ship ' + state)
+                source, target = str(self.source), self.ws('Inspect ' + state)
+                binding = self.wait(target)['event']
+                if state == 'released':
+                    self.ok('claim', source, '--as', 'lead')
+                    self.ok('claim', str(target), '--as', 'tester')
+                    previous = self.deliver('--as', 'lead', proof='ok')
+                    self.assertEqual(previous['advanced'], [])
+                    self.ok('release', str(target), '--as', 'tester')
+                self.ok('tell', source, 'Stop release', '--as', 'worker')
+                if state == 'released':
+                    self.ok('release', source, '--as', 'lead')
+                preview = self.deliver(apply=False, proof='ok')
+                count = self.count()
+                args = ['deliver', source, 'key=rc 35', 'refs=abc1', 'proof=ok', '--apply', '--as', 'lead']
+                self.assertIn('unread', self.bad(*args, '--if-event', preview['revision'], '--bindings', binding))
+                self.assertEqual((self.count(), self.row(target)['stage']), (count, 'integration'))
+                self.ok('claim', source, '--as', 'lead')
+                self.assertIn('Stop release', self.ok('inbox', '--as', 'lead', '--peek'))
+                self.assertIn('unread', self.bad(*args))
+                self.ok('inbox', '--as', 'lead', '--full')
+                self.ok('release', source, '--as', 'lead')
+                self.ok('tell', source, 'My own note', '--as', 'lead')
+                retry = self.deliver('--as', 'lead', proof='ok')
+                self.assertEqual(retry['advanced'], [target])
+                if state == 'released':
+                    self.assertEqual(retry['receipt'], previous['receipt'])
+
+    def test_an_open_source_dependency_blocks_only_until_resolved_P1578(self):
+        blocker = self.ws('Release prerequisite')
+        self.ok('add', 'dep', str(self.source), 'blocked_by_ws=' + str(blocker))
+        self.wait()
+        count = self.count()
+        self.assertIn('dependency', self.bad('deliver', str(self.source), 'key=rc 35',
+                                              'refs=abc1', 'proof=ok', '--apply'))
+        self.assertEqual((self.count(), self.row()['stage']), (count, 'integration'))
+        self.ok('done', str(blocker), 'Passed')
+        self.assertEqual(self.deliver()['advanced'], [self.n])
+
     def test_unresolved_source_decision_blocks_release(self):
         self.wait()
         self.ins('approvals', ws_id=self.source, item='Ship it', status='pending')

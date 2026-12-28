@@ -52,10 +52,14 @@ def source_row(db, n, actor=None):
         raise C.TrkError('another worker holds source #%d' % n)
     if actor and (w['stage'] == 'decision' or approval(db, n)):
         raise C.TrkError('source #%d has an open decision or approval' % n)
-    if actor and c and c['holder'] == actor and db.execute(
-            "SELECT 1 FROM events WHERE kind='tell' AND ws_id=? AND id>? AND actor<>? LIMIT 1",
-            (n, c['mail_seen'], actor)).fetchone():
-        raise C.TrkError('unread message on source #%d, check trk inbox --full --as %s' % (n, actor))
+    if actor and C.open_dependencies(db, n):
+        raise C.TrkError('source #%d has an open dependency' % n)
+    # The ticket keeps its inbox position across releases. An unclaimed ticket starts at zero.
+    if actor and db.execute(
+            "SELECT 1 FROM events WHERE kind='tell' AND ws_id=? AND actor<>? "
+            "AND id>COALESCE((SELECT mail_seen FROM claims WHERE ws_id=?),0) LIMIT 1",
+            (n, actor, n)).fetchone():
+        raise C.TrkError('unread message on source #%d, have its holder read trk inbox --full' % n)
 
 
 def approval(db, n):
