@@ -6,7 +6,7 @@ import { detailsHtml, questionsHtml, unclearHtml, rowPictures, stripHtml } from 
 import { scoreButton, scoreSection, scoreOpen } from './roa.js';
 import { nextStepHtml } from './dates.js';
 import { rowSectionHtml } from './play.js';
-import { fieldNames, foldText, decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit } from './timeline.js';
+import { fieldNames, foldText, decorateHtml, findRefs, filterTimeline, timelineFacets, dayGroups, historySplit, recordText, shortRecord, refLink } from './timeline.js';
 import { findDates } from './dates.js';
 import { STATUS_LABEL, isHidden, CFG, S, $, esc, icon, AP_KINDS, fileEntry, wsById, HEALTH_LABEL, pill, healthGlyph, prioGlyph, relDue, absDate, relTs, fullTs, clock, dayLabel, fmtTok, fmtUsd, relAge, diffDays, emptyState, isOverdue, onMe, waitChips, shortDay } from './state.js';
 
@@ -27,9 +27,19 @@ function prop(label, field, valueHtml, editable = true) {
 }
 const none = '<span class="dim3 t">None</span>';
 
+function recordDetails(event) {
+  const text = recordText(event);
+  if (!text) return '';
+  const summary = shortRecord(text);
+  return `<details><summary>${esc(summary)}</summary>${summary !== text ? `<div>${esc(text)}</div>` : ''}<div>${esc(event.text)}</div></details>`;
+}
+
 function eventPreview(event) {
+  const record = recordDetails(event);
+  const ref = record && Number.isSafeInteger(event.id) ? ' · ' + refLink(event.id) : '';
+  const time = `<time class="dim3" datetime="${esc(event.ts)}" title="${esc(fullTs(event.ts))}">${esc(relTs(event.ts))}${ref}</time>`;
+  if (record) return `<div class="event-preview">${time}${record}</div>`;
   const text = withoutEmbeds(event.text, true).trim();
-  const time = `<time class="dim3" title="${esc(fullTs(event.ts))}">${esc(relTs(event.ts))}</time>`;
   const names = ['field', 'status'].includes(event.kind) ? fieldNames(text) : [];
   const status = text.match(/(?:^|; )status: [a-z_]* -> ([a-z_]+)(?:; |$)/);
   let summary = '';
@@ -139,7 +149,12 @@ function timelineHtml(w) {
   const sel = (name, label, vals, cur) => `<label class="tl-f"><span>${label}</span><select data-tl="${name}" aria-label="Filter the timeline by ${label.toLowerCase()}"><option value="">All</option>${vals.map((v) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
   const bar = `<div class="tl-bar">${sel('actor', 'Actor', f.actors, S.tlActor)}${sel('kind', 'Kind', f.kinds, S.tlKind)}${f.hidden && !S.tlKind ? `<button class="btn sm" data-act="tl-fields" aria-pressed="${S.tlAll ? 'true' : 'false'}">${S.tlAll ? 'Hide' : 'Show'} field changes <span class="num dim3">${f.hidden}</span></button>` : ''}</div>`;
   const hl = (id) => (S.tlHl && S.tlHl.id === id && Date.now() < S.tlHl.until ? ' ev-hl' : '');
-  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b"><div class="evtext">${embeds(e.text).length ? md(e.text) : mdInline(e.text)}</div><div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
+  const eventBody = (e) => {
+    const record = recordDetails(e);
+    return record ? `<div class="event-preview">${record}</div>`
+      : `<div class="evtext">${embeds(e.text).length ? md(e.text) : mdInline(e.text)}</div>`;
+  };
+  const entry = (e) => `<li class="tl-e${hl(e.id)}" data-ev="${Number(e.id)}"><time class="tl-t num" datetime="${esc(e.ts)}" title="${esc(fullTs(e.ts))}">${esc(clock(e.ts))}</time><div class="tl-b">${eventBody(e)}<div class="sub">${esc(e.kind || '')}${e.actor ? ' \u00b7 ' + esc(e.actor) : ''}${e.item_id ? ' \u00b7 item ' + esc(e.item_id) : ''}</div></div><button type="button" class="evid mono" data-act="copy" data-text="e${Number(e.id)}" title="Copy the reference e${Number(e.id)}" aria-label="Copy the reference e${Number(e.id)}">e${Number(e.id)}</button></li>`;
   const list = dayGroups(rows, S.today).map((g) => `<section class="tl-day" aria-label="${esc(g.label)}"><h4 class="tl-dh">${esc(g.label)}</h4><ol class="tl-list">${g.rows.map(entry).join('')}</ol></section>`).join('');
   return add + bar + (list || quiet(all.length ? 'No events match the filter.' : 'No events yet. Add a note above.'));
 }
