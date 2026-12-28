@@ -11,11 +11,13 @@ from trk import who as W
 from trk.claims import claim_of
 
 PARTS = ('head', 'to', 'proved', 'red', 'lead', 'next')
-KEYS = PARTS + ('status',)
+RELEASE = ('source', 'key', 'then', 'on')
+KEYS = PARTS + ('status',) + RELEASE
 MAX = 4000  # characters of one part: a longer text belongs in a file
 STATUSES = ('waiting', 'in_progress', 'blocked', 'done', 'closed')
 HANDED = 'handed back'  # raw_state of the ref that a hand-back makes: a later one replaces it, a check does not leave it so
-USAGE = ('usage: trk handback N head=SHA|none proved=".." red=".." lead=".." [next=".."] [status=%s] [to=NAME] [--as NAME]\n'
+USAGE = ('usage: trk handback N head=SHA|none proved=".." red=".." lead=".." [next=".."] [status=%s] [to=NAME] [--if-event eID] [--as NAME]\n'
+         '       add source=ID key=".." then=ready|playtest|decision [on=NAME] to register a release wait\n'
          '       trk handback show ID [--json] | trk handbacks [--new [--peek]] [--limit N] [--json] [--as NAME]' % '|'.join(STATUSES))
 
 
@@ -68,6 +70,8 @@ def fields_of(rest):
         if not eq or k not in KEYS:
             raise C.UsageError('%r is not one of %s\n%s' % (a[:60], ', '.join(k + '=' for k in KEYS), USAGE))
         f[k] = W.harmless(v)
+        if k in RELEASE and v != f[k]:
+            raise C.UsageError('give the exact %s on one line' % k)
         if len(f[k]) > MAX:
             raise C.UsageError('%s has %d characters; the limit is %d: put the long text in a file and name the file' % (k, len(f[k]), MAX))
     missing = [k for k in ('head', 'proved', 'red', 'lead') if not f.get(k)]
@@ -80,6 +84,17 @@ def fields_of(rest):
         raise C.UsageError('status=%s is not one of %s' % (f['status'][:30], ', '.join(STATUSES)))
     if f.get('to'):
         W.checked(f['to'], 'to=')
+    if any(k in f for k in RELEASE):
+        from trk import waits
+        if len({a.partition('=')[0] for a in rest}) != len(rest):
+            raise C.UsageError('give each release hand-back field only once')
+        if f['status'] != 'waiting' or f['red'] != 'none' or len(f['head']) not in (40, 64) or not f.get('next'):
+            raise C.UsageError('a release hand-back needs a full commit ID, red=none, next= and status=waiting')
+        plan = {k: f[k] for k in RELEASE + ('next',) if k in f}
+        plan['ref'] = f['head']
+        waits.check_fields(plan)
+        waits.check_plan(plan)
+        f['plan'] = plan
     return f
 
 
@@ -119,21 +134,27 @@ def do_handback(db, n, f, who, session):
         raise C.TrkError('workstream %d not found' % n)
     claim = claim_of(db, n)
     why = stays(w, claim, who)
+    if why and 'plan' in f:
+        raise C.TrkError('cannot register the hand-back because ' + why)
     eid = C.add_event(db, n, None, who, session, 'handback', write_text(f))
     if why:
         return eid, why, None
     ref_state = save_ref(db, n, f['head'], who) if f['head'] != 'none' else None
     status, to = f['status'], f.get('to') or W.LEAD
-    row = {'status': status, 'next_step': f.get('next') or f['lead']}
-    if status in ('waiting', 'blocked'):
-        row.update(waiting_on=to, waiting_reason='hand-back %s' % C.event_ref(eid))
+    if 'plan' in f:
+        from trk import waits
+        waits.register(db, n, f['plan'], who)
     else:
-        row.update(waiting_on=None, waiting_reason=None)
-    if status in ('done', 'closed'):
-        row['status_reason'] = 'hand-back %s: %s' % (C.event_ref(eid), W.line(f['proved'], 300))
-    if w['stage'] and status == 'waiting' and C.STAGE_STATUS[w['stage']] != 'waiting':
-        row['stage'] = 'integration'  # a plain status=waiting would take the ticket out of its stages
-    C.update_row(db, 'workstreams', n, row, who, session)
+        row = {'status': status, 'next_step': f.get('next') or f['lead']}
+        if status in ('waiting', 'blocked'):
+            row.update(waiting_on=to, waiting_reason='hand-back %s' % C.event_ref(eid))
+        else:
+            row.update(waiting_on=None, waiting_reason=None)
+        if status in ('done', 'closed'):
+            row['status_reason'] = 'hand-back %s: %s' % (C.event_ref(eid), W.line(f['proved'], 300))
+        if w['stage'] and status == 'waiting' and C.STAGE_STATUS[w['stage']] != 'waiting':
+            row['stage'] = 'integration'  # a plain status=waiting would take the ticket out of its stages
+        C.update_row(db, 'workstreams', n, row, who, session)
     if claim and status != 'in_progress':
         C.update_row(db, 'claims', n, {'ended_at': C.now_ts()}, who, event=False)
     return eid, None, ref_state
@@ -145,7 +166,7 @@ SELECT = "SELECT e.*, w.title FROM events e JOIN workstreams w ON w.id=e.ws_id W
 
 
 def cmd_handback(args):
-    pos, opts = C.parse(args, vals=('as', 'session'), bools=('json',))
+    pos, opts = C.parse(args, vals=('as', 'session', 'if-event'), bools=('json',))
     if pos[:1] == ['show'] and len(pos) == 2:
         return show(pos[1], opts)
     if not pos or not C.is_id(pos[0]):
@@ -153,6 +174,7 @@ def cmd_handback(args):
     f, n, who = fields_of(pos[1:]), int(pos[0]), W.known(opts.get('as'), 'a hand-back')
     db = C.connect()
     with C.Tx(db):
+        C.check_revision(db, n, opts.get('if-event'), who)
         eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session())
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
         kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
@@ -160,7 +182,9 @@ def cmd_handback(args):
         print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
     else:
         line = 'ok %s: #%d is %s' % (C.event_ref(eid), n, f['status'])
-        if f['status'] in ('waiting', 'blocked'):
+        if 'plan' in f:
+            line += ' on release #%s (then %s)' % (f['source'], f['then'])
+        elif f['status'] in ('waiting', 'blocked'):
             line += ' on %s' % (f.get('to') or W.LEAD)
         if ref_state is not None:
             line += '; commit %s %s' % (f['head'][:7], 'is marked done' if ref_state == 'done' else 'waits for a check')

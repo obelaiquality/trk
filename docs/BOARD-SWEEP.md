@@ -30,7 +30,7 @@ The sweep compares the entire wait with the delivery key, ignoring case and extr
 
 ## Replace a build wait with the next action
 
-Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. For example, a worker changes a platform on #42 and the release is tracked on #81.
+Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. A worker with a clean Git change can [register it in the hand-back](AGENT-BOARD.md#hand-back-a-change-that-needs-a-release). Otherwise, use the separate wait below. For example, a worker changes a platform on #42 and the release is tracked on #81.
 
 ```sh
 trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --as iris

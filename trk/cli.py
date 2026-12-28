@@ -3636,6 +3636,21 @@ def row_revision(db, wid):
     return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE ws_id=?', (wid,)).fetchone()[0])
 
 
+def check_revision(db, rid, expect, actor):
+    """Guard a write in the same transaction as the read, including a change of holder."""
+    if expect is None:
+        return
+    if not re.fullmatch('e[0-9]{1,19}', expect):
+        raise UsageError('use --if-event eID with the revision from trk brief ID --json')
+    from trk import claims
+    actual = row_revision(db, rid)
+    if expect != actual:
+        raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
+    lease = claims.claim_of(db, rid)
+    if lease and lease['live'] and lease['holder'] != actor:
+        raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
+
+
 def cmd_set(args):
     pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
     if len(pos) < 2:
@@ -3656,14 +3671,7 @@ def cmd_set(args):
     actor, session = get_actor(opts)
     db = connect()
     with Tx(db):
-        if expect:
-            from trk import claims
-            actual = row_revision(db, rid)
-            if expect != actual:
-                raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
-            lease = claims.claim_of(db, rid)
-            if lease and lease['live'] and lease['holder'] != actor:
-                raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
+        check_revision(db, rid, expect, actor)
         if add:
             writes.append(db, t, rid, f, add, actor, session)
         else:

@@ -96,6 +96,54 @@ class Release(Board):
         for n in (self.n, self.source):
             self.assertNotIn('releases', json.loads(self.ok('brief', str(n), '--json')))
 
+    def handoff(self, head='b' * 40, red='none'):
+        return ['handback', str(self.n), 'head=' + head, 'proved=two tests passed', 'red=' + red,
+                'lead=Inspect the deployment', 'next=Read the labels', 'source=%d' % self.source,
+                'key=rc 35', 'then=decision', 'on=@iris', '--as', 'worker']
+
+    def test_registered_handoff_reports_and_releases_in_one_transaction(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        revision = json.loads(self.ok('brief', str(self.n), '--json'))['revision']
+        self.assertIn('release #%d' % self.source, self.ok(*self.handoff(), '--if-event', revision))
+        brief = json.loads(self.ok('brief', str(self.n), '--json'))
+        self.assertEqual(brief['handback']['proved'], 'two tests passed')
+        self.assertEqual(brief['releases'][0]['binding'], brief['revision'])
+        self.assertEqual(brief['next_step'], 'Read the labels')
+        self.assertEqual(self.row()['stage'], 'integration')
+        self.assertEqual(self.sql("SELECT ref FROM refs WHERE ws_id=?", self.n)[0][0], 'b' * 40)
+        self.ok('claim', str(self.n), '--as', 'next')
+        self.assertEqual(self.deliver(refs='b' * 40)['advanced'], [])
+        self.ok('release', str(self.n), '--as', 'next')
+        self.assertEqual(self.deliver(refs='b' * 40)['advanced'], [self.n])
+        self.assertEqual((self.row()['stage'], self.row()['waiting_on']), ('decision', '@iris'))
+        self.assertIn('Review #%d' % self.n, self.ok('inbox', '--as', 'iris', '--peek', '--full'))
+
+    def test_guarded_wait_and_handoff_roll_back_reports_and_leases(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        before = self.count(), self.row()
+        for args in [self.handoff('a' * 12), self.handoff(red='a failing test'),
+                     self.handoff() + ['status=in_progress'], self.handoff() + ['then=ready'],
+                     self.handoff() + ['on=someone else'], self.handoff() + ['key=wrong']]:
+            self.usage(*args)
+            self.assertEqual((self.count(), self.row()), before)
+        self.ins('decisions', ws_id=self.n, question='Approve?', status='open')
+        self.bad(*self.handoff())
+        self.assertEqual((self.count(), self.row()), before)
+        self.assertEqual(self.sql('SELECT * FROM refs WHERE ws_id=?', self.n), [])
+        self.assertIsNone(self.sql('SELECT ended_at FROM claims WHERE ws_id=?', self.n)[0][0])
+        self.bad('claim', str(self.n), '--as', 'someone')
+
+    def test_new_instructions_between_brief_and_handoff_come_first(self):
+        self.ok('claim', str(self.n), '--as', 'worker')
+        revision = json.loads(self.ok('brief', str(self.n), '--json'))['revision']
+        self.ok('event', str(self.n), 'Please investigate one more issue')
+        before = self.count(), self.row()
+        for args in (self.handoff(), ['wait', str(self.n), 'source=%d' % self.source, 'key=rc 35',
+                                     'ref=abc1', 'then=ready', 'next=Inspect', '--as', 'worker']):
+            self.assertIn('changed since', self.bad(*args, '--if-event', revision))
+            self.assertEqual((self.count(), self.row()), before)
+        self.bad('claim', str(self.n), '--as', 'someone')
+
     def test_deliver_only_the_declared_transition_P1578(self):
         for stage, who in [('ready', None), ('playtest', 'Reviewer'), ('decision', 'Owner')]:
             with self.subTest(stage=stage):

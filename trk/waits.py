@@ -12,26 +12,31 @@ from contextlib import closing
 from trk import claims, cli as C, who as W
 from trk.wait_review import decode, key
 
-WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--as NAME] [--json]'
+WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'
 DELIVER = 'usage: trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID] [--apply] [--as NAME] [--json]'
 REF = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,127}')
 EVENT = re.compile(r'e[0-9]{1,19}')
 
 
 def inputs(args, usage, names):
-    pos, opts = C.parse(args, vals=('as', 'if-event', 'bindings') if usage == DELIVER else ('as',),
+    pos, opts = C.parse(args, vals=('as', 'if-event', 'bindings') if usage == DELIVER else ('as', 'if-event'),
                         bools=('json', 'apply') if usage == DELIVER else ('json',))
     if not pos or not number(pos[0]):
         raise C.UsageError(usage)
     fields = C.kv(pos[1:])
     if len(fields) != len(pos) - 1 or set(fields) - set(names.split()):
         raise C.UsageError(usage)
+    check_fields(fields)
+    return int(pos[0]), fields, opts
+
+
+def check_fields(fields):
+    """Apply the same one-line limits to a standalone wait and a hand-back."""
     for k, v in fields.items():
         v = v.strip()
         if not v.strip() or len(v) > (200 if k in ('key', 'on') else 32768 if k == 'refs' else 1000) or W.harmless(v) != v or C.plain(v) != v:
             raise C.UsageError('invalid %s: give a short, nonempty line' % k)
         fields[k] = v
-    return int(pos[0]), fields, opts
 
 
 def number(text):
@@ -112,15 +117,20 @@ def register(db, n, f, actor):
     return dict(ticket=n, event=C.event_ref(event), **{k: v for k, v in plan.items() if k != 'stamp'})
 
 
-def cmd_wait(args):
-    n, f, opts = inputs(args, WAIT, 'source key ref then on next')
+def check_plan(f):
     if (not number(f.get('source', '')) or not f.get('key') or not REF.fullmatch(f.get('ref', '')) or not f.get('next')
             or f.get('then') not in ('ready', 'playtest', 'decision') or ('on' in f) != (f['then'] != 'ready')):
         raise C.UsageError(WAIT)
     if f.get('on', '').startswith('@'):
         W.checked(f['on'][1:], 'the board name after @')
+
+
+def cmd_wait(args):
+    n, f, opts = inputs(args, WAIT, 'source key ref then on next')
+    check_plan(f)
     actor = W.known(opts.get('as'), 'wait')
     with closing(C.connect()) as db, C.Tx(db):
+        C.check_revision(db, n, opts.get('if-event'), actor)
         out = register(db, n, f, actor)
     if opts.get('json'):
         return C.jprint(out)

@@ -99,6 +99,7 @@ Give each worker a name and a ticket. `trk brief 42 --as iris` shows the goal, c
 | Claim the next available ticket | `trk claim --next --as iris` |
 | Check who owns each ticket | `trk claims` |
 | Preview the worker's full messages | `trk inbox --peek --full --as iris` |
+| [Hand back a clean change](docs/AGENT-BOARD.md#hand-back-a-change-that-needs-a-release), release the claim and register a wait | Add `source=81 key="Candidate 8" then=ready` to `trk handback` |
 | [Preview a release](docs/BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action) and see which waits it affects | `trk deliver 81 key="Candidate 8" refs=asset-73` |
 | [See where a lesson held up or failed](docs/FACTS.md#test-a-lesson-on-another-task) | `trk lesson summary f12` |
 

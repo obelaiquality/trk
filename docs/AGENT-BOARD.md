@@ -92,3 +92,15 @@ By default, the ticket waits for the lead and your claim ends. One call writes t
 - If the matching commit is already marked `done`, the hand-back keeps that check and reports it. If you return to a replaced commit, check it again.
 - When the ticket has ended, is parked or belongs to another agent now, the report is kept and the state stays.
 - `trk handbacks` gives the lead one line for each, newest first. `--new` gives only those since your last look, and `--peek` does not count as a look. `trk handback show ID` gives the whole text.
+
+### Hand back a change that needs a release
+
+Use this form when all checks on your change pass and the next action needs a particular release. Close the worktree on the board once it is safe to do so. Read `trk brief 12 --json` after the last update. Copy its `revision` in place of `e90`. Set `$change` to the full Git commit ID of the change, and use the real release ticket and key.
+
+```sh
+trk handback 12 head="$change" proved="All 18 checks passed" red=none lead="Check the release manifest" next="Try a checkout" source=81 key="Candidate 8" then=decision on=@reviewer --if-event e90 --as iris
+```
+
+This records the report and commit, registers the wait and ends your claim together. If registration fails, all four steps roll back. Read the new brief if the ticket changed. Do not turn a failure into `red=none`. Report it in an ordinary hand-back.
+
+The release lead checks the artifact and [previews the delivery](BOARD-SWEEP.md#replace-a-build-wait-with-the-next-action). Use `trk wait` for a non-Git reference. Both `wait` and ordinary `handback` also accept `--if-event`.
