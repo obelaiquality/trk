@@ -122,6 +122,7 @@ HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 # Eligibility for sharing a reference across rows. Completed work can still supply evidence.
 SHARE_DATA_SQL = "COALESCE(w.data_class,'public') IN ('public','internal') AND COALESCE(w.boundary_ok,1)=1"
 SHARE_SQL = "w.parked=0 AND w.status<>'parked' AND trim(COALESCE(w.comms_rules,''))='' AND " + SHARE_DATA_SQL
+OPEN_ITEMS_SQL = " FROM items i WHERE i.status IN ('open','waiting')"
 # An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
 # Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
 QUEUE_ORDER_SQL = "COALESCE(priority,'P3'), queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
@@ -3222,7 +3223,7 @@ def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
     if config()['story_required']:
         missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
-                        "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
+                        "(SELECT count(*)" + OPEN_ITEMS_SQL + " AND i.ws_id=w.id) AS n_items, "
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
                         "FROM workstreams w WHERE w.status IN ('done','closed') ORDER BY w.id"):
         if w['n_items'] or w['n_msgs']:
@@ -3629,7 +3630,7 @@ def parse(args, vals=(), bools=()):
         if a.startswith('--') and len(a) > 2:
             k = a[2:]
             name = k.partition('=')[0]
-            if name in opts and name in ('if-event', 'parent', 'bindings', 'reaffirm', 'as', 'actor'):
+            if name in opts and name in ('if-event', 'parent', 'if-destination', 'ended-parent', 'bindings', 'reaffirm', 'as', 'actor'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)
@@ -3783,13 +3784,28 @@ def check_revision(db, rid, expect, actor):
         raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
 
 
+def check_ended_item(db, item_id, parent, expect, actor):
+    """The lead can reconcile one item without starting work on its ended parent."""
+    if not db.execute("SELECT 1 FROM workstreams w WHERE w.id=? AND w.status IN ('done','closed') AND " +
+                      SHARE_SQL + " AND EXISTS (SELECT 1" + OPEN_ITEMS_SQL + " AND i.ws_id=w.id AND i.id=?)",
+                      (parent, item_id)).fetchone():
+        raise TrkError('use an open or waiting item on an ended shared ticket. Read trk brief item:%d' % item_id)
+    check_revision(db, parent, expect, actor)
+
+
 def cmd_set(args, receipt=None):
-    pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
+    pos, opts = parse(args, vals=('actor', 'session', 'if-event', 'parent', 'if-destination'))
     if len(pos) < 2:
         raise UsageError('usage: trk set <id|table:id> field=value ... (field+="text" adds to the end)')
     t, rid = target(pos[0])
     expect = opts.get('if-event')
-    if expect is not None and (t != 'workstreams' or not re.fullmatch('e[0-9]{1,19}', expect)):
+    move = 'parent' in opts or 'if-destination' in opts
+    if move:
+        expect, parent = report_revision(t, opts)
+        if (t != 'items' or not parent or len(pos) != 2 or not re.fullmatch('ws_id=[1-9][0-9]{0,17}', pos[1])
+                or not re.fullmatch('e[0-9]{1,19}', opts.get('if-destination', ''))):
+            raise UsageError('use trk set item:ID ws_id=N --parent OLD --if-event eID --if-destination eID')
+    elif expect is not None and (t != 'workstreams' or not re.fullmatch('e[0-9]{1,19}', expect)):
         raise UsageError('use --if-event eID on a workstream, with the revision from trk brief ID --json')
     add = {}
     if any('+=' in a for a in pos[1:]):
@@ -3803,7 +3819,15 @@ def cmd_set(args, receipt=None):
     actor, session = get_actor(opts)
     db = connect()
     with board_change(db):
-        check_revision(db, rid, expect, actor)
+        if move:
+            check_ended_item(db, rid, parent, expect, actor)
+            destination = int(f['ws_id'])
+            if not db.execute("SELECT 1 FROM workstreams w WHERE w.id=? AND w.status NOT IN ('done','closed') AND " +
+                              SHARE_SQL, (destination,)).fetchone():
+                raise TrkError('move the item to a live shared ticket')
+            check_revision(db, destination, opts['if-destination'], actor)
+        else:
+            check_revision(db, rid, expect, actor)
         if expect is not None and f.get('status') in ('done', 'closed'):
             from trk import writes
             if not writes.ended(db, rid):
@@ -3870,12 +3894,14 @@ def cmd_add(args):
 
 
 def cmd_done(args, receipt=None):
-    pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event', 'parent'))
+    pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event', 'parent'), bools=('ended-parent',))
     if not pos:
         raise UsageError('usage: trk done <id|item:id> ["<reason>"] [--items close|move=<id>]')
     t, rid = target(pos[0])
     reason = ' '.join(pos[1:]) or None
     expect, parent = report_revision(t, opts)
+    if opts.get('ended-parent') and not parent:
+        raise UsageError('use --ended-parent with --parent N --if-event eID on an item')
     if expect is not None and (t not in ('workstreams', 'items') or not (reason or '').strip()):
         raise UsageError('use trk done ID "verification evidence" --if-event eID on a workstream or item')
     f = {}
@@ -3903,7 +3929,9 @@ def cmd_done(args, receipt=None):
                 receipt = None
             writes.finish(db, rid, f, actor, session, expect=expect, receipt=receipt)
         else:
-            if expect is not None:
+            if opts.get('ended-parent'):
+                check_ended_item(db, rid, parent, expect, actor)
+            elif expect is not None:
                 check_item_revision(db, rid, parent, expect, actor)
             update_row(db, t, rid, f, actor, session)
     print('ok')

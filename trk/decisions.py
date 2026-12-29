@@ -19,7 +19,7 @@ def application(db, d):
         "SELECT max(id) FROM events WHERE ws_id=? AND (instr(text,?)=1 OR "
         "(kind='decision' AND instr(text,?)>0))",
         (d['ws_id'], 'decisions %d:' % d['id'], d['question'])).fetchone()[0]
-    # Lease, mail and transfer notices do not prove work on an answer.
+    # Lease, mail and a move alone do not prove work on either ticket's answer.
     # A real field edit has an arrow, even if its value ends in "moved here.".
     newer = "id>?" if answered else "substr(ts,1,10)>?"
     owner = (d['owner'] or '').lower()
@@ -27,6 +27,7 @@ def application(db, d):
         "SELECT id,actor,kind FROM events WHERE ws_id=? AND ("
         "(kind='decision_used' AND id>? AND instr(text,?)=1) OR "
         "(kind NOT IN ('tell','decision_used') AND NOT (kind='field' AND (coalesce(text,'') GLOB 'claim: * -> *' "
+        "OR (item_id IS NOT NULL AND instr(coalesce(text,''),'items '||item_id||': ws_id: ')=1 AND instr(text,';')=0) "
         "OR (coalesce(text,'') GLOB '* moved here.' AND instr(text,' -> ')=0))) "
         "AND " + newer + "))",
         (d['ws_id'], answered or 0, prefix(d['id']), answered or d['decided_on']))
