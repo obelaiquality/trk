@@ -78,6 +78,8 @@ This view is for active shared tickets with no other worker’s live claim. It i
 
 If a decision or a commitment moves to your ticket, read the brief again. The move changes your ticket’s revision. Use the new command. A move alone cannot establish that you applied a decision. The timeline keeps receipts for earlier answers.
 
+Two decisions can have the same question. On tickets with several decisions, new web answers show the decision number. Check that number before you apply an answer. Editing an older decision or its suggested options leaves the current receipt in place. Repeating the same values also keeps the receipt. Changing the current answer, its attribution or its status requires fresh evidence. Older entries without a number still use the question text.
+
 ### Verification in a worker brief
 
 `trk brief N` and `trk claim N --brief` show the number of unsettled references and up to three IDs. In JSON, see `verification`. A finding number such as `P123` can appear directly. For a label such as `ref:7`, use `trk show N --full` to find the actual reference. Read its source before you use `trk check`. Record the state you saw. Read the brief again after a write.
@@ -138,13 +140,15 @@ With `--json`, a nonempty preview adds `inbox`. Each entry in `inbox.mail` has a
 
 ## Use an earlier answer
 
-An old answer can stay in the queue when the worker and ticket owner have different names. Read `trk brief 12 --json`. Check the exact answer, the change and its evidence. Use the `unapplied_decision` number and `revision` from the brief in your next note.
+Read `trk brief 12 --context --as iris`. Check the exact answer, the change and its evidence. Use the decision number and revision from the command in that brief.
 
 ```sh
 trk event 12 "Used the east gate in both passing route checks at 4be1c07" --decision 7 --if-event e90 --actor iris
 ```
 
-The note tells the queue that someone used this answer. A new answer or correction needs fresh evidence. An open question, another holder or a changed ticket stops the write. The note cannot approve a decision, clear a wait or complete a ticket.
+An owner’s progress note can clear the reminder before the work is complete. In that case, the short brief omits `unapplied_decision`. The context view still offers the command until someone records proof. TRK accepts one proof per answer. It refuses a missing or oversized answer even if you type the command yourself.
+
+A new answer or correction needs fresh evidence. An open question, another holder or a changed ticket stops the write. The note cannot approve a decision, clear a wait or complete a ticket.
 
 `trk q brief --json` includes `acted` when it lists decisions. It contains ticket IDs for the latest answered questions with evidence or subsequent work by the owner. A claim, release or message is insufficient. For old decisions without an answer event, TRK counts owner work only on a later day. The list can be empty. Workers on older trackers can still use the usual event history.
 

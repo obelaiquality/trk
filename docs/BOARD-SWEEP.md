@@ -17,6 +17,32 @@ The saved report keeps its original day and event number. `stale=true` in JSON m
 
 The sweep expires up to 50 open, unsnoozed tick suggestions for completed or closed workstreams. It leaves decisions, human waits, priority, queue rank and dependencies intact. A reopened dependency can block work again. Suggestions from other sources stay intact.
 
+## Recover an open item
+
+`open_on_done_row` lists shared done or closed tickets with an open or waiting item. Drafts alone appear only in `trk lint`. The saved report omits a ticket when its last open item leaves or finishes.
+
+Check the board with `trk doctor`. Read the evidence on the old ticket. Use the item brief to confirm its parent and revision. A note on the item alone can make its revision newer than the ticket's.
+
+```sh
+trk show 8
+trk brief item:4 --as iris --json
+```
+
+If the check passed, record its proof for this item only. Replace `8` and `e12` with the parent ID and revision from the brief.
+
+```sh
+trk done item:4 "Verified the export in build 7" --ended-parent --parent 8 --if-event e12 --actor iris
+```
+
+If work remains, choose a live shared ticket on the same board instead. Read its brief and use its revision for `--if-destination`. This example moves the item to ticket 9.
+
+```sh
+trk brief 9 --as iris --json
+trk set item:4 ws_id=9 --parent 8 --if-event e12 --if-destination e16 --actor iris
+```
+
+A move keeps the item's status, owner and due date. A waiting review stays waiting. Both commands leave the old ticket, its reason and approvals intact. Each requires current revisions and respects other workers' live claims. If a check fails, read the briefs again before acting.
+
 ## Check waits
 
 These groups show IDs only. The sweep omits parked work, communication restrictions, failed data boundaries and data outside the public and internal classes. It leaves waits, stages and next steps alone.

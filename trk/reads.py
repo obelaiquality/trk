@@ -319,6 +319,12 @@ def context_entry(row, kind, keys, required, limit):
     return dict(src=src, **values)
 
 
+def decision_entry(row):
+    """Use the same complete answer for a worker read and a proof write."""
+    return context_entry(row, 'decision', ('question', 'quote', 'decided_by', 'decided_on'),
+                         ('question', 'quote'), 1200)
+
+
 def worker_context(db, wid, answer):
     """Only an explicit read gets the actual words."""
     result = {}
@@ -352,18 +358,21 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
             d['item']['title'] = '[restricted]'
             d['item']['owner'] = None
     answer, withheld, pending = None, set(), False
+    proof_for = None
     if w and not ended and not private:
         from trk import decisions, learning, wait_review, waits
         from itertools import islice
         decision = decisions.current(db, wid)
         receipt = None
         if decision:
-            answer = context_entry(decision, 'decision', ('question', 'quote', 'decided_by', 'decided_on'),
-                                   ('question', 'quote'), 1200)
+            answer = decision_entry(decision)
             if 'quote' in answer:
                 used, receipt = decisions.application(db, decision)
                 if not it and not used:
                     d['unapplied_decision'] = decision['id']
+                # Owner activity can quiet the queue before a worker has proof.
+                if not it and receipt is None and (context or not used):
+                    proof_for = decision['id']
         hint = verification(db, w) if not it else None
         if hint:
             d['verification'] = hint
@@ -393,10 +402,10 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
         d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=holds, open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text', 'match')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
-    if w and not private:
+    if it and not private:
+        parent_revision, d['revision'] = C.item_revisions(db, wid, item_id)
+    elif w and not private:
         d['revision'] = C.row_revision(db, wid)
-    elif not w and it:
-        d['revision'] = C.item_revision(db, None, item_id)
     import shlex
     run = C.run_cmd()
     if reader and w and not d['left_out']:
@@ -440,12 +449,14 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
         guard = C.report_guard(wid, item_id, d['revision'], reader)
         if d.get('lessons'):
             fact = 'f%d' % d['lessons'][0]['fact'] if len(d['lessons']) == 1 else 'fID'
+            # A lesson applies to the ticket even when the worker read an item.
+            revision = parent_revision if it else d['revision']
             d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>" --if-event %s%s' % (
-                run, wid, fact, d['revision'], ' --as ' + reader if reader else '')
+                run, wid, fact, revision, ' --as ' + reader if reader else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
-        if reader and d.get('unapplied_decision'):
+        if reader and proof_for:
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
-                                 (run, target, d['unapplied_decision'], d['revision']) + actor)
+                                 (run, target, proof_for, d['revision']) + actor)
         if not it:
             d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as %s' %
                                  (run, wid, reader or 'YOUR-NAME') + ' --if-event ' + d['revision'])

@@ -105,8 +105,22 @@ def _waits(db, tickets=None):
             yield 'changed_wait', i
 
 
+def _open_on_done(db, tickets=()):
+    """The item side of lint's open_on_done_row. Drafts never enter this report."""
+    args = tuple(tickets)
+    # Start at the open item index. For a saved report, look only at those parents.
+    where = "w.id IN (SELECT i.ws_id" + cli.OPEN_ITEMS_SQL + ")"
+    if args:
+        where = "w.id IN (%s) AND EXISTS (SELECT 1" % ','.join('?' for _ in args) + cli.OPEN_ITEMS_SQL + " AND i.ws_id=w.id)"
+    ids = [r[0] for r in db.execute("SELECT w.id FROM workstreams w WHERE " + where + " AND " + cli.SHARE_SQL +
+                                   " AND w.status IN ('done','closed') ORDER BY " + cli.QUEUE_ORDER_SQL + " LIMIT 20", args)]
+    return [i for i in args if i in ids] if args else ids
+
+
 def filter_saved(db, groups):
     """An old target ID alone cannot prove that its source is still visible."""
+    if groups.get('open_on_done_row'):
+        groups['open_on_done_row'] = _open_on_done(db, groups['open_on_done_row'])
     linked = ('source_ended', 'changed_wait', 'delivered_wait')
     tickets = {n for group in linked for n in groups.get(group, ())}
     if tickets:
@@ -132,6 +146,7 @@ def review(db):
     for field, group in [('waiting_on', 'closed_with_wait'), ('next_step', 'closed_with_next_step')]:
         closed = rows('id, ' + field, "status IN ('done','closed') AND " + field + "<>''")
         collect(group, (i for i, value in closed if value.strip()))
+    collect('open_on_done_row', _open_on_done(db))
 
     linked = rows('id', """stage='integration' AND id IN (
         SELECT r.ws_id FROM play_question_rows r JOIN play_questions q ON q.id=r.question_id

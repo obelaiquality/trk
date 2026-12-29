@@ -122,6 +122,7 @@ HIDDEN_SQL = "(w.parked=1 OR w.status IN ('done','closed','parked'))"
 # Eligibility for sharing a reference across rows. Completed work can still supply evidence.
 SHARE_DATA_SQL = "COALESCE(w.data_class,'public') IN ('public','internal') AND COALESCE(w.boundary_ok,1)=1"
 SHARE_SQL = "w.parked=0 AND w.status<>'parked' AND trim(COALESCE(w.comms_rules,''))='' AND " + SHARE_DATA_SQL
+OPEN_ITEMS_SQL = " FROM items i WHERE i.status IN ('open','waiting')"
 # An open dependency: not resolved, and when it names a blocking workstream, that workstream is not done or closed.
 # Used with: dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
 QUEUE_ORDER_SQL = "COALESCE(priority,'P3'), queue_rank IS NULL, queue_rank, COALESCE(target_date,'')='', target_date, id"
@@ -1702,6 +1703,10 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         ws_id = rid if table == 'workstreams' else (old['ws_id'] if 'ws_id' in old.keys() else None)
         item_id = rid if table == 'items' else None
         who = ('%s %s: ' % (table, rid)) if table != 'workstreams' else ''
+        if table == 'decisions':
+            from trk import decisions
+            if not decisions.revises_answer(old, fields):
+                who = 'Decision details %s: ' % rid
         text = who + '; '.join(parts)
         if table == 'messages' and fields.get('status') == 'approved' and old['status'] != 'approved':
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
@@ -3222,7 +3227,7 @@ def lint_findings(db, today_s, draft_days=3, state_grace_min=60):
     if config()['story_required']:
         missing_story(db, rows, add)
     for w in db.execute("SELECT w.id, "
-                        "(SELECT count(*) FROM items i WHERE i.ws_id=w.id AND i.status IN ('open','waiting')) AS n_items, "
+                        "(SELECT count(*)" + OPEN_ITEMS_SQL + " AND i.ws_id=w.id) AS n_items, "
                         "(SELECT count(*) FROM messages m WHERE m.ws_id=w.id AND m.status IN ('draft','approved')) AS n_msgs "
                         "FROM workstreams w WHERE w.status IN ('done','closed') ORDER BY w.id"):
         if w['n_items'] or w['n_msgs']:
@@ -3629,7 +3634,7 @@ def parse(args, vals=(), bools=()):
         if a.startswith('--') and len(a) > 2:
             k = a[2:]
             name = k.partition('=')[0]
-            if name in opts and name in ('if-event', 'parent', 'bindings', 'reaffirm', 'as', 'actor'):
+            if name in opts and name in ('if-event', 'parent', 'if-destination', 'ended-parent', 'bindings', 'reaffirm', 'as', 'actor'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)
@@ -3729,15 +3734,28 @@ def short_names(t, f):
     return f
 
 
+_LAST_TICKET_EVENT = 'SELECT coalesce(max(id),0) FROM events WHERE ws_id=?'
+
+
 def row_revision(db, wid):
     """Latest ticket event including fields. The display note can be older."""
-    return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE ws_id=?', (wid,)).fetchone()[0])
+    return event_ref(db.execute(_LAST_TICKET_EVENT, (wid,)).fetchone()[0])
+
+
+def item_revisions(db, wid, item_id):
+    """Read the ticket and item revisions in one snapshot, with one index lookup each."""
+    if wid is None:
+        return None, event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE item_id=?', (item_id,)).fetchone()[0])
+    # Ingest and the API can record an item event without a ticket. Ignore other tickets' history.
+    ticket, newer = db.execute(
+        'WITH parent(last_id) AS (' + _LAST_TICKET_EVENT + ') '
+        'SELECT last_id, (SELECT max(id) FROM events WHERE item_id=? AND ws_id IS NULL AND id>last_id) FROM parent',
+        (wid, item_id)).fetchone()
+    return event_ref(ticket), event_ref(newer or ticket)
 
 
 def item_revision(db, wid, item_id):
-    if wid is None:
-        return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE item_id=?', (item_id,)).fetchone()[0])
-    return row_revision(db, wid)
+    return item_revisions(db, wid, item_id)[1]
 
 
 def report_guard(wid, item_id, revision, reader):
@@ -3764,7 +3782,11 @@ def check_item_revision(db, item_id, parent, expect, actor):
     item = db.execute('SELECT ws_id, status FROM items WHERE id=?', (item_id,)).fetchone()
     if not item or item['ws_id'] != parent or item['status'] not in ('open', 'waiting') or not reads.reportable(db, item['ws_id'], actor):
         raise TrkError('item %d is not available to this worker. Read trk brief item:%d' % (item_id, item_id))
-    if item_revision(db, item['ws_id'], item_id) != expect:
+    _check_item_event(db, item_id, parent, expect)
+
+
+def _check_item_event(db, item_id, parent, expect):
+    if item_revision(db, parent, item_id) != expect:
         raise TrkError('item %d or its ticket changed since %s. Read trk brief item:%d again' % (item_id, expect, item_id))
 
 
@@ -3774,22 +3796,42 @@ def check_revision(db, rid, expect, actor):
         return
     if not re.fullmatch('e[0-9]{1,19}', expect):
         raise UsageError('use --if-event eID with the revision from trk brief ID --json')
-    from trk import claims
     actual = row_revision(db, rid)
     if expect != actual:
         raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
+    _check_holder(db, rid, actor)
+
+
+def _check_holder(db, rid, actor):
+    from trk import claims
     lease = claims.claim_of(db, rid)
     if lease and lease['live'] and lease['holder'] != actor:
         raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
 
 
+def check_ended_item(db, item_id, parent, expect, actor):
+    """The lead can reconcile one item without starting work on its ended parent."""
+    if not db.execute("SELECT 1 FROM workstreams w WHERE w.id=? AND w.status IN ('done','closed') AND " +
+                      SHARE_SQL + " AND EXISTS (SELECT 1" + OPEN_ITEMS_SQL + " AND i.ws_id=w.id AND i.id=?)",
+                      (parent, item_id)).fetchone():
+        raise TrkError('use an open or waiting item on an ended shared ticket. Read trk brief item:%d' % item_id)
+    _check_item_event(db, item_id, parent, expect)
+    _check_holder(db, parent, actor)
+
+
 def cmd_set(args, receipt=None):
-    pos, opts = parse(args, vals=('actor', 'session', 'if-event'))
+    pos, opts = parse(args, vals=('actor', 'session', 'if-event', 'parent', 'if-destination'))
     if len(pos) < 2:
         raise UsageError('usage: trk set <id|table:id> field=value ... (field+="text" adds to the end)')
     t, rid = target(pos[0])
     expect = opts.get('if-event')
-    if expect is not None and (t != 'workstreams' or not re.fullmatch('e[0-9]{1,19}', expect)):
+    move = 'parent' in opts or 'if-destination' in opts
+    if move:
+        expect, parent = report_revision(t, opts)
+        if (t != 'items' or not parent or len(pos) != 2 or not re.fullmatch('ws_id=[1-9][0-9]{0,17}', pos[1])
+                or not re.fullmatch('e[0-9]{1,19}', opts.get('if-destination', ''))):
+            raise UsageError('use trk set item:ID ws_id=N --parent OLD --if-event eID --if-destination eID')
+    elif expect is not None and (t != 'workstreams' or not re.fullmatch('e[0-9]{1,19}', expect)):
         raise UsageError('use --if-event eID on a workstream, with the revision from trk brief ID --json')
     add = {}
     if any('+=' in a for a in pos[1:]):
@@ -3803,7 +3845,15 @@ def cmd_set(args, receipt=None):
     actor, session = get_actor(opts)
     db = connect()
     with board_change(db):
-        check_revision(db, rid, expect, actor)
+        if move:
+            check_ended_item(db, rid, parent, expect, actor)
+            destination = int(f['ws_id'])
+            if not db.execute("SELECT 1 FROM workstreams w WHERE w.id=? AND w.status NOT IN ('done','closed') AND " +
+                              SHARE_SQL, (destination,)).fetchone():
+                raise TrkError('move the item to a live shared ticket')
+            check_revision(db, destination, opts['if-destination'], actor)
+        else:
+            check_revision(db, rid, expect, actor)
         if expect is not None and f.get('status') in ('done', 'closed'):
             from trk import writes
             if not writes.ended(db, rid):
@@ -3870,12 +3920,14 @@ def cmd_add(args):
 
 
 def cmd_done(args, receipt=None):
-    pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event', 'parent'))
+    pos, opts = parse(args, vals=('actor', 'session', 'items', 'if-event', 'parent'), bools=('ended-parent',))
     if not pos:
         raise UsageError('usage: trk done <id|item:id> ["<reason>"] [--items close|move=<id>]')
     t, rid = target(pos[0])
     reason = ' '.join(pos[1:]) or None
     expect, parent = report_revision(t, opts)
+    if opts.get('ended-parent') and not parent:
+        raise UsageError('use --ended-parent with --parent N --if-event eID on an item')
     if expect is not None and (t not in ('workstreams', 'items') or not (reason or '').strip()):
         raise UsageError('use trk done ID "verification evidence" --if-event eID on a workstream or item')
     f = {}
@@ -3903,7 +3955,9 @@ def cmd_done(args, receipt=None):
                 receipt = None
             writes.finish(db, rid, f, actor, session, expect=expect, receipt=receipt)
         else:
-            if expect is not None:
+            if opts.get('ended-parent'):
+                check_ended_item(db, rid, parent, expect, actor)
+            elif expect is not None:
                 check_item_revision(db, rid, parent, expect, actor)
             update_row(db, t, rid, f, actor, session)
     print('ok')
@@ -5572,14 +5626,15 @@ def patch_decision(db, rid, data, actor):
     extra = set(data) - set(DECISION_FIELDS)
     if extra or not data:
         raise TrkError('PATCH takes %s, got: %s' % (', '.join(DECISION_FIELDS), ', '.join(sorted(extra)) or 'nothing'))
-    old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
-    if not old:
-        return None
     with Tx(db):
+        # Another reviewer may have corrected the answer while this request waited.
+        old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
+        if not old:
+            return None
         update_row(db, 'decisions', rid, data, actor, event=False)
         new = dict(db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone())
-        what = {'decided': 'Decided', 'open': 'Opened again'}.get(new['status'], new['status'].capitalize())
-        add_event(db, new['ws_id'], None, actor, None, 'decision', '%s: %s%s' % (what, new['question'], ' Answer: ' + new['quote'] if new['quote'] else ''))
+        from trk import decisions
+        decisions.record_answer(db, old, new, actor)
         if new['ws_id']:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), new['ws_id']))
     return new

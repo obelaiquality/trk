@@ -118,18 +118,24 @@ class WaitReview(Base):
 
     def test_only_proved_workstream_deliveries_count(self):
         source = self.ws(status='done')
-        self.ws(status='waiting', waiting_on='Build 35')
+        target = self.ws(status='waiting', waiting_on='Build 35')
         self.receipt(self.ws(status='done', comms_rules='Private'))
         self.receipt(self.ws(status='parked'))
         proof = json.dumps({'key': 'Build 35', 'proof': 'Receipt'})
         self.ins('events', kind='note', ws_id=source, text=proof)
         self.ins('events', kind='delivery', text=proof)
-        self.ins('events', kind='delivery', ws_id=source, item_id=self.item(source), text=proof)
+        item = self.item(source)
+        self.ins('events', kind='delivery', ws_id=source, item_id=item, text=proof)
         for text in (None, 'Build 35', '[]', 'null', '{"key":"Build 35"}',
                      '{"key":"Build 35","proof":" "}', '{"key":"Build 35","proof":5}',
                      '{"key":["Build 35"],"proof":"Receipt"}'):
             self.ins('events', kind='delivery', ws_id=source, text=text)
+        # The open item needs attention. Its receipt cannot resolve a ticket's wait.
+        self.assertEqual(review(self.d), {'open_on_done_row': [source]})
+        self.d.execute("UPDATE items SET status='done' WHERE id=?", (item,))
         self.assertEqual(review(self.d), {})
+        self.ins('events', kind='delivery', ws_id=source, text=proof)
+        self.assertEqual(review(self.d), {'delivered_wait': [target]})
 
     def test_replaced_wait_stops_matching(self):
         self.receipt(self.ws(status='done'), 'Straße 8')
