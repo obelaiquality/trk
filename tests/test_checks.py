@@ -280,6 +280,70 @@ class Check(Base):
         self.assertEqual((self.q('SELECT * FROM refs'), self.checks()), ([], []))
 
 
+class GuardedCheck(Base):
+    def revision(self):
+        return json.loads(self.ok('brief', '1', '--json'))['revision']
+
+    def snapshot(self):
+        return [self.q('SELECT * FROM ' + t + ' ORDER BY id') for t in ('refs', 'checks', 'events', 'workstreams')]
+
+    def command(self, state='open'):
+        return ['check', '1', 'ABC-1', 'state=' + state, 'via=tracker_a get ABC-1', 'source=tracker_a',
+                '--if-changed', '--if-event', self.revision()]
+
+    def test_distinct_proof_of_the_same_state_is_saved_once(self):
+        self.add_ref()
+        for n in (42, 45):
+            for attempt in range(2):
+                cmd = self.command()
+                cmd[4] = 'via=verified result %s' % n
+                self.assertIn('no change' if attempt else '(confirmed)', self.ok(*cmd))
+        self.assertEqual([row['via'] for row in self.checks()],
+                         ['tracker_a get ABC-1', 'verified result 42', 'verified result 45'])
+
+    def test_first_check_retry_manual_change_and_reopen(self):
+        self.config(done_needs_proof=True)
+        self.ok('add', 'ref', '1', 'ref=ABC-1', 'source=tracker_a', 'kind=work_item', 'state=open')
+        self.add_ref(ws=2)
+        self.assertIn('(first)', self.ok(*self.command()))
+        before = self.snapshot()
+        self.assertEqual(self.ok(*self.command('In Progress')), 'no change')
+        self.assertEqual(self.snapshot(), before)
+        self.ok('set', 'ref:1', 'state=done')
+        self.assertIn('(confirmed)', self.ok(*self.command('Closed')))
+        self.ok('done', '1', 'Checked')
+        self.assertIn('(reopened)', self.ok(*self.command()))
+        self.assertEqual(self.q('SELECT status FROM workstreams WHERE id=1')[0]['status'], 'in_progress')
+        self.assertEqual([c['ws_id'] for c in self.checks()], [2, 1, 1, 1])
+        self.ok('set', 'ref:1', 'state=done')
+        self.assertIn('(reopened)', self.ok(*self.command()))  # Only the last check matches.
+        self.assertIn('(confirmed)', self.check())  # Ordinary checks still log every read.
+
+    def test_guard_runs_before_a_no_op(self):
+        self.add_ref()
+        self.ok('claim', '1', '--as', 'iris')
+        args = self.command()
+        before = self.snapshot()
+        self.refuse('iris holds #1', *args)
+        self.refuse('changed since', *args[:-1], 'e0', '--actor', 'iris')
+        self.assertEqual(self.ok(*args, '--actor', 'iris'), 'no change')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_the_existing_source_and_ref_can_change(self):
+        self.add_ref(ws=2)
+        self.ok('add', 'ref', '1', 'ref=ABC-2', 'kind=doc')
+        self.ok('add', 'ref', '1', 'ref=ABC-3', 'kind=doc', 'source=chat')
+        args = self.command()
+        before = self.snapshot()
+        for ref in ('ABC-1', 'ABC-2', 'ABC-3'):
+            self.refuse('existing ref', *args[:2], ref, *args[3:])
+        for bad in (args[:-2], args[:6] + args[7:], args[:5] + args[6:], args[:5] + ['source= '] + args[6:],
+                    args + ['source=chat'], args + ['--if-changed'], args[:2] + [' ABC-1'] + args[3:],
+                    args + ['kind=doc'], args + ['url=here'], args + ['title=title']):
+            self.refuse('--if-changed', *bad, code=64)
+        self.assertEqual(self.snapshot(), before)
+
+
 class Ingest(Base):
     def ingest(self, entries, code=0):
         path = os.path.join(self.tmp, 'ev.json')

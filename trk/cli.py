@@ -3634,7 +3634,7 @@ def parse(args, vals=(), bools=()):
         if a.startswith('--') and len(a) > 2:
             k = a[2:]
             name = k.partition('=')[0]
-            if name in opts and name in ('if-event', 'parent', 'if-destination', 'ended-parent', 'bindings', 'reaffirm', 'as', 'actor'):
+            if name in opts and name in ('if-event', 'if-changed', 'parent', 'if-destination', 'ended-parent', 'bindings', 'reaffirm', 'as', 'actor'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)
@@ -4255,13 +4255,14 @@ def short_text(name, v, n):
 
 
 def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=None, actor=None, session=None, log=True,
-                 adopt_source=False, receipt=None):
+                 adopt_source=False, receipt=None, *, if_changed=False):
     """Save one direct read of a ref. Caller owns the transaction. Adds the ref when it is new (then source and kind are
     needed), else updates its state, raw_state and checked_at through update_row; then appends one row to `checks`.
     Verdict: reopened (a finished ref moved back to unfinished), else first (no check saved before), confirmed (same state),
     changed. Returns {check_id, ref_id, prev, state, verdict}. via is what makes it a check: how the source was read.
     A source or kind that differs from the stored ref is refused (a typo at the command line), unless adopt_source: ingest
-    evidence names the source it read, so it replaces the stored source (as evidence without via always did)."""
+    evidence names the source it read, so it replaces the stored source (as evidence without via always did).
+    With if_changed, require an existing link and return None if the ref and its latest check agree with this read."""
     actor = actor or default_actor()
     session = session or default_session()
     via = short_text('via', via, 200)
@@ -4274,12 +4275,21 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
     if source and source not in config()['sources']:
         raise TrkError('source %r is not in the config sources (%s)' % (source, ', '.join(config()['sources'])))
     old = db.execute('SELECT * FROM refs WHERE ws_id=? AND ref=?', (ws, ref)).fetchone()
+    if if_changed and (not old or not source or old['source'] != source):
+        raise TrkError('--if-changed needs an existing ref with that source on workstream %d' % ws)
     if old:
         for name, given in (('source', source), ('kind', kind)):
             if given and old[name] and given != old[name] and not (adopt_source and name == 'source'):
                 raise TrkError('ref %s is stored with %s %s, not %s (change it first: trk set ref:%d %s=%s)'
                                % (ref, name, old[name], given, old['id'], name, given))
         state = normalise_state(source or old['source'], raw)
+        if if_changed and old['state'] == state:
+            # A hand-set state can match even when the newest saved check contradicts it.
+            # A new proof can supersede the last one without changing the outcome.
+            last = db.execute('SELECT ws_id, ref, state, via FROM checks WHERE ref_id=? ORDER BY id DESC LIMIT 1',
+                              (old['id'],)).fetchone()
+            if last and tuple(last) == (ws, ref, state, via):
+                return None
         f = {'state': state, 'raw_state': raw, 'checked_at': now_ts()}
         for name, given in (('source', source), ('kind', kind), ('url', url), ('title', title)):
             if given and (not old[name] or (adopt_source and name == 'source')):
@@ -4326,10 +4336,17 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
 
 def cmd_check(args, receipt=None):
     usage = 'usage: trk check <ws> <ref> state="<the tool\'s own word>" via="<how it was read>" [source=..] [kind=..] [url=..] [title=..]'
-    pos, opts = parse(args, vals=('actor', 'session'))
+    pos, opts = parse(args, vals=('actor', 'session', 'if-event'), bools=('if-changed',))
     if len(pos) < 2 or not is_id(pos[0]):
         raise UsageError(usage)
     f = kv(pos[2:])
+    guarded = 'if-changed' in opts
+    if guarded or 'if-event' in opts:
+        source = f.get('source', '')
+        if (not guarded or 'if-event' not in opts or len(pos) != 5 or set(f) != {'state', 'via', 'source'}
+                or not source or source != source.strip() or pos[1] != plain(pos[1]).strip()
+                or len(pos[0]) > 19 or not 0 < int(pos[0]) < 2**63):
+            raise UsageError('use trk check ID REF state=.. via=.. source=.. --if-changed --if-event eID')
     bad = set(f) - set(CHECK_KEYS)
     if bad:
         raise UsageError('unknown field(s) %s; %s' % (', '.join(sorted(bad)), usage))
@@ -4341,9 +4358,14 @@ def cmd_check(args, receipt=None):
     actor, session = get_actor(opts)
     db = connect()
     with board_change(db):
-        r = record_check(db, int(pos[0]), pos[1], f['state'], f['via'], f.get('source'), f.get('kind'), f.get('url'),
-                         f.get('title'), actor, session, receipt=receipt)
-        raw = db.execute('SELECT raw_state FROM checks WHERE id=?', (r['check_id'],)).fetchone()[0]
+        ws = int(pos[0])
+        check_revision(db, ws, opts.get('if-event'), actor)
+        r = record_check(db, ws, pos[1], f['state'], f['via'], f.get('source'), f.get('kind'), f.get('url'),
+                         f.get('title'), actor, session, receipt=receipt, if_changed=guarded)
+        if r is not None:
+            raw = db.execute('SELECT raw_state FROM checks WHERE id=?', (r['check_id'],)).fetchone()[0]
+    if r is None:
+        return print('no change')
     print('ok check %d: %s %s -> %s%s (%s)' % (r['check_id'], trunc(pos[1], 60), r['prev'] or 'new', r['state'],
                                               ' [%s]' % trunc(raw, 40) if raw != r['state'] else '', r['verdict']))
 
