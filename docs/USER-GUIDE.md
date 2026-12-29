@@ -433,6 +433,14 @@ trk check 4 ABC-12 state="Closed" via="tracker_a get ABC-12"
 
 The state goes through the same path as ingest (the source's `state_map`), `checked_at` is set, and one row is appended to the `checks` table: ref, previous state, new state, a verdict, `via`, actor, session and time. The verdict is `first` (no check saved before), `confirmed` (same state), `changed`, or `reopened` (a `done` or `cancelled` ref moved back to an open state, including to `unknown`). `trk check` needs no network and refuses without `via`. It refuses an unknown workstream, an unknown source, a `source` or `kind` that differs from the stored ref, and an unknown ref given without `source=` and `kind=`. A subagent's summary or a keyword search is not a check. The `checks` table cannot be updated or deleted.
 
+To update one existing ref, read the revision from `trk brief 4 --json`. Replace `e17` with that revision. Use the exact source and ref on the ticket.
+
+```
+trk check 4 ABC-12 state="Closed" via="tracker_a get ABC-12" source=tracker_a --if-changed --if-event e17
+```
+
+The command checks the revision and claim holder first. It prints `no change` if the ref and its latest check both match the normalised state and the check has the same `via`. This leaves the check time and revision unchanged. Include a stable result ID in `via` to record a new result once, even when the outcome stays the same. Read the brief again after a write. Use the ordinary check to record every read.
+
 `trk ingest` evidence can save a check too: add `via` to an entry that has a `ref` and a `proposed_state`. An entry without `via` keeps its old behaviour (it updates the ref and `checked_at`, and saves no check row).
 
 **Which refs are due.** A finished ref (`done` or `cancelled`) is settled and never due again. Every other ref expires: `trk q checks_due` lists those on live, unparked rows whose last saved check is older than the limit for their kind (7 days, or the config key `check_days`), and those never checked, oldest first. This is a different clock from `review_rows`, whose `ref not checked` reason reads `checked_at`, which any state change sets. After you upgrade to schema 10 every unsettled ref shows as never checked, because no check was saved before.
