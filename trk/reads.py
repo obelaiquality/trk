@@ -130,12 +130,20 @@ def state_words(w):
     return ' '.join(C.safe(x) for x in ('parked' if w['parked'] else None, w['status'], stage and '(%s)' % stage, w['priority'], w['health']) if x)
 
 
-def hold_text(w):
+def hold_text(w, *, worker_db=None):
     """Who or what the row waits for, or '' when nothing holds it."""
     out = []
     if w['waiting_on']:
         out.append(C.safe(w['waiting_on']) + (' (%s)' % C.safe(w['waiting_reason']) if w['waiting_reason'] else ''))
-    return '; '.join(out + [C.blocker_text(b) for b in w['blocked_by']])
+    # A linked dependency's person and free text can reveal the same details as its title.
+    shared = {None}  # Dependencies without a linked ticket belong to this row.
+    if worker_db is not None and w['blocked_by']:
+        shared.update(r[0] for r in worker_db.execute(
+            'SELECT w.id FROM dependencies d JOIN workstreams w ON w.id=d.blocked_by_ws '
+            'WHERE d.ws_id=? AND ' + C.SHARE_SQL, (w['id'],)))
+    for b in w['blocked_by']:
+        out.append(C.blocker_text(b) if worker_db is None or b['blocked_by_ws'] in shared else 'Restricted dependency')
+    return '; '.join(out)
 
 
 def print_brief(w):
@@ -341,7 +349,7 @@ def brief_data(db, wid, item_id=None, reader=None):
                            "OR text GLOB 'check *: * -> * (changed)' OR text GLOB 'check *: * -> * (reopened)' OR text GLOB 'evidence (*, *) *: *')) "
                            "OR (kind='status' AND text GLOB '*status_text: *Reopened for review of *'))) "
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
-        d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
+        d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w, worker_db=db), open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text', 'match')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
     if w and not private:
