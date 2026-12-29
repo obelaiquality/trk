@@ -345,6 +345,38 @@ class Takeover(Claiming):
 
 
 class ReadyList(Claiming):
+    def test_host_view_follows_the_actual_winner_P1688(self):
+        other = self.ws('Already owned', priority='P1')
+        self.claim(other, 'leader')
+        n = self.ws('Review the change')
+        with mock.patch.dict(os.environ, TRK_PROG='project tasks', TRK_BRIEF_VIEW='design %s %s' % (other, n)):
+            for route in ('--next', str(n)):
+                with self.subTest(route=route):
+                    d = self.claim(route, 'reviewer', '--brief')
+                    self.assertEqual(d['target'], str(n))
+                    self.assertIn('project tasks design %s' % n, d['more'])
+                    self.assertNotIn('project tasks design %s' % other, d['more'])
+                    self.assertFalse(any(' design ' in c for c in d['commands']))
+            text = self.ok('brief', str(n), '--as', 'reviewer')
+            self.assertEqual(text.count('project tasks design %s' % n), 1)
+            self.assertNotIn(' design ', self.ok('brief', str(n), '--as', 'other'))
+            self.lapse(n)
+            self.assertNotIn(' design ', self.ok('brief', str(n), '--as', 'reviewer'))
+
+    def test_context_is_for_visible_claimed_rows_and_a_host_view_only(self):
+        n = self.ws('Proposal')
+        self.claim(n)
+        for view in ('design 900', 'design;exit', 'done', 'close', 'help', 'design\nclose', 'design --write'):
+            spec = view if view == 'design 900' else '%s %s' % (view, n)
+            with self.subTest(view=view), mock.patch.dict(os.environ, TRK_PROG='tool', TRK_BRIEF_VIEW=spec):
+                d = json.loads(self.ok('brief', str(n), '--as', 'w1', '--json'))
+                self.assertEqual(d['more'], ['tool show %s --full' % n, 'tool timeline %s' % n])
+        with mock.patch.dict(os.environ, TRK_PROG='', TRK_BRIEF_VIEW='design %s' % n):
+            self.assertNotIn(' design ', self.ok('brief', str(n), '--as', 'w1'))
+        self.ok('set', str(n), 'boundary_ok=0')
+        with mock.patch.dict(os.environ, TRK_PROG='tool', TRK_BRIEF_VIEW='design %s' % n):
+            self.assertNotIn(' design ', self.ok('brief', str(n), '--as', 'w1'))
+
     def test_auto_assignment_uses_the_same_visibility_as_the_worker_queue(self):
         for restriction, private in [('communications', dict(comms_rules='ask')), ('boundary', dict(boundary_ok=0)),
                                      ('classification', dict(data_class='finance'))]:

@@ -35,6 +35,10 @@ Use `trk wt review ./copies --marker project.json` to check only direct children
 
 ## Claims
 
+A project wrapper can add a local read command to the active holder's brief. For example, set `TRK_PROG="project tasks"` and `TRK_BRIEF_VIEW="design 14 36"` for the request. If the worker claims ticket 36 with `--brief`, `more` now includes `project tasks design 36`. This also works for `claim --next --brief` and a later `brief 36`. Use the same worker name.
+
+Choose one read-only view that your wrapper implements. Supply only the view name and matching ticket numbers from that project. Use a lowercase name of up to 32 letters, digits or hyphens, starting with a letter. Keep the list within 32 KiB. TRK ignores malformed lists and names of existing TRK commands. It never opens the view, records its contents or suggests it to a different worker.
+
 An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a claim. Use an explicit name when taking work, returning it or recording a lesson.
 
 | Command | Effect |

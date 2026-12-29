@@ -285,6 +285,20 @@ def reportable(db, wid, reader):
     return not claim or not claim['live'] or claim['holder'] == reader
 
 
+def host_view(wid):
+    """A wrapper can point its worker to a local view. No board text, file access or execution."""
+    import os, re
+    view = os.environ.get('TRK_BRIEF_VIEW', '')
+    if not view or not C.prog() or len(view) > 32768:
+        return None
+    name, _, ids = view.partition(' ')
+    if (re.fullmatch('[a-z][a-z0-9-]{0,31}', name) and name not in C.COMMANDS
+            and name not in ('note', 'list', 'update', 'close', 'events', 'help')
+            and re.fullmatch('[0-9 ]+', ids) and str(wid) in ids.split()):
+        return '%s %s %d' % (C.prog(), name, wid)
+    return None
+
+
 def brief_data(db, wid, item_id=None, reader=None):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
@@ -358,6 +372,10 @@ def brief_data(db, wid, item_id=None, reader=None):
         d['coordination'] = 'Another worker holds #%d. Send any findings to that ticket with %s tell %d.' % (wid, run, wid)
     else:
         # A copied command must stop if a worker takes the ticket after this read.
+        if claim and claim['live'] and reader == claim['holder'] and not it:
+            view = host_view(wid)
+            if view:
+                d['more'].append(view)
         actor = ' --actor ' + reader if reader else ''
         guard = C.report_guard(wid, item_id, d['revision'], reader)
         if d.get('lessons'):
