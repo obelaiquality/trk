@@ -39,6 +39,7 @@ class Access(Claiming):
                 expected = (detail if not fields else 'Restricted dependency') + '; Review the build'
                 for brief in (self.read(w), self.read(item), self.claim(w, 'worker', '--brief')):
                     self.assertEqual(brief['holds'], expected)
+                    self.assertEqual('trk show %d --full' % w in brief['more'], not fields)
                 for args in [('brief', str(w)), ('brief', item), ('claim', str(w), '--brief')]:
                     text = self.ok(*args, '--as', 'worker')
                     self.assertIn('holds: ' + expected, text)

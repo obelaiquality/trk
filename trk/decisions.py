@@ -6,23 +6,41 @@ def prefix(did):
     return 'Applied decision %d. ' % did
 
 
-def used(db, d):
-    """Prefer the exact answer event. Old imports may have only a decision day."""
+def has_answer(d):
+    return all(C.safe(d[k]).strip() for k in ('question', 'quote'))
+
+
+def application(db, d):
+    """Return whether the answer was used and the ID of its explicit receipt, if any."""
+    if not has_answer(d):
+        return False, None
+    # Prefer the exact answer event. Old imports may have only a decision day.
     answered = db.execute(
         "SELECT max(id) FROM events WHERE ws_id=? AND (instr(text,?)=1 OR "
         "(kind='decision' AND instr(text,?)>0))",
         (d['ws_id'], 'decisions %d:' % d['id'], d['question'])).fetchone()[0]
-    # Keep the existing owner-work fallback. Taking a lease and sending mail
-    # are administrative actions, not evidence of work on an answer.
+    # Lease, mail and transfer notices do not prove work on an answer.
+    # A real field edit has an arrow, even if its value ends in "moved here.".
     newer = "id>?" if answered else "substr(ts,1,10)>?"
     owner = (d['owner'] or '').lower()
     rows = db.execute(
-        "SELECT actor,kind FROM events WHERE ws_id=? AND ("
+        "SELECT id,actor,kind FROM events WHERE ws_id=? AND ("
         "(kind='decision_used' AND id>? AND instr(text,?)=1) OR "
-        "(kind NOT IN ('tell','decision_used') AND NOT (kind='field' AND coalesce(text,'') GLOB 'claim: * -> *') "
+        "(kind NOT IN ('tell','decision_used') AND NOT (kind='field' AND (coalesce(text,'') GLOB 'claim: * -> *' "
+        "OR (coalesce(text,'') GLOB '* moved here.' AND instr(text,' -> ')=0))) "
         "AND " + newer + "))",
         (d['ws_id'], answered or 0, prefix(d['id']), answered or d['decided_on']))
-    return any(kind == 'decision_used' or (owner and str(actor).lower() == owner) for actor, kind in rows)
+    owner_work = False
+    for eid, actor, kind in rows:
+        if kind == 'decision_used':
+            return True, eid
+        if owner and str(actor).lower() == owner:
+            owner_work = True
+    return owner_work, None
+
+
+def used(db, d):
+    return application(db, d)[0]
 
 
 def current(db, wid):
@@ -38,7 +56,7 @@ def current(db, wid):
 
 def unapplied(db, wid):
     d = current(db, wid)
-    if d and not used(db, d):
+    if d and has_answer(d) and not used(db, d):
         return d['id']
 
 
