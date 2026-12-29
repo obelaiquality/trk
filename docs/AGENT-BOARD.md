@@ -45,6 +45,7 @@ An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a 
 |---|---|
 | `trk claim N [--for 4h]` | Take ticket N. If many agents try at once, one wins. |
 | `trk claim --next` | Take the first visible ready ticket that nobody holds. Automatic assignment skips restricted rows. |
+| `trk groom --suggest --json` | Preview the first free ticket and any [comparable choice](ROA.md#compare-the-next-two-choices). Use `--spare-hours HOURS` to consider independent research. This read never grants a claim. |
 | `trk claim --next --brief --as iris` | Take one ticket and receive its current brief, relevant facts and pending mail. Use a ticket number instead of `--next` for an assignment. |
 | `trk release N` | Give it back with no report. |
 | `trk claims` | Who holds what, and which leases have ended. |

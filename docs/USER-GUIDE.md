@@ -201,6 +201,7 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk wt`, `trk claim`, `trk release`, `trk claims`, `trk handback`, `trk handbacks`, `trk tell`, `trk inbox` | For several agents on one board: worktrees, claims, hand-backs and messages. See [AGENT-BOARD.md](AGENT-BOARD.md). |
 | `trk play [<id>] [--all] [--json]` | The playtest cards, or one card. `play new "<build>" [start=..] [intro=..]`, `play ask <id> "<question>?" rows=ID,ID [place=..] [look=..] [picture=..] [options=A\|B\|C] [want=..] [at=N]`, `play drop <question>`, `play ready <id>`, `play answer <question> <option> words=".." [player=P1]`, `play finish <id>`, `play reopen <id>`, `play gaps`. See `docs/PLAYTESTS.md`. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
+| `trk groom --suggest [--spare-hours HOURS] [--json]` | Preview the next free ticket, one alternative and one independent [research question](ROA.md#reserve-one-research-question). Keep the queue unchanged. |
 | `trk learn [--json]` | The weekly note: how your hour guesses compare with what happened. |
 
 Options `--actor` and `--session` on write commands set who is recorded in the log. Defaults: `$TRK_ACTOR` (else `orchestrator`) and `$TRK_SESSION`.
