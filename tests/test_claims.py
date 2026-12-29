@@ -366,7 +366,7 @@ class ReadyList(Claiming):
     def test_context_is_for_visible_claimed_rows_and_a_host_view_only(self):
         n = self.ws('Proposal')
         self.claim(n)
-        for view in ('design 900', 'design;exit', 'done', 'close', 'design\nclose', 'design --write'):
+        for view in ('design 900', 'design;exit', 'done', 'close', 'help', 'design\nclose', 'design --write'):
             spec = view if view == 'design 900' else '%s %s' % (view, n)
             with self.subTest(view=view), mock.patch.dict(os.environ, TRK_PROG='tool', TRK_BRIEF_VIEW=spec):
                 d = json.loads(self.ok('brief', str(n), '--as', 'w1', '--json'))

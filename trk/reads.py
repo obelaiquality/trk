@@ -293,7 +293,7 @@ def host_view(wid):
         return None
     name, _, ids = view.partition(' ')
     if (re.fullmatch('[a-z][a-z0-9-]{0,31}', name) and name not in C.COMMANDS
-            and name not in ('note', 'list', 'update', 'close', 'events')
+            and name not in ('note', 'list', 'update', 'close', 'events', 'help')
             and re.fullmatch('[0-9 ]+', ids) and str(wid) in ids.split()):
         return '%s %s %d' % (C.prog(), name, wid)
     return None
