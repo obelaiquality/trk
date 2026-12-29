@@ -102,24 +102,34 @@ def end_review(old, fields):
     return state in ('closed', 'blocked', 'parked', 'done') and old['status'] != state
 
 
-def start(db, wid, *, expected, actor, area, ref, version, review):
-    """Record one external decision and its start under the same revision fence."""
+def prepare(db, wid, *, expected, actor, area, ref, version, review):
+    """Preview the same checks as start. An adapter can re-read board evidence in this snapshot."""
     from trk import claims, waits, who
+    who.checked(actor)
+    if not isinstance(expected, str):
+        raise C.TrkError('review needs the current ticket revision')
+    C.check_revision(db, wid, expected, actor)
+    w = claims.ticket(db, wid)
+    if not waits.visible(w) or not protected(area) or w['plan_area'] != area or w['status'] != 'waiting':
+        raise C.TrkError('review requires a waiting shared ticket in the configured area')
+    if w['waiting_on'] != 'review' or w['waiting_reason'] or w['stage'] not in (None, 'decision'):
+        raise C.TrkError('review starts only a ticket waiting_on=review without a separate hold')
+    unpaused(db, wid)
+    reason = waits.hold(db, wid, actor)
+    if reason:
+        raise C.TrkError('review is held by ' + reason)
+    if callable(review):
+        review = review(db)
     data = dict(ref=ref, version=version, review=review, area=area, revision=expected)
     if not valid(data):
         raise C.TrkError('review needs a reference, two SHA256 values and the current ticket revision')
-    actor = who.checked(actor)
+    return data
+
+
+def start(db, wid, *, expected, actor, area, ref, version, review):
+    """Record one external decision and its start under the same revision fence."""
     with C.Tx(db):
-        C.check_revision(db, wid, expected, actor)
-        w = claims.ticket(db, wid)
-        if not waits.visible(w) or not protected(area) or w['plan_area'] != area or w['status'] != 'waiting':
-            raise C.TrkError('review requires a waiting shared ticket in the configured area')
-        if w['waiting_on'] != 'review' or w['waiting_reason'] or w['stage'] not in (None, 'decision'):
-            raise C.TrkError('review starts only a ticket waiting_on=review without a separate hold')
-        unpaused(db, wid)
-        reason = waits.hold(db, wid, actor)
-        if reason:
-            raise C.TrkError('review is held by ' + reason)
+        data = prepare(db, wid, expected=expected, actor=actor, area=area, ref=ref, version=version, review=review)
         C.update_row(db, 'workstreams', wid, dict(stage='developing', waiting_on=None, waiting_reason=None),
                      actor, reviewed=True)
         eid = C.add_event(db, wid, None, actor, C.default_session(), 'reviewed_start', json.dumps(data, sort_keys=True))

@@ -111,6 +111,25 @@ class ReviewedStart(Board):
         with self.assertRaisesRegex(C.TrkError, 'review'):
             self.start()
 
+    def test_check_live_board_evidence_under_the_same_lock(self):
+        # A linked fact can be retired without changing the ticket revision.
+        latest = self.ins('facts', ws_id=self.w, kind='decided', part='input',
+                          text='Selection', proof='Reviewer confirmed', actor='tester')
+        self.policy()
+        before = C.row_revision(self.d, self.w)
+        def review(db):
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db, self.d)
+            if db.execute('SELECT retired_why FROM facts WHERE id=?', (latest,)).fetchone()[0]:
+                raise C.TrkError('selection changed')
+            return 'b' * 64
+        self.ok('fact', 'retire', str(latest), 'why=Changed direction')
+        self.assertEqual(C.row_revision(self.d, self.w), before)
+        with self.assertRaisesRegex(C.TrkError, 'selection changed'):
+            self.start(review=review)
+        self.assertEqual(C.row_revision(self.d, self.w), before)
+        self.assertEqual(self.status(self.w), 'waiting')
+
     def test_invalid_config_and_forged_event(self):
         from trk import reviews
         for invalid in ('single', [''], [1], ['hidden\nline']):

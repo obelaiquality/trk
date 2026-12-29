@@ -331,6 +331,8 @@ Use the adapter to start the selected version after review. A manual `stage=read
 
 The adapter verifies the evidence, then calls [`trk.reviews.start`](../trk/reviews.py) with the current ticket revision, worker, area, reference and SHA-256 digests of the version and review. In one transaction, TRK checks the revision and holds, records the decision and moves the ticket to `developing`. The adapter must check the version again before integration.
 
+Use `reviews.prepare` for a read-only preview. Verify files before taking the write lock. If a decision depends on linked facts, pass a short `review(db)` function that checks those rows and returns the digest inside the transaction. Keep file and network operations outside the lock.
+
 The adapter only clears the specific wait named `review`. Another hold, a pending decision, an open worktree or a change since the brief stops the start. Integration and playtest can use the receipt. Parking, blocking, returning to a decision or finishing ends it. The history keeps the original evidence.
 
 Keep research and routine repairs outside the reviewed area when they require no production decision. To withdraw a proposal, close the ticket with a reason.
