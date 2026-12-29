@@ -263,7 +263,8 @@ def deliver(db, source, name, proof, refs, actor, expect=None, bindings=None):
         n = w['id']
         event = C.event_ref(w['binding'])
         reason = 'ticket changed' if changed(db, w, p) else hold(db, n)
-        if not reason and p['then'] == 'ready' and w['plan_area'] in manual:
+        from trk import reviews
+        if not reason and p['then'] == 'ready' and (w['plan_area'] in manual or reviews.protected(w['plan_area'])):
             reason = 'manual review required to start this work'
         if not reason and bindings is not None and event not in bindings:
             reason = 'not in preview'

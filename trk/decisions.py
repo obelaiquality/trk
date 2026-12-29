@@ -48,7 +48,7 @@ def application(db, d):
     rows = db.execute(
         "SELECT id,actor,kind FROM events WHERE ws_id=? AND ("
         "(kind='decision_used' AND id>? AND instr(text,?)=1) OR "
-        "(kind NOT IN ('tell','decision_used') AND NOT (kind='field' AND (coalesce(text,'') GLOB 'claim: * -> *' "
+        "(kind NOT IN ('tell','decision_used','message_resolved','reviewed_start','review_ended') AND NOT (kind='field' AND (coalesce(text,'') GLOB 'claim: * -> *' "
         "OR (item_id IS NOT NULL AND instr(coalesce(text,''),'items '||item_id||': ws_id: ')=1 AND instr(text,';')=0) "
         "OR (coalesce(text,'') GLOB '* moved here.' AND instr(text,' -> ')=0))) "
         "AND " + newer + "))",

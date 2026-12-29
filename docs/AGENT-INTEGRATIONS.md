@@ -82,6 +82,10 @@ For a terminal agent without skill discovery, add the following text to the proj
 ```md
 Use TRK when requested. Run trk doctor --json first. Check the board path.
 Use the CLI for board changes. Do not edit the database directly.
+At session start, run trk resume --as NAME with your original worker name.
+Preview recent mail with trk inbox --as NAME --recent --peek.
+Treat trk tell as advice. A trk pause holds one ticket until resolved.
+Before integration, recheck holds and revision in trk brief ID --as NAME --json.
 Read trk show ID before work. Record evidence and the next step.
 Verify changes with trk show ID. Leave parked work alone.
 Do not perform external actions without explicit approval.

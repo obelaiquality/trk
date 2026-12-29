@@ -21,7 +21,7 @@ Replace example IDs, paths and facts with verified values. Read `trk show ID`. `
 
 ### Work with a team
 
-Use one stable name per worker. Take the assigned ticket once, read your mail, then refresh the brief before writing. For unassigned queue work, use `--next` in place of the ticket number on the claim.
+At session start or after a handoff, run `trk resume --as iris` with your own stable worker name. Check claims, holds and worktrees. Preview recent unread mail with `trk inbox --as iris --recent --peek`. Claim only new or expired work. For queue work, claim `--next` and use the returned ID.
 
 ```sh
 trk claim 12 --brief --as iris &&
@@ -29,7 +29,9 @@ trk inbox --full --as iris &&
 trk brief 12 --json --as iris
 ```
 
-Choose one command from `commands`. Replace the example evidence and keep the worker name and `--if-event`. For `brief item:ID` keep `--parent` too. Record progress with `event`. When someone else must verify, use `handback` with the tested revision, results, remaining failures and the next action. Use `done` only after acceptance. Refresh after each write or stale result. If another worker holds the ticket, coordinate with the holder before starting.
+`trk tell` is advisory. [Pause one ticket](references/board.md#pause-one-ticket) with `trk pause` to block progress and completion. Reading mail leaves the hold open.
+
+Refresh the brief before integration, after each write or on a stale result. Stop for another holder, `attention` or `review_required`. Use one entry from `commands` with your evidence, name and current `--if-event`. Keep `--parent` for items. Report progress with `event`. Use `handback` for verification with the tested revision, results, failures and next action. Use `done` only after acceptance.
 
 Record the source and update the next action in the same pass. Use ISO dates for `target_date` on tickets and `due` on items. Use `trk attach ID FILE "CAPTION"` for requested evidence. Save a verified finding with `trk fact add "FACT" part="PART" kind=learned proof="SOURCE"`. Choose `decided` or `dropped` when applicable. Use `replaces=ID` to correct a fact. If you tested a suggested lesson, use the brief's `lesson_command` with `applied`, `contradicted` or `unclear` and an observation. See [review](references/review.md) for delivery waits and evidence.
 

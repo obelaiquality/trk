@@ -199,6 +199,10 @@ Targets: `49` is workstream 49. Other tables use a prefix: `item:12`, `msg:3`, `
 | `trk facts "<part>" \| <word> ... [--limit N] [--fields a,b] [--width N] [--json]` | The current facts of one part, newest first. When no part has that name, the 10 best facts with that word, one line each. |
 | `trk search "<text>" [--limit N] [--fields a,b] [--width N] [--json]` | Search rows, facts and events. All the words first (as prefixes), then the content words as whole words, most different words first. Facts come first, events last. |
 | `trk wt`, `trk claim`, `trk release`, `trk claims`, `trk handback`, `trk handbacks`, `trk tell`, `trk inbox` | For several agents on one board: worktrees, claims, hand-backs and messages. See [AGENT-BOARD.md](AGENT-BOARD.md). |
+| `trk resume --as NAME [--json]` | [Recover your place](AGENT-BOARD.md#resume-after-an-interruption). Preview active and expired claims, open holds, worktree references, unread mail and one queue candidate. This read leaves the board unchanged. |
+| `trk inbox --as NAME --recent --peek --full [--json]` | Preview the newest visible unread messages first. Omit `--recent` and `--peek` to read and acknowledge the oldest pending page. |
+| `trk pause N "reason" --if-event eID [--as NAME]` | [Hold a ticket for review](AGENT-BOARD.md#pause-a-ticket-for-review). Ordinary messages are advisory. A pause blocks progression and completion even after the message is read. |
+| `trk resolve N eMESSAGE "reason" --if-event eID [--as NAME]` | Clear one pause as its sender or the live claim holder. Use the original pause ID and the current `revision` from `trk brief N --json`. Other holds remain. |
 | `trk play [<id>] [--all] [--json]` | The playtest cards, or one card. `play new "<build>" [start=..] [intro=..]`, `play ask <id> "<question>?" rows=ID,ID [place=..] [look=..] [picture=..] [options=A\|B\|C] [want=..] [at=N]`, `play drop <question>`, `play ready <id>`, `play answer <question> <option> words=".." [player=P1]`, `play finish <id>`, `play reopen <id>`, `play gaps`. See `docs/PLAYTESTS.md`. |
 | `trk roa [--json]` | Rank open items by return on attention: Fund, Later or Cut against the weekly hours budget (see [ROA.md](ROA.md)). |
 | `trk groom --suggest [--spare-hours HOURS] [--json]` | Preview the next free ticket, one alternative and one independent [research question](ROA.md#reserve-one-research-question). Keep the queue unchanged. |
@@ -300,6 +304,8 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 | `roa_hurdle` | The score an item must reach to be Fund. A number above zero. | 1.0 |
 | `due_group_min` | `0` (off) or a whole number of at least 2. When that many live workstreams of one category share one target date inside the due window, the tick raises one `due_soon` suggestion ("18 rows are due 2026-12-09: Website") instead of one each. Below the number the separate suggestions come back. `overdue` is never grouped. | `0` |
 | `done_needs_approvals` | List the approval types that gate completion when attached to a ticket. Use names from `approval_types`. | `[]` |
+| `claim_renewal` | `worker` renews all claims under the writer's name. Choose `ticket` to renew only the live lease on the ticket the holder works on. [See examples](AGENT-BOARD.md#renew-one-ticket-at-a-time). | `worker` |
+| `reviewed_areas` | List the `plan_area` values that require a [reviewed start](#reviewed-starts) through a trusted project adapter. | `[]` |
 | `done_needs_proof` | `true` or `false`. When `true`, a workstream becomes `done` only with proof (see [Proof before done](#proof-before-done)). | `false` |
 | `parts` | The parts that facts may belong to, for example `["Checkout", "Sync"]`. Names match without case and may not repeat. | `[]` (no fact can be saved until you add parts) |
 | `part_groups` | Groups for the Notes sidebar and overview: an ordered object of group name to part names, for example `{"Money": ["Checkout", "Billing"]}`. A part is in at most one group; a part in no group is under Other. See [FACTS.md](FACTS.md). | `{}` |
@@ -312,6 +318,22 @@ Optional. Put `trk.config.json` next to the database, or point `$TRK_CONFIG` at 
 **Who is me.** `trk` picks your name in this order: `$TRK_ME`, the config key `me`, the `me` note in the database (`trk demo` stores "Alex" there when nothing else is set), then your OS user name.
 
 Values are checked when you write, so a typo in `category=` fails with the list of allowed values. Existing rows are not rewritten if you change the lists. An unknown key, a wrong type or an unreadable file stops the command with a clear error.
+
+### Reviewed starts
+
+Enable this option only for projects that have a trusted review adapter. For example, add `"reviewed_areas": ["trial"]` to `trk.config.json` for every client on the board. Area names match regardless of case. Create the implementation ticket in a waiting state.
+
+```sh
+trk add ws "Implement the selected importer" plan_area=trial status=waiting waiting_on=review
+```
+
+Use the adapter to start the selected version after review. A manual `stage=ready`, claim or inbox message cannot authorize the start. Worker names are self-declared. Keep review authority in the external system.
+
+The adapter verifies the evidence, then calls [`trk.reviews.start`](../trk/reviews.py) with the current ticket revision, worker, area, reference and SHA-256 digests of the version and review. In one transaction, TRK checks the revision and holds, records the decision and moves the ticket to `developing`. The adapter must check the version again before integration.
+
+The adapter only clears the specific wait named `review`. Another hold, a pending decision, an open worktree or a change since the brief stops the start. Integration and playtest can use the receipt. Parking, blocking, returning to a decision or finishing ends it. The history keeps the original evidence.
+
+Keep research and routine repairs outside the reviewed area when they require no production decision. To withdraw a proposal, close the ticket with a reason.
 
 ## Playtest card
 

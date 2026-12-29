@@ -278,6 +278,7 @@ def open_elsewhere(db, ws_id, pid):
 def plan_finish(db, pid):
     """What finish would do, and what it will do: the page preview and the real finish read this one function.
     {moves: [{ws_id, set, title}], event_only: [ws_id], touched: {ws_id: [question]}, open_questions: n, answered_questions: n}."""
+    from trk import reads
     qs = questions_of(db, pid)
     touched = {}
     for q in qs:
@@ -285,11 +286,14 @@ def plan_finish(db, pid):
             for w in q['row_ids']:
                 touched.setdefault(w, []).append(q)
     info = row_info(db, touched)
-    moves, event_only = [], []
+    moves, event_only, held = [], [], []
     for w in sorted(touched):
         r = info[w]
         change = None
-        if r['status'] in GONE or open_elsewhere(db, w, pid):
+        reason = reads.review_stop(db, w) if r['status'] not in GONE else None
+        if reason:
+            held.append(dict(ws_id=w, reason=reason))
+        elif r['status'] in GONE or open_elsewhere(db, w, pid):
             change = None
         elif r['stage'] == 'playtest':
             change = {'stage': 'ready', 'waiting_on': None}
@@ -299,7 +303,7 @@ def plan_finish(db, pid):
             event_only.append(w)
         else:
             moves.append({'ws_id': w, 'title': r['title'], 'set': change})
-    return {'moves': moves, 'event_only': event_only, 'touched': touched, 'info': info,
+    return {'moves': moves, 'event_only': event_only, 'held': held, 'touched': touched, 'info': info,
             'answered_questions': sum(1 for q in qs if q['answers']), 'open_questions': sum(1 for q in qs if not q['answers'])}
 
 
@@ -323,6 +327,8 @@ def do_finish(db, pid, actor):
             fields = dict(by_move[w]['set'], next_step='Act on the playtest answer: "%s" %s' % (first['ask'], summary(first['answers'])))
             C.update_row(db, 'workstreams', w, fields, actor)
     report = {'moved': [m['ws_id'] for m in plan['moves']], 'event_only': plan['event_only'], 'unanswered': plan['open_questions']}
+    if plan['held']:
+        report['held'] = plan['held']
     C.update_row(db, 'playtests', pid, {'status': 'done', 'done_at': C.now_ts(), 'report': json.dumps(report)}, actor, event=False)
     board_event(db, actor, '%s card %d finished: %d rows moved, %d with an event only, %d questions with no answer'
                 % (word(), pid, len(report['moved']), len(report['event_only']), report['unanswered']))
@@ -375,6 +381,8 @@ def card_json(db, pid, reveal=False):
     else:
         plan = plan_finish(db, pid)
         out['plan'] = {'moves': len(plan['moves']), 'event_only': len(plan['event_only']), 'open_questions': plan['open_questions']}
+        if plan['held']:
+            out['plan']['held'] = plan['held']
     return out
 
 
@@ -546,6 +554,12 @@ def show_print(db, pid, opts):
     elif d.get('plan'):
         print('finish would move %d rows, write an event on %d, and leave %d questions open'
               % (d['plan']['moves'], d['plan']['event_only'], d['plan']['open_questions']))
+    show_holds(d.get('report') or d.get('plan', {}))
+
+
+def show_holds(report):
+    for hold in report.get('held', []):
+        print('  #%d evidence only · %s' % (hold['ws_id'], hold['reason']))
 
 
 def need_id(rest, what, usage):
@@ -610,6 +624,7 @@ def sub_finish(rest, f, opts, usage):
     rep = run(opts, do_finish, pid)
     print('ok card %d finished: %d rows moved, %d with an event only, %d questions with no answer'
           % (pid, len(rep['moved']), len(rep['event_only']), rep['unanswered']))
+    show_holds(rep)
 
 
 def sub_answer(rest, f, opts, usage):

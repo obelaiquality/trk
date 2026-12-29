@@ -244,6 +244,20 @@ class Api(Proof):
         self.assertEqual(st, 200)
         self.assertEqual(self.status(self.w), 'done')
 
+    def test_api_cannot_skip_project_review_or_complete_paused_work(self):
+        self.config(reviewed_areas=['trial'])
+        n = self.ws('Import', status='waiting', waiting_on='review', plan_area='trial')
+        self.ok('pause', str(self.w), 'check samples', '--as', 'lead', '--if-event', cli.row_revision(self.d, self.w))
+        for method, endpoint, fields, reason in (
+                ('PATCH', '/api/ws/%d' % n, {'stage': 'ready'}, 'review'),
+                ('POST', '/api/ws', {'title': 'Copy', 'plan_area': 'trial'}, 'review'),
+                ('PATCH', '/api/ws/%d' % self.w, {'status': 'done'}, 'paused')):
+            with self.subTest(method=method, endpoint=endpoint):
+                status, body = self.req(method, endpoint, fields)
+                self.assertEqual(status, 400)
+                self.assertIn(reason, body)
+        self.assertEqual((self.status(n), self.status(self.w)), ('waiting', 'in_progress'))
+
 
 if __name__ == '__main__':
     unittest.main()

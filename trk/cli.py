@@ -308,12 +308,12 @@ def config():
             raise TrkError('config: %s must hold a JSON object' % path)
     known = {'stage_profile', 'stage_labels', 'capability_profiles', 'me', 'product_name', 'categories', 'sources', 'approval_types', 'work_classes', 'sources_enabled',
              'channels', 'deploy_methods', 'broadcast_channels', 'roa_hour_value', 'roa_budget_hours', 'roa_hurdle', 'check_days', 'done_needs_proof', 'done_needs_approvals', 'due_group_min',
-             'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups'}
+             'media_dirs', 'hide', 'story_required', 'parts', 'part_words', 'part_groups', 'reviewed_areas', 'claim_renewal'}
     bad = set(data) - known
     if bad:
         raise TrkError('config: unknown key(s): %s (allowed: %s)' % (', '.join(sorted(bad)), ', '.join(sorted(known))))
     cfg = {'stage_labels': stage_labels(data), 'stage_profile': data.get('stage_profile', 'software'), 'me': os.environ.get('TRK_ME') or os_user(), 'product_name': 'Orchestrator',
-           'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data,
+           'me_set': bool(os.environ.get('TRK_ME')) or 'me' in data, 'reviewed_areas': [], 'claim_renewal': 'worker',
            'categories': list(DEFAULT_CATEGORIES), 'sources': list(DEFAULT_SOURCES),
            'approval_types': list(DEFAULT_APPROVAL_TYPES), 'channels': list(DEFAULT_CHANNELS),
            'deploy_methods': list(DEFAULT_DEPLOY_METHODS), 'broadcast_channels': [],
@@ -321,6 +321,11 @@ def config():
            'check_days': {k: REVIEW_DAYS for k in ['default'] + ENUMS[('refs', 'kind')]}}
     for k, v in data.items():
         if k in ('stage_profile', 'stage_labels'):
+            continue
+        if k == 'claim_renewal':
+            if v not in ('worker', 'ticket'):
+                raise TrkError('config: claim_renewal must be worker or ticket')
+            cfg[k] = v
             continue
         if k == 'check_days':
             kinds = ['default'] + ENUMS[('refs', 'kind')]
@@ -337,6 +342,11 @@ def config():
             if not isinstance(v, bool):
                 raise TrkError('config: %s must be true or false' % k)
             cfg[k] = v
+            continue
+        if k == 'reviewed_areas':
+            if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and x.isprintable() and len(x) <= 100 for x in v):
+                raise TrkError('config: reviewed_areas must list names of areas that require a project review')
+            cfg[k] = list(dict.fromkeys(x.strip().casefold() for x in v))
             continue
         if k == 'media_dirs':
             import re
@@ -1126,6 +1136,8 @@ def connect(create=False, *, readonly=False):
                 db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
                                  'PRAGMA busy_timeout=%d;PRAGMA temp_store=MEMORY;' % int(BUSY_S * 1000))
         db.row_factory = sqlite3.Row
+        from trk import reviews
+        db.create_function('trk_review_area', 1, reviews.protected)
         if not create and db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
             raise TrkError('schema is old; run: trk init')
     except BaseException:
@@ -1336,16 +1348,37 @@ def clip(s, n, how=None):
     return '%s\u2026 [+%d%s]' % (s[:n], len(s) - n, ': ' + how if how else '')
 
 
+_automatic = contextvars.ContextVar('trk_automatic', default=False)
+
+
+@contextlib.contextmanager
+def automatic_writes():
+    """An import or automatic link can use the same name as a worker without proving activity."""
+    token = _automatic.set(True)
+    try:
+        yield
+    finally:
+        _automatic.reset(token)
+
+
 def add_event(db, ws_id, item_id, actor, session_id, kind, text):
     cur = db.execute('INSERT INTO events(ts,ws_id,item_id,actor,session_id,kind,text) VALUES(?,?,?,?,?,?,?)',
                      (now_ts(), ws_id, item_id, actor, session_id, kind, text))
-    renew(db, actor)
+    renew(db, actor, ws_id, kind)
     return cur.lastrowid
 
 
-def renew(db, actor):
-    """Each write of an agent shows that it is alive: the claims that it holds get their whole lease again (trk/claims.py)."""
-    db.execute("UPDATE claims SET until=strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+'||lease_min||' minutes') WHERE holder=? AND ended_at IS NULL", (now_ts(), actor))
+def renew(db, actor, ws_id, kind):
+    """By default every write renews the worker's claims. Ticket activity renews only a live lease."""
+    ts = now_ts()
+    sql = "UPDATE claims SET until=strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+'||lease_min||' minutes') WHERE holder=? AND ended_at IS NULL"
+    params = (ts, actor)
+    if config()['claim_renewal'] == 'ticket':
+        if ws_id is None or kind in ('tell', 'import') or _automatic.get():
+            return
+        sql += ' AND ws_id=? AND until>?'
+        params += (ws_id, ts)
+    db.execute(sql, params)
 
 
 def save_event_values(db, event_id, full):
@@ -1544,14 +1577,19 @@ def apply_stage(fields, old=None):
         fields['closed_on'] = None
 
 
-def create_row(db, table, fields, actor=None, session=None, event=True, proof=True):
+def create_row(db, table, fields, actor=None, session=None, event=True, proof=True, *, attention=False):
     """Insert one row; caller owns the transaction. Returns the new pk."""
     actor = actor or default_actor()
     session = session or default_session()
     fields = clean_fields(db, table, fields, allow=('id',) if table == 'workstreams' else ())
     pk = TABLES_PK.get(table) or LOG_PK[table]
+    if table == 'dependencies' and not attention:
+        from trk import attention as pause_check
+        pause_check.protect(None, fields)
     if table == 'workstreams':
         apply_stage(fields)
+        from trk import reviews
+        reviews.transition(db, fields)
         check_automatic_start(fields)
         if not fields.get('title'):
             raise TrkError('title is required')
@@ -1562,6 +1600,8 @@ def create_row(db, table, fields, actor=None, session=None, event=True, proof=Tr
         if fields.get('status') in ('done', 'closed') and not fields.get('closed_on'):
             fields['closed_on'] = today()
     elif table == 'items':
+        from trk import reviews
+        reviews.child(db, fields)
         if not fields.get('title'):
             raise TrkError('title is required')
         fields.setdefault('created_by', actor)
@@ -1610,7 +1650,7 @@ LOG_PK = {'checks': 'id', 'misses': 'id', 'facts': 'id', 'playtests': 'id', 'pla
           'worktrees': 'id', 'claims': 'ws_id'}
 
 
-def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True, receipt=None, *, imported=False):
+def update_row(db, table, rid, fields, actor=None, session=None, kind=None, event=True, receipt=None, *, imported=False, attention=False, reviewed=False):
     """Update one row; caller owns the transaction. Always writes an event and bumps updated_at."""
     actor = actor or default_actor()
     session = session or default_session()
@@ -1621,6 +1661,15 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
     old = db.execute('SELECT * FROM %s WHERE %s=?' % (table, pk), (rid,)).fetchone()
     if old is None:
         raise TrkError('%s %s not found' % (table, rid))
+    if table == 'dependencies' and not attention:
+        from trk import attention as pause_check
+        pause_check.protect(old, fields)
+    if table == 'items':
+        from trk import reviews
+        reviews.child(db, fields, old)
+        if (old['ws_id'] and fields.get('status') in ('done', 'dropped')
+                and config().get('claim_renewal') == 'ticket'):
+            _check_holder(db, old['ws_id'], actor)
     # A repeated assignment still logs an event and refreshes timestamps.
     if receipt and not any(old[k] != v for k, v in fields.items()):
         receipt = None
@@ -1639,6 +1688,11 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
                 if report and handback.read_text(report[0])['to'] == old['waiting_on']:
                     fields['waiting_reason'] = None
         apply_stage(fields, old)
+        from trk import reviews
+        reviews.transition(db, fields, old, reviewed)
+        if (fields.get('status') in ('done', 'closed') and fields['status'] != old['status']
+                and config().get('claim_renewal') == 'ticket'):
+            _check_holder(db, rid, actor)
         if imported:
             check_automatic_start(fields, old)
         if set(fields) != {'queue_rank'}:
@@ -1688,6 +1742,8 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
             from trk import wt
             raise TrkError(wt.refusal(db, rid))
         raise TrkError('%s: %s' % (table, e))
+    if table == 'workstreams' and reviews.end_review(old, fields) and reviews.latest(db, rid):
+        add_event(db, rid, None, actor, session, 'review_ended', 'A new start requires a fresh review.')
     if event:
         parts = []
         full = []  # (field, old, new) where the event text below cuts a value: kept whole in event_values
@@ -1775,6 +1831,9 @@ SELECT 'ws' AS kind, w.id AS ws_id, w.id, w.title, w.status, w.stage, COALESCE(w
    FROM dependencies d LEFT JOIN workstreams bw ON bw.id=d.blocked_by_ws
    WHERE d.ws_id=w.id AND %s),
    (SELECT 'an answer to decision ' || q.id FROM decisions q WHERE q.ws_id=w.id AND q.status='open' ORDER BY q.id LIMIT 1),
+   CASE WHEN w.plan_area IS NOT NULL AND trk_review_area(w.plan_area) AND COALESCE((
+     SELECT kind FROM events WHERE ws_id=w.id AND kind IN ('reviewed_start','review_ended') ORDER BY id DESC LIMIT 1),'')
+     <> 'reviewed_start' THEN 'project review' END,
    CASE WHEN w.status IN ('blocked','waiting') THEN w.status END) AS hold
 FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
 BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
@@ -2493,6 +2552,7 @@ def summarise_usage(msgs, prices):
     return {'tokens': tokens, 'cost': None if cost is None else round(cost, 6), 'model': top, 'models': per, 'unknown': sorted(unknown)}
 
 
+@automatic_writes()
 def usage_sync(db, home, since=None, dry=False):
     """Sum tokens and cost per session from its Claude Code transcripts and store them on the sessions rows.
     Sessions without a uuid (for example the demo's synthetic ones) are left alone."""
@@ -2695,6 +2755,7 @@ def hook_connect():
     return db
 
 
+@automatic_writes()
 def hook_apply(db, data):
     """One hook event -> the text for Claude (or None). Stores ids and the folder and branch, never the prompt."""
     from trk import links
@@ -3806,6 +3867,8 @@ def check_revision(db, rid, expect, actor):
 def _check_holder(db, rid, actor):
     from trk import claims
     lease = claims.claim_of(db, rid)
+    if lease and not lease['live'] and config().get('claim_renewal') == 'ticket':
+        raise TrkError('claim on #%d expired. Claim it again and read a fresh brief before writing' % rid)
     if lease and lease['live'] and lease['holder'] != actor:
         raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
 
@@ -3855,7 +3918,7 @@ def cmd_set(args, receipt=None):
             check_revision(db, destination, opts['if-destination'], actor)
         else:
             check_revision(db, rid, expect, actor)
-        if expect is not None and f.get('status') in ('done', 'closed'):
+        if expect is not None and t == 'workstreams' and (f.get('status') in ('done', 'closed') or f.get('stage') == 'verified'):
             from trk import writes
             if not writes.ended(db, rid):
                 writes.check_finish(db, rid, actor)
@@ -3991,7 +4054,10 @@ def cmd_unpark(args):
         if not w:
             raise TrkError('workstream %s not found' % pos[0])
         f = {'parked': 0, 'parked_reason': None, 'parked_by': None, 'parked_on': None}
-        if w['status'] == 'parked':
+        from trk import reviews
+        if reviews.blocked(db, int(pos[0])) and w['status'] in ('in_progress', 'parked', 'stale'):
+            f.update(status='waiting', stage='decision', waiting_on='review')
+        elif w['status'] == 'parked':
             f['status'] = 'in_progress'
         update_row(db, 'workstreams', int(pos[0]), f, actor, session)
     print('ok')
@@ -4043,7 +4109,7 @@ def cmd_event(args, receipt=None):
             else:
                 from trk import reads
                 check_revision(db, ws_id, expect, actor)
-                if not reads.reportable(db, ws_id, actor):
+                if not reads.reportable(db, ws_id, actor, evidence=True):
                     raise TrkError('ticket %d is not available to this worker' % ws_id)
         eid = add_event(db, ws_id, item_id, actor, session, kind, text)
         closed = []
@@ -4328,7 +4394,8 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
             and config()['done_needs_proof']
             and db.execute("SELECT 1 FROM workstreams WHERE id=? AND status='done' AND parked=0", (ws,)).fetchone()
             and not signed_completion(db, ws)):
-        update_row(db, 'workstreams', ws, {'status': 'in_progress', 'closed_on': None,
+        from trk import reviews
+        update_row(db, 'workstreams', ws, {'status': 'blocked' if reviews.blocked(db, ws) else 'in_progress', 'closed_on': None,
                    'status_text': 'Reopened for review of ' + ref}, actor, session)
     elif log and receipt:
         receipt.capture(db, eid)
@@ -4885,6 +4952,7 @@ def cmd_sweep(args):
     print(' '.join('%s=%s' % pair for pair in result.items()))
 
 
+@automatic_writes()
 def cmd_groom(args):
     """Move the given live rows to the front of their priority bands in one transaction."""
     if '--suggest' in args:
@@ -5060,7 +5128,8 @@ def board_export(db, redact=False):
         out['messages'] = [m for m in out['messages'] if m['status'] != 'parked']
         # settings and caches hold local paths (usage_cache lists transcript files under the home folder), your name and
         # prices: only prose notes are kept. Session uuids and run result paths point at local files too.
-        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery', 'decision_used')
+        private_kinds = ('handback', 'tell', 'lesson', 'wait_for', 'delivery', 'decision_used',
+                         'message_resolved', 'reviewed_start', 'review_ended')
         out['events'] = [r for r in out['events'] if r['kind'] not in private_kinds and not
                          (r['kind'] in ('field', 'status') and r['ws_id'] in copied and
                           any(k in (r['text'] or '') for k in ('next_step:', 'status_reason:')))]
@@ -5228,6 +5297,7 @@ def cmd_render(args):
 INGEST_KEYS = {'events', 'items', 'workstreams', 'messages', 'sessions', 'runs', 'deploys', 'evidence'}
 
 
+@automatic_writes()
 def do_ingest(db, data, actor='ingest', session=None):
     if not isinstance(data, dict):
         raise TrkError('ingest: top level must be an object')
@@ -6614,7 +6684,8 @@ write
   nudge msg:<id>                                     record that you nudged a sent message (sends nothing)
 several agents on one board (docs/AGENT-BOARD.md)
   claim <id>|--next [--for 4h] | release <id> | claims    take a ticket | return it | who holds what
-  tell <id>|@NAME "<text>" | inbox                   a message to a ticket or a name | what is new for you
+  tell <id>|@NAME "<text>" | inbox | resume          send, read or recover work
+  pause <id> | resolve <id> eID                      hold work or explain a resolution
   handback <id> head=SHA proved=".." red=".." lead=".." | handbacks      give a ticket back to its lead
   wt [<id>] | wt add <id> PATH | wt removed PATH     the worktrees of a ticket; an open one holds it
 work and setup
@@ -6642,7 +6713,10 @@ COMMANDS = {'init': cmd_init, 'demo': cmd_demo, 'ls': cmd_ls, 'show': cmd_show, 
             'trace': lambda a: __import__('trk.trace', fromlist=['x']).cmd_trace(a),
             'wt': lambda a: __import__('trk.wt', fromlist=['x']).cmd_wt(a),
             'tell': lambda a: __import__('trk.mail', fromlist=['x']).cmd_tell(a),
+            'pause': lambda a: __import__('trk.attention', fromlist=['x']).cmd_pause(a),
+            'resolve': lambda a: __import__('trk.attention', fromlist=['x']).cmd_resolve(a),
             'inbox': lambda a: __import__('trk.mail', fromlist=['x']).cmd_inbox(a),
+            'resume': lambda a: __import__('trk.recovery', fromlist=['x']).cmd_resume(a),
             'claim': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claim(a),
             'release': lambda a: __import__('trk.claims', fromlist=['x']).cmd_release(a),
             'claims': lambda a: __import__('trk.claims', fromlist=['x']).cmd_claims(a),

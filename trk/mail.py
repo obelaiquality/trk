@@ -17,7 +17,7 @@ MAX = 4000
 SHORT = 140  # characters of a message on its line
 PAGE = 50    # messages of one look; the next look goes on after them
 PREVIEW = 3  # pending messages in a worker brief
-USAGE = ('usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek] [--full] [--json] | '
+USAGE = ('usage: trk tell N|@NAME "text" [--as NAME] | trk inbox [--as NAME] [--peek [--recent]] [--full] [--json] | '
          'trk inbox ID [ID ...] | trk inbox --finished N --full --as NAME [--peek] [--json]')
 
 
@@ -44,7 +44,7 @@ def cmd_tell(args):
                 raise C.TrkError('#%d is %s and cannot be claimed. Use trk tell @NAME instead' % (n, ticket['status']))
             eid, claim = C.add_event(db, n, None, who, C.default_session(), 'tell', text), claim_of(db, n)
             to = '#%d' % n
-            if not claim:
+            if not claim or (not claim['live'] and C.config().get('claim_renewal') == 'ticket'):
                 more = ' (nobody holds it: the next holder gets it)'
             elif claim['holder'] == who:
                 more = ' (you hold it, so only a later holder gets this. To reach somebody now: trk tell @NAME "..")'
@@ -56,23 +56,37 @@ def cmd_tell(args):
     print('ok %s to %s%s' % (C.event_ref(eid), to, more))
 
 
-def new_for(db, who, *, brief_for=None):
-    """The next page, oldest first. A brief can reorder pending mail because it never moves a cursor."""
+def new_for(db, who, *, brief_for=None, recent_limit=None, now=None):
+    """Oldest page plus one, or a read-only preview. Only the previews can filter and reorder pending mail."""
     to = '@%s: ' % who
+    # A ticket's cursor belongs to its next holder after expiry. Direct mail stays with the named worker.
+    live_at = (now or C.now_ts()) if C.config().get('claim_renewal') == 'ticket' else None
     # An address is a whole line. LIKE would also give a hand-back to a name that differs only in case.
     pending = (
         "SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='tell' AND e.ws_id IS NULL "
         " AND e.id>? AND substr(e.text,1,?)=? "
         "UNION ALL SELECT e.*, w.title FROM claims c JOIN events e ON e.ws_id=c.ws_id JOIN workstreams w ON w.id=e.ws_id "
         " WHERE c.holder=? AND c.ended_at IS NULL AND e.kind='tell' AND e.id>c.mail_seen AND e.actor<>? "
+        " AND (? IS NULL OR c.until>?) "
         "UNION ALL " + H.SELECT + " AND e.id>? AND (instr('\n'||e.text||'\n', ?) OR (?=? AND NOT instr('\n'||e.text, '\nto: ')))")
-    params = (H.seen(db, who, 'mail'), len(to), to, who, who, H.seen(db, who, 'handbacks'), '\nto: ' + who + '\n', who, W.LEAD)
-    if brief_for is None:
-        return db.execute(pending + ' ORDER BY id LIMIT ?', params + (PAGE,)).fetchall()
+    params = (H.seen(db, who, 'mail'), len(to), to, who, who, live_at, live_at,
+              H.seen(db, who, 'handbacks'), '\nto: ' + who + '\n', who, W.LEAD)
+    if brief_for is None and recent_limit is None:
+        return db.execute(pending + ' ORDER BY id LIMIT ?', params + (PAGE + 1,)).fetchall()
     # Filter and rank before the limit. A long backlog on other tickets must not hide this ticket's mail.
+    order = 'p.id DESC'
+    if brief_for is not None:
+        order = 'p.ws_id IS ? DESC, ' + order
+        params += (brief_for,)
+        recent_limit = PREVIEW + 1
     return db.execute("SELECT p.* FROM (" + pending + ") p LEFT JOIN workstreams w ON w.id=p.ws_id "
                       "WHERE p.ws_id IS NULL OR (NOT " + C.HIDDEN_SQL + " AND " + C.SHARE_SQL + ") "
-                      "ORDER BY p.ws_id IS ? DESC, p.id DESC LIMIT ?", params + (brief_for, PREVIEW + 1)).fetchall()
+                      "ORDER BY " + order + " LIMIT ?", params + (recent_limit,)).fetchall()
+
+
+def page(rows):
+    """Keep the extra row out of both the displayed page and its acknowledgment."""
+    return rows[:PAGE], len(rows) > PAGE
 
 
 def mark(db, who, rows):
@@ -146,9 +160,9 @@ def finished_inbox(opts, ids):
         db.execute('BEGIN')
         if waits.source_row(db, n)['status'] != 'done':
             raise C.TrkError('use the ordinary holder inbox for an active ticket')
-        rows = ticket_pending(db, n, who, finished=True, limit=PAGE)
+        rows, more = page(ticket_pending(db, n, who, finished=True, limit=PAGE + 1))
         db.rollback()
-        show(rows, who, ids, opts)
+        show(rows, who, ids, opts, more=more)
         if not rows or opts.get('peek'):
             return
         # Write only after displaying the entire page. A slow terminal must not hold the board lock.
@@ -159,40 +173,55 @@ def finished_inbox(opts, ids):
 
 
 def cmd_inbox(args):
-    pos, opts = C.parse(args, vals=('as', 'finished'), bools=('peek', 'full', 'json'))
+    pos, opts = C.parse(args, vals=('as', 'finished'), bools=('peek', 'recent', 'full', 'json'))
     ids = [p[1:] if p[:1] == 'e' else p for p in pos]
+    if opts.get('recent') and (not opts.get('peek') or ids or 'finished' in opts):
+        raise C.UsageError('use trk inbox --recent --peek without message IDs or --finished')
     if 'finished' in opts:
         return finished_inbox(opts, ids)
     if not all(C.is_id(i) for i in ids):
         raise C.UsageError(USAGE)
     who, counts = W.whoami(opts.get('as')) if ids or opts.get('peek') else W.reader(opts.get('as'))
-    db = C.connect()
-    if ids:  # whole texts again: a look at one message moves no place
-        rows = [db.execute("SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.id=? AND e.kind IN ('tell','handback')", (int(i),)).fetchone()
-                for i in ids]
-        if None in rows:
-            raise C.TrkError('e%s is no message' % ids[rows.index(None)])
-    elif opts.get('peek'):
-        rows = new_for(db, who)
-    else:
-        with C.Tx(db):
-            rows = new_for(db, who)
-            if counts:
-                mark(db, who, rows)
-    db.close()
-    return show(rows, who, ids, opts)
+    more, refs = False, []
+    with closing(C.connect(readonly=bool(opts.get('peek')))) as db:
+        if ids:  # whole texts again: a look at one message moves no place
+            rows = [db.execute("SELECT e.*, w.title FROM events e LEFT JOIN workstreams w ON w.id=e.ws_id WHERE e.id=? AND e.kind IN ('tell','handback')", (int(i),)).fetchone()
+                    for i in ids]
+            if None in rows:
+                raise C.TrkError('e%s is no message' % ids[rows.index(None)])
+        elif opts.get('peek'):
+            W.checked(who, 'TRK_ACTOR')
+            db.execute('BEGIN')  # Read the page, holders and newer references from one snapshot.
+            now = C.now_ts()
+            rows, more = page(new_for(db, who, recent_limit=PAGE + 1 if opts.get('recent') else None, now=now))
+            if more and not opts.get('recent'):
+                refs = [C.event_ref(e['id']) for e in new_for(db, who, recent_limit=PREVIEW, now=now) if e['id'] > rows[-1]['id']]
+        else:
+            with C.Tx(db):
+                rows, more = page(new_for(db, who))
+                if counts:
+                    mark(db, who, rows)
+    return show(rows, who, ids, opts, more=more, refs=refs)
 
 
-def show(rows, who, ids, opts):
+def show(rows, who, ids, opts, *, more=False, refs=()):
     if opts.get('json'):
-        return C.jprint({'for': who, 'notice': W.NOTICE, 'more': len(rows) == PAGE, 'mail': [
+        result = {'for': who, 'notice': W.NOTICE, 'more': more, 'mail': [
             {'id': e['id'], 'ref': C.event_ref(e['id']), 'ts': e['ts'], 'kind': e['kind'], 'from': e['actor'], 'ws_id': e['ws_id'],
-             'title': W.line(e['title']) or None, 'text': W.harmless(body(e))} for e in rows]})
+             'title': W.line(e['title']) or None, 'text': W.harmless(body(e))} for e in rows]}
+        if refs:
+            result['recent_refs'] = refs
+        return C.jprint(result)
     if not rows:
         return print('(nothing new for %s)' % who)
     print('%s%s' % ('' if ids else '%d new for %s. ' % (len(rows), who), W.NOTICE))
     cut = [e['id'] for e in rows if print_row(e, bool(ids) or opts.get('full'))]
     if cut:
         print('whole text: trk inbox %s' % ' '.join(map(C.event_ref, cut)))
-    if len(rows) == PAGE and not ids:
-        print('there may be more: run it again')
+    if refs:
+        print('Newest pending %s  |  To preview these, run it again as %s' %
+              (' '.join(refs), C.as_run('trk inbox --as %s --recent --peek --full' % who)))
+    elif more and opts.get('peek'):
+        print('More messages remain. This preview leaves them unread.')
+    elif more:
+        print('More messages remain. To read the next page, run it again.')
