@@ -284,7 +284,21 @@ def verification(db, w):
                 needs_done_check=required and needs_check, next=action)
 
 
-def reportable(db, wid, reader):
+def review_stop(db, wid):
+    """Safe to include in an answer report. Keep message text on the ticket."""
+    from trk import attention, reviews
+    if attention.pending(db, wid, limit=1):
+        return 'a pause needs review in the ticket brief'
+    if reviews.blocked(db, wid):
+        return reviews.REQUIRED
+
+
+def needs_reclaim(claim):
+    """An expired ticket lease requires a new claim, even for the previous worker."""
+    return claim is not None and not claim['live'] and C.config()['claim_renewal'] == 'ticket'
+
+
+def reportable(db, wid, reader, *, evidence=False):
     """Session prompts have the same audience as the worker brief. Never grant the lead's claim by default."""
     from trk import claims, waits
     if wid is None:
@@ -292,7 +306,11 @@ def reportable(db, wid, reader):
     w = db.execute('SELECT * FROM workstreams WHERE id=?', (wid,)).fetchone()
     if w is None or w['status'] in ('closed', 'done') or not waits.visible(w):
         return False
+    if not evidence and review_stop(db, wid):
+        return False
     claim = claims.claim_of(db, wid)
+    if needs_reclaim(claim):
+        return False
     return not claim or not claim['live'] or claim['holder'] == reader
 
 
@@ -359,9 +377,26 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
             d['item']['owner'] = None
     answer, withheld, pending = None, set(), False
     proof_for = None
+    run = C.run_cmd()
     if w and not ended and not private:
-        from trk import decisions, learning, wait_review, waits
+        from trk import attention, decisions, learning, mail, reviews, wait_review, waits
         from itertools import islice
+        ids = attention.pending(db, wid, limit=mail.PREVIEW + 1)
+        if ids:
+            shown = ids[:mail.PREVIEW]
+            d['attention'] = dict(refs=list(map(C.event_ref, shown)), more=len(ids) > len(shown),
+                                  fetch=attention.fetch(shown, run))
+            # Don't repeat an unbounded list of these markers in the ordinary dependency summary.
+            w['blocked_by'] = [b for b in w['blocked_by'] if not (
+                (b['blocked_by_text'] or '').startswith(attention.MARK) and
+                attention.REF.fullmatch(b['blocked_by_text'][len(attention.MARK):]))]
+        if reviews.protected(w['plan_area']):
+            d['plan_area'] = w['plan_area']
+            review = reviews.latest(db, wid)
+            if review and review['area'] == w['plan_area']:
+                d['review'] = review
+            else:
+                d['review_required'] = True
         decision = decisions.current(db, wid)
         receipt = None
         if decision:
@@ -387,7 +422,8 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
         # Generated decision history can contradict the current answer or drop a condition. Keep it on the timeline.
-        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell','lesson','wait_for','delivery') "
+        notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN "
+                           "('field','created','handback','tell','lesson','wait_for','delivery','message_resolved','reviewed_start','review_ended') "
                            "AND (kind<>'decision_used' OR id=?) "
                            "AND NOT (kind='decision' AND (text GLOB 'Decided: *' OR text GLOB 'Reversed: *' OR text GLOB 'Opened again: *' OR text GLOB 'created decisions *')) "
                            "AND NOT (text IS NOT NULL AND ((kind='note' AND (text GLOB 'check *: * -> * (first)' "
@@ -396,6 +432,8 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
                            "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, receipt, item_id or -1, MAX_NOTES))
         withheld = private_blockers(db, w)
         holds = hold_text(w, withheld=withheld)
+        if ids:
+            holds = (holds + '; ' if holds else '') + 'Paused for message review'
         pending = not it and waits.approval(db, wid)
         if pending:
             holds = (holds + '; ' if holds else '') + 'Open decision or approval'
@@ -407,9 +445,7 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
     elif w and not private:
         d['revision'] = C.row_revision(db, wid)
     import shlex
-    run = C.run_cmd()
     if reader and w and not d['left_out']:
-        from trk import mail
         inbox = mail.preview(db, reader, wid, run)
         if inbox:
             d['inbox'] = inbox
@@ -425,6 +461,7 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
             d['more'].append('%s lesson summary f%d' % (run, lesson['fact']))
     d['search_facts'] = '%s facts "<word>"' % run
     claim = d.get('claim')
+    stopped = 'attention' in d or 'review_required' in d
     if context:
         if it or not w or d['left_out'] or (claim and claim['live'] and reader != claim['holder']):
             raise C.TrkError('Context is only available on an active shared ticket without another worker’s claim.')
@@ -436,6 +473,11 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
     elif claim and claim['live'] and reader != claim['holder']:
         d['commands'] = []
         d['coordination'] = 'Another worker holds #%d. Send any findings to that ticket with %s tell %d.' % (wid, run, wid)
+    elif needs_reclaim(claim):
+        d['commands'] = []
+        d['coordination'] = 'The claim on #%d expired. Claim the ticket and read a fresh brief before working.' % wid
+    elif stopped and it:
+        d['commands'] = []
     else:
         # A copied command must stop if a worker takes the ticket after this read.
         if claim and claim['live'] and reader == claim['holder'] and not it:
@@ -447,20 +489,20 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
                 d['more'].append(view)
         actor = ' --actor ' + reader if reader else ''
         guard = C.report_guard(wid, item_id, d['revision'], reader)
-        if d.get('lessons'):
+        if d.get('lessons') and not stopped:
             fact = 'f%d' % d['lessons'][0]['fact'] if len(d['lessons']) == 1 else 'fID'
             # A lesson applies to the ticket even when the worker read an item.
             revision = parent_revision if it else d['revision']
             d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>" --if-event %s%s' % (
                 run, wid, fact, revision, ' --as ' + reader if reader else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
-        if reader and proof_for:
+        if reader and proof_for and not stopped:
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
                                  (run, target, proof_for, d['revision']) + actor)
         if not it:
             d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as %s' %
                                  (run, wid, reader or 'YOUR-NAME') + ' --if-event ' + d['revision'])
-        if it or not (pending or w['blocked_by']):
+        if not stopped and (it or not (pending or w['blocked_by'])):
             d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + guard)
     return d
 
@@ -489,6 +531,15 @@ def print_worker_brief(d):
     elif d['left_out']:
         print('This row is %s: %s' % (d['left_out'], 'its goal and notes are left out.' if it and d['left_out'] != 'parked' else 'do not start work on it without a go.'))
     else:
+        if 'attention' in d:
+            box = d['attention']
+            print('Paused for message review · ' + box['fetch'] + (' (more pending)' if box['more'] else ''))
+        if d.get('review_required'):
+            from trk import reviews
+            print(reviews.REQUIRED.capitalize() + '.')
+        elif d.get('review'):
+            r = d['review']
+            print('Reviewed %s at %s (%s).' % (r['ref'], r['version'], r['event']))
         for name, text, width in (('goal', d.get('goal'), 500), ('problem', d.get('problem'), 300), ('next', d.get('next_step'), 0), ('holds', d.get('holds'), 0)):
             if text:
                 print('%s: %s' % (name, C.clip(text, width)))
@@ -555,7 +606,10 @@ def print_worker_brief(d):
         print(d['coordination'])
     if not d['commands']:
         return
-    print('To read it:' if len(d['commands']) == 1 else 'Report back with exactly:' if it else 'Report back with exactly (event: progress; handback: when somebody must check it; done: when nobody must):')
+    if 'attention' in d or d.get('review_required'):
+        print('Record evidence only.')
+    else:
+        print('To read it:' if len(d['commands']) == 1 else 'Report back with exactly:' if it else 'Report back with exactly (event: progress; handback: when somebody must check it; done: when nobody must):')
     for c in d['commands']:
         print('  ' + c)
 

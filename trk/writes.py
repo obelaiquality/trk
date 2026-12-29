@@ -66,9 +66,15 @@ def check_finish(db, wid, actor, with_items=False):
         raise C.TrkError('open items on #%d. Read trk brief %d before moving or closing them' % (wid, wid))
 
 
-def finish(db, wid, fields, actor, session, with_items=False, expect=None, receipt=None):
-    """An explicit finish ends the writer's own lease in the same transaction."""
+def end_assignment(db, wid, actor, session):
+    """A worker's explicit finish ends that worker's lease in the same transaction."""
     from trk import claims
+    claim = claims.claim_of(db, wid)
+    if claim and claim['holder'] == actor:
+        C.update_row(db, 'claims', wid, {'ended_at': C.now_ts()}, actor, session, event=False)
+
+
+def finish(db, wid, fields, actor, session, with_items=False, expect=None, receipt=None):
     if expect is not None:
         C.check_revision(db, wid, expect, actor)
         check_finish(db, wid, actor, with_items)
@@ -77,9 +83,7 @@ def finish(db, wid, fields, actor, session, with_items=False, expect=None, recei
     if change or not with_items:
         C.update_row(db, 'workstreams', wid, fields, actor, session, receipt=receipt)
     if change:
-        claim = claims.claim_of(db, wid)
-        if claim and claim['holder'] == actor:
-            C.update_row(db, 'claims', wid, {'ended_at': C.now_ts()}, actor, session, event=False)
+        end_assignment(db, wid, actor, session)
     return change
 
 

@@ -1,8 +1,8 @@
 """Who works on a ticket, and until when (docs/AGENT-BOARD.md). Imported only by the commands that need it.
 
-One row for each ticket, written under the write lock of the board, so one of many callers wins. A claim is a lease: each write of its
-holder renews it (`renew` in cli.py), and without a write it ends by itself. An ended lease stays in the list until somebody takes the
-ticket. git is asked before the lock and never under it: a slow disk must not stop the other agents.
+One row for each ticket, written under the write lock of the board, so one of many callers wins. A claim is a lease. Boards choose
+which activity renews it (`renew` in cli.py). An ended lease stays in the list until somebody takes the ticket.
+Git runs outside the lock so a slow disk cannot stop the other agents.
 """
 import re
 
@@ -35,10 +35,20 @@ def open_trees(db, n):
 
 
 def left_work(trees):
-    """['PATH (3 changed files)']: the worktrees of an ended lease with work that nobody has taken over. Asks git: never under the lock."""
+    """Open worktrees with unfinished work. Ask Git outside the board lock."""
     from trk import wt
     found = [(t['path'], wt.changes(t)) for t in trees]
     return ['%s (%s)' % (C.plain(p), why) for p, why in found if why]
+
+
+def inspection(db, n, who, old, checked):
+    """Return trees to read outside the lock, or the result for this exact claim and ordered set of tree rows."""
+    if old and old['holder'] == who and (old['live'] or C.config()['claim_renewal'] == 'worker'):
+        return [], []
+    trees = open_trees(db, n)
+    if checked and checked[:2] == (old, trees):
+        return [], checked[2]
+    return trees, []
 
 
 def ticket(db, n):
@@ -54,21 +64,30 @@ def ticket(db, n):
 
 def write(db, n, who, lease, old):
     """Give ticket n to who. Caller owns the transaction and has read `old`, the claim that is not ended, in it."""
+    ticket_mode = C.config()['claim_renewal'] == 'ticket'
+    mine = old is not None and old['holder'] == who
+    if lease is None:  # Repeat a ticket claim without silently changing its duration.
+        lease = old['lease_min'] if mine and ticket_mode else lease_minutes(LEASE)
     f = {'holder': who, 'lease_min': lease, 'ended_at': None,
          'until': C.time.strftime('%Y-%m-%dT%H:%M:%SZ', C.time.gmtime(C.time.time() + lease * 60))}
-    mine = old is not None and old['holder'] == who
-    if not mine:
+    # An expired ticket claimed under the same name starts a new assignment.
+    # Its event invalidates reports based on the previous worker's brief.
+    renewal = mine and (old['live'] or not ticket_mode)
+    if not renewal:
         f['claimed_at'] = C.now_ts()
     if db.execute('SELECT 1 FROM claims WHERE ws_id=?', (n,)).fetchone():
         C.update_row(db, 'claims', n, f, who, event=False)
     else:
         C.create_row(db, 'claims', dict(f, ws_id=n), who, event=False)
-    if not mine:  # to claim it again only renews it
+    if not renewal:
         C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> %s' % (old['holder'] + ' (lease ended)' if old else 'none', who))
 
 
 def grant(db, n, who, lease, old, brief):
     """Read the optional brief inside the grant. A failed read leaves no partial lease."""
+    from trk import reviews
+    if reviews.blocked(db, n):
+        raise C.TrkError(reviews.REQUIRED)
     write(db, n, who, lease, old)
     if brief is not None:
         from trk import reads
@@ -79,7 +98,7 @@ def grant(db, n, who, lease, old, brief):
 
 def claim_one(db, n, who, lease, take, brief=None):
     """-> the claim that ended and was taken over, or None."""
-    checked = None  # the ended claim whose worktrees git has read
+    checked = None
     while True:
         with C.Tx(db):
             if brief is not None and not db.execute(
@@ -87,19 +106,19 @@ def claim_one(db, n, who, lease, take, brief=None):
                 raise C.TrkError('this ticket is not available for a worker brief')
             ticket(db, n)
             old = claim_of(db, n)
-            if old and old['holder'] != who:
-                if old['live']:
-                    raise C.TrkError('%s holds #%d until %s: take another one (trk claim --next), or write to it (trk tell %d "..")'
-                                     % (old['holder'], n, C.timeline_when(old['until']), n))
-                trees = [] if take else open_trees(db, n)
-            if not old or old['holder'] == who or not trees or tuple(old) == checked:
+            if old and old['holder'] != who and old['live']:
+                raise C.TrkError('%s holds #%d until %s: take another one (trk claim --next), or write to it (trk tell %d "..")'
+                                 % (old['holder'], n, C.timeline_when(old['until']), n))
+            trees, work = ([], []) if take else inspection(db, n, who, old, checked)
+            if work:
+                reason = ('the lease of %s on #%d ended %s' % (old['holder'], n, C.timeline_when(old['until']))
+                          if old else 'nobody holds #%d' % n)
+                raise C.TrkError('%s, but its worktree has work: %s. Look at it first, then: trk claim %d --take'
+                                 % (reason, '; '.join(work), n))
+            if not trees:
                 grant(db, n, who, lease, old, brief)
                 return old if old and old['holder'] != who else None
-        work = left_work(trees)
-        if work:
-            raise C.TrkError('the lease of %s on #%d ended %s, but its worktree has work: %s. Look at it first, then: trk claim %d --take'
-                             % (old['holder'], n, C.timeline_when(old['until']), '; '.join(work), n))
-        checked = tuple(old)
+        checked = (old, trees, left_work(trees))
 
 
 # Both the read-only preview and the transaction below start from this order. Even the caller's live leases are busy.
@@ -117,14 +136,15 @@ def claim_next(db, who, lease, brief=None):
             if n is None:
                 return None, None, list(passed.values())
             old = claim_of(db, n)
-            trees = open_trees(db, n) if old and old['holder'] != who else []
-            if not trees or checked.get(n) == tuple(old):
+            trees, work = inspection(db, n, who, old, checked.get(n))
+            if work:
+                reason = 'the lease of %s ended' % old['holder'] if old else 'nobody holds it'
+                passed[n] = '#%d: %s, but %s has work' % (n, reason, '; '.join(work))
+                continue
+            if not trees:
                 grant(db, n, who, lease, old, brief)
                 return n, old if old and old['holder'] != who else None, list(passed.values())
-        work = left_work(trees)
-        if work:
-            passed[n] = '#%d: the lease of %s ended, but %s has work' % (n, old['holder'], '; '.join(work))
-        checked[n] = tuple(old)
+        checked[n] = (old, trees, left_work(trees))
 
 
 # ---------------------------------------------------------------- commands
@@ -133,7 +153,8 @@ def cmd_claim(args):
     pos, opts = C.parse(args, vals=('for', 'as'), bools=('next', 'take', 'brief', 'json'))
     if len(pos) != (0 if opts.get('next') else 1) or (pos and not C.is_id(pos[0])) or (opts.get('next') and opts.get('take')):
         raise C.UsageError(USAGE)
-    lease, who = lease_minutes(opts.get('for', LEASE)), W.known(opts.get('as'), 'a claim')
+    lease = lease_minutes(opts['for']) if 'for' in opts else None
+    who = W.known(opts.get('as'), 'a claim')
     db = C.connect()
     passed = []
     brief = {} if opts.get('brief') else None

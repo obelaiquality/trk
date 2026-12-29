@@ -98,7 +98,7 @@ If the source is already done, nobody can claim it. A named delivery preview sho
 
 The source ticket, delivery key and case-sensitive reference must match. Use a fresh key for a replacement build. Adding a verified reference under the same proof is allowed. Without confirmed references a receipt can flag old waits for review, but advances none. Repeating an identical delivery does not duplicate the receipt. Preview again after a blocker clears.
 
-A write can renew your own expired claim between preview and delivery. If the result says `claimed`, check the holder before doing anything else. Only release your own claim when finished. Refresh the preview and retry with the same proof.
+With the default setting, a write can renew your own expired claim between preview and delivery. In [ticket mode](AGENT-BOARD.md#renew-one-ticket-at-a-time), an expired claim requires an explicit claim. If the result says `claimed`, check the holder before doing anything else. Only release your own claim when finished. Refresh the preview and retry with the same proof.
 
 `on=@reviewer` requests one local inbox notice with the ticket and receipt IDs. `on=Reviewer` is a label only. Neither sends anything outside this board. Reviewers keep their own decision.
 

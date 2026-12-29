@@ -178,7 +178,10 @@ class Lease(Claiming):
 
     def test_claim_prints_what_the_agent_needs(self):
         n = self.ws('Fix the importer', next_step='Read the log')
-        self.ok('wt', 'add', str(n), self.folder('one'), '--branch', 'feat/a', '--as', 'w9')
+        folder = self.folder('one')
+        self.ok('wt', 'add', str(n), folder, '--branch', 'feat/a', '--as', 'w9')
+        self.assertIn('git cannot read it', self.bad('claim', str(n), '--as', 'w1'))
+        self.git('init', '-q', '-b', 'feat/a', folder)
         out = self.ok('claim', str(n), '--as', 'w1')
         self.assertRegex(out, r'^ok #%d is yours, w1, until \w+ \d+ \w+ [\d:]+: Fix the importer\n  next: Read the log\n  open worktree: .*/one \(feat/a, w9\)\n$' % n)
         self.assertEqual(self.left(n), 240)

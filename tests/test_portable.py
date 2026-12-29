@@ -156,6 +156,35 @@ class PortableExample(Base):
         self.ok(*args[args.index('event'):])
         self.assertEqual(self.q("select actor from events where ws_id=1 order by id desc limit 1")[0]['actor'], 'iris')
 
+    def test_portable_worker_can_recover_a_hold_without_consuming_mail(self):
+        folder = ROOT / 'skills/trk-work'
+        page = (folder / 'SKILL.md').read_text(encoding='utf-8')
+        board = (folder / 'references/board.md').read_text(encoding='utf-8')
+
+        def command(text, cmd, **ids):
+            sample = re.search(r'`trk (' + cmd + r' [^`\n]+)`', text)
+            self.assertIsNotNone(sample, cmd)
+            ids['12'] = '1'
+            return [ids.get(arg, arg) for arg in shlex.split(sample[1])]
+
+        def brief():
+            return json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))
+
+        self.ok('claim', '1', '--as', 'iris')
+        self.ok(*command(board, 'tell'))
+        self.assertNotIn('attention', brief())
+        ref = self.ok(*command(board, 'pause', e90=brief()['revision'])).split()[1]
+        self.assertIn(ref, self.ok(*command(page, 'resume')))
+        preview = command(page, 'inbox')
+        self.assertIn('--recent', preview)
+        self.assertIn(ref, self.ok(*preview))
+        self.assertIn(ref, self.ok('inbox', '--as', 'iris', '--full'))
+        self.assertEqual(brief()['attention']['refs'], [ref])
+        self.ok('event', '1', 'Counted all rows', '--actor', 'iris')
+        self.refuse('changed', *command(board, 'resolve', e91=ref, e94=ref))
+        self.ok(*command(board, 'resolve', e91=ref, e94=brief()['revision']))
+        self.assertNotIn('attention', brief())
+
     def test_portable_skill_can_check_a_missing_conversation_on_the_current_board(self):
         page = ROOT / 'skills/trk-work/SKILL.md'
         example = re.search(r'`(trk trace ID --json)`', page.read_text(encoding='utf-8'))

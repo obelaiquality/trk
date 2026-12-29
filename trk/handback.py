@@ -99,14 +99,20 @@ def fields_of(rest, *, guarded=False):
     return f
 
 
-def stays(w, claim, who):
+def stays(db, w, claim, who):
     """Why a hand-back leaves the state of the ticket alone, or None. The report itself is always kept."""
+    from trk import reads
     if w['status'] in ('done', 'closed'):
         return 'the ticket is %s' % w['status']
     if w['parked'] or w['status'] == 'parked':
         return 'the ticket is parked'
     if claim and claim['live'] and claim['holder'] != who:
         return '%s holds the ticket until %s' % (claim['holder'], C.timeline_when(claim['until']))
+    if reads.needs_reclaim(claim):
+        return 'the claim expired'
+    reason = reads.review_stop(db, w['id'])
+    if reason:
+        return reason
     if w['stage'] in ('decision', 'playtest'):
         return 'a review is pending'
     return None
@@ -136,7 +142,7 @@ def do_handback(db, n, f, who, session, *, guarded=False):
     if w is None:
         raise C.TrkError('workstream %d not found' % n)
     claim = claim_of(db, n)
-    why = stays(w, claim, who)
+    why = stays(db, w, claim, who)
     if not why and w['status'] == 'waiting' and w['stage'] == 'integration':
         # The report may have been composed before another worker registered
         # the release. Keep its evidence without replacing the dependency.

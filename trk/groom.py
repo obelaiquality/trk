@@ -46,8 +46,12 @@ def candidates(db, now, settings):
     actor = C.default_actor()
     rows = {r['id']: dict(r, title=line(r['title']), item_id=None, score=None, hours=None, cost_usd=None)
             for r in db.execute(claims.FREE_SQL, (now,))}
-    expired = db.execute('SELECT ws_id FROM claims WHERE ended_at IS NULL AND until<=? AND holder<>?', (now, actor))
-    trees = {r[0]: claims.open_trees(db, r[0]) for r in expired if r[0] in rows}
+    # Released and never-claimed tickets can still have open worktrees.
+    inspect = db.execute("""SELECT ws_id FROM claims WHERE ended_at IS NULL AND until<=? AND (holder<>? OR ?)
+                            UNION SELECT ws_id FROM worktrees WHERE state='open'
+                              AND ws_id NOT IN (SELECT ws_id FROM claims WHERE ended_at IS NULL)""",
+                         (now, actor, C.config()['claim_renewal'] == 'ticket'))
+    trees = {r[0]: claims.open_trees(db, r[0]) for r in inspect if r[0] in rows}
     questions = []
     sql = """SELECT i.*, w.category, w.outcome, w.next_step, count(s.session_id) sessions,
                     count(s.cost_usd) priced, sum(s.cost_usd) cost
