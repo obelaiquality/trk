@@ -3932,16 +3932,20 @@ def cmd_set(args, receipt=None):
             check_revision(db, destination, opts['if-destination'], actor)
         else:
             check_revision(db, rid, expect, actor)
+        finishing = False
         if expect is not None and t == 'workstreams' and (f.get('status') in ('done', 'closed') or f.get('stage') == 'verified'):
             from trk import writes
             if not writes.ended(db, rid):
                 writes.check_finish(db, rid, actor)
+                finishing = True
         if receipt and not receipt.visible(db):
             receipt = None
         if add:
             writes.append(db, t, rid, f, add, actor, session, receipt=receipt)
         else:
             update_row(db, t, rid, f, actor, session, receipt=receipt)
+        if finishing:
+            writes.end_assignment(db, rid, actor, session)
     print('ok')
     warn_closed(t, rid, f)
     if t == 'workstreams' and ('status' in f or 'stage' in f):

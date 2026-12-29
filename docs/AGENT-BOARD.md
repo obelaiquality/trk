@@ -142,6 +142,8 @@ Use `trk tell 12 "The format is decided"` for a ticket or `trk tell @importer "Y
 
 ### Pause a ticket for review
 
+A guarded finish with `set --if-event` releases your assignment on that ticket in the same transaction. This includes `stage=verified`, `status=done` and `status=closed`. A plain administrative `set` preserves the existing lease.
+
 A reviewer can pause a visible open ticket without taking the holder's claim. Read the current `revision` first. Replace the example IDs with the ones on your board.
 
 ```sh

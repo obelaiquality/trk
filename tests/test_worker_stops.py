@@ -6,6 +6,20 @@ from trk import cli as C
 
 
 class WorkerStops(Claiming):
+    def test_a_guarded_finish_releases_only_its_own_assignment(self):
+        other = self.ws()
+        self.claim(other, 'iris')
+        for end in ('stage=verified', 'status=done', 'status=closed'):
+            with self.subTest(change=end):
+                n = self.ws(outcome='All samples match')
+                self.claim(n, 'iris')
+                self.ok('set', str(n), end, 'status_reason=confirmed', '--actor', 'iris',
+                        '--if-event', C.row_revision(self.d, n))
+                self.assertIsNotNone(self.row(n)['ended_at'])
+                self.assertIsNone(self.row(other)['ended_at'])
+                self.ok('set', str(n), 'status=in_progress', '--actor', 'next')
+                self.assertEqual(self.claim(n, 'next')['holder'], 'next')
+
     def test_verified_stage_respects_each_guarded_finish_check(self):
         for obstacle in ('decision', 'item', 'mail'):
             with self.subTest(obstacle=obstacle):
