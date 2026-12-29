@@ -552,8 +552,7 @@ def notes_me(db=None):
         if own:
             if not os.path.exists(db_path()):
                 return None
-            import urllib.parse
-            db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=3)
+            db, _ = _reader(db_path(), 3)
         r = db.execute("SELECT body FROM notes WHERE key='me'").fetchone()
     except sqlite3.Error:
         return None
@@ -1122,12 +1121,45 @@ def command_handles():
             _handles.reset(token)
 
 
+def _reader(path, timeout):
+    """Return a read-only connection and the schema version from its first page read."""
+    import urllib.parse
+    uri = 'file:%s?mode=' % urllib.parse.quote(os.fspath(path))
+
+    def open_ro():
+        return sqlite3.connect(uri + 'ro', uri=True, timeout=timeout)
+
+    def read(db):
+        try:
+            return db, db.execute('PRAGMA user_version').fetchone()[0]
+        except BaseException:
+            db.close()
+            raise
+
+    db = open_ro()
+    try:
+        return read(db)
+    except sqlite3.OperationalError as error:
+        # P1741: some system builds cannot recreate absent WAL side files
+        # on a read-only connection after a different writer shut down.
+        if str(error) != 'unable to open database file' or not os.path.isfile(path):
+            raise
+        if all(os.path.exists(os.fspath(path) + ext) for ext in ('-wal', '-shm')):
+            return read(open_ro())  # another opener may have got there first
+        # Let SQLite initialise its own shared state. Never create a board,
+        # change journal mode or ignore a concurrent writer's WAL.
+        with contextlib.closing(sqlite3.connect(uri + 'rw', uri=True, timeout=timeout)) as first:
+            first.execute('PRAGMA query_only=ON')
+            if first.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+                raise
+            return read(open_ro())
+
+
 def connect(create=False, *, readonly=False):
     if not create and not os.path.exists(db_path()):
         raise TrkError('no database at %s; run: trk init (or: trk demo)' % db_path())
     if readonly:
-        import urllib.parse
-        db = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db_path()), uri=True, timeout=BUSY_S)
+        db, version = _reader(db_path(), BUSY_S)
     else:
         db = sqlite3.connect(db_path(), isolation_level=None, timeout=BUSY_S)
     try:
@@ -1135,10 +1167,12 @@ def connect(create=False, *, readonly=False):
             with say_busy():
                 db.executescript('PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA foreign_keys=ON;'
                                  'PRAGMA busy_timeout=%d;PRAGMA temp_store=MEMORY;' % int(BUSY_S * 1000))
+            if not create:
+                version = db.execute('PRAGMA user_version').fetchone()[0]
         db.row_factory = sqlite3.Row
         from trk import reviews
         db.create_function('trk_review_area', 1, reviews.protected)
-        if not create and db.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+        if not create and version < SCHEMA_VERSION:
             raise TrkError('schema is old; run: trk init')
     except BaseException:
         db.close()
@@ -2969,9 +3003,8 @@ def doctor_report(today_s=None):
     last_tick, tick_read = None, False
     if exists:
         try:
-            db = sqlite3.connect('file:%s?mode=ro' % path.replace('?', '%3f').replace('#', '%23'), uri=True, timeout=1)
+            db, ver = _reader(path, 1)
             try:
-                ver = db.execute('PRAGMA user_version').fetchone()[0]
                 add('schema', ver == SCHEMA_VERSION, 'v%d%s' % (ver, ' (current)' if ver == SCHEMA_VERSION else ', trk expects v%d: run trk init' % SCHEMA_VERSION))
                 if ver >= 5:
                     last = db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions '
