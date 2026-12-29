@@ -20,8 +20,10 @@ HELP = {
              ['--brief: at most six short lines each. Read many rows in one call: trk show 5 6 7 --brief',
               '--fields next_step,status prints only these, whole. Also: open_items, blocked_by, last_event.',
               'A cut text ends with [+N: --full]. For one item: trk brief item:<id>']),
-    'brief': ('what a worker needs to start on a row or an item', ['trk brief <id|item:id> [--as NAME] [--json]'],
+    'brief': ('what a worker needs to start on a row or an item', ['trk brief <id|item:id> [--as NAME] [--json]',
+               'trk brief <id> --context [--as NAME] [--json]'],
               ['Goal, next step, what holds it, a few facts of its part, the last notes, and the commands that write to this board.',
+               '--context adds the current decision and up to three open commitments. Keep the worker brief out of blind tests.',
                'Paste it into the prompt of the worker. trk work item:N --brief is the same in one short line.']),
     'wait': ('register a delivery wait and the step after it', [
         'trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]',

@@ -307,7 +307,30 @@ def host_view(wid):
     return None
 
 
-def brief_data(db, wid, item_id=None, reader=None):
+def worker_context(db, wid, decision):
+    """Only an explicit read gets the actual words. Do not clip off a condition."""
+    def entry(row, kind, keys, required, limit):
+        src = '%s:%d' % (kind, row['id'])
+        values = {k: row[k] for k in keys if row[k]}
+        if not all(C.safe(row[k]).strip() for k in required) or sum(len(str(v)) for v in values.values()) > limit:
+            return dict(src=src, omitted='Missing or long text. Check the original with the owner before acting.')
+        return dict(src=src, **values)
+
+    result = {}
+    if decision:
+        result['decision'] = entry(decision, 'decision', ('question', 'quote', 'decided_by', 'decided_on'),
+                                   ('question', 'quote'), 1200)
+    rows = list(db.execute("SELECT id,who,what,to_whom,by_date FROM commitments WHERE ws_id=? AND status='open' "
+                           "ORDER BY by_date IS NULL, by_date, id LIMIT 4", (wid,)))
+    if rows:
+        result['commitments'] = [entry(r, 'commitment', ('who', 'what', 'to_whom', 'by_date'), ('what',), 480)
+                                 for r in rows[:3]]
+    if len(rows) > 3:
+        result['more_commitments'] = True
+    return result
+
+
+def brief_data(db, wid, item_id=None, reader=None, *, context=False):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
     it = dict(db.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()) if item_id is not None else None
@@ -327,9 +350,9 @@ def brief_data(db, wid, item_id=None, reader=None):
     if w and not ended and not private:
         from trk import decisions, learning, wait_review
         from itertools import islice
-        decision = decisions.unapplied(db, wid) if not it else None
-        if decision:
-            d['unapplied_decision'] = decision
+        decision = decisions.current(db, wid) if not it else None
+        if decision and not decisions.used(db, decision):
+            d['unapplied_decision'] = decision['id']
         hint = verification(db, w) if not it else None
         if hint:
             d['verification'] = hint
@@ -371,6 +394,10 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['more'].append('%s lesson summary f%d' % (run, lesson['fact']))
     d['search_facts'] = '%s facts "<word>"' % run
     claim = d.get('claim')
+    if context:
+        if it or not w or d['left_out'] or (claim and claim['live'] and reader != claim['holder']):
+            raise C.TrkError('Context is only available on an active shared ticket without another worker’s claim.')
+        d['context'] = worker_context(db, wid, decision)
     if private:
         d['commands'] = []
     elif ended:
@@ -381,6 +408,9 @@ def brief_data(db, wid, item_id=None, reader=None):
     else:
         # A copied command must stop if a worker takes the ticket after this read.
         if claim and claim['live'] and reader == claim['holder'] and not it:
+            if not context and (decision or db.execute(
+                    "SELECT 1 FROM commitments WHERE ws_id=? AND status='open' LIMIT 1", (wid,)).fetchone()):
+                d['more'].append('%s brief %d --context --as %s' % (run, wid, reader))
             view = host_view(wid)
             if view:
                 d['more'].append(view)
@@ -391,7 +421,7 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>" --if-event %s%s' % (
                 run, wid, fact, d['revision'], ' --as ' + reader if reader else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
-        if d.get('unapplied_decision'):
+        if d.get('unapplied_decision') and not d.get('context', {}).get('decision', {}).get('omitted'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
                                  (run, target, d['unapplied_decision'], d['revision']) + actor)
         if not it:
@@ -399,6 +429,18 @@ def brief_data(db, wid, item_id=None, reader=None):
                                  (run, wid, reader or 'YOUR-NAME') + ' --if-event ' + d['revision'])
         d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + guard)
     return d
+
+
+def print_context(context):
+    if not context:
+        print('No current answer or open commitment on this ticket.')
+    for row in ([context['decision']] if 'decision' in context else []) + context.get('commitments', []):
+        print('  ' + row['src'])
+        for name, value in row.items():
+            if name != 'src':
+                print('    %s  %s' % (name.replace('_', ' '), C.safe(value)))
+    if context.get('more_commitments'):
+        print('  More commitments are open. Review the remaining promises with the owner.')
 
 
 def print_worker_brief(d):
@@ -419,6 +461,8 @@ def print_worker_brief(d):
         if d.get('claim'):
             c = d['claim']
             print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        if 'context' in d:
+            print_context(d['context'])
         if d.get('verification'):
             v = d['verification']
             count = '%d unlinked' % v['unlinked'] if v['unlinked'] else '%d unsettled' % v['unsettled']
@@ -485,10 +529,10 @@ def print_worker_brief(d):
 def cmd_brief(args):
     """`trk brief N` or `trk brief item:N`: everything a worker needs to start, and the commands that write to this board and no other."""
     from trk import who
-    pos, opts = C.parse(args, vals=('as',), bools=('json',))
+    pos, opts = C.parse(args, vals=('as',), bools=('json', 'context'))
     t, rid = C.target(pos[0].lstrip('#')) if len(pos) == 1 else (None, None)
-    if t not in ('workstreams', 'items'):
-        raise C.UsageError('usage: trk brief <id|item:id> [--as NAME] [--json]')
+    if t not in ('workstreams', 'items') or (t == 'items' and opts.get('context')):
+        raise C.UsageError('usage: trk brief <id [--context]|item:id> [--as NAME] [--json]')
     name, known = who.whoami(opts.get('as'))
     # An anonymous reader must not get the lead's inbox. Never put unchecked TRK_ACTOR text in a command.
     reader = name if known and who.NAME.fullmatch(name) else None
@@ -503,7 +547,7 @@ def cmd_brief(args):
             if it['status'] in ('done', 'dropped'):
                 raise C.TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (rid, it['status'], rid))
             wid, item_id = it['ws_id'], rid
-        d = brief_data(db, wid, item_id, reader)
+        d = brief_data(db, wid, item_id, reader, context=opts.get('context'))
     finally:
         db.close()
     return C.jprint(d) if opts.get('json') else print_worker_brief(d)

@@ -25,14 +25,20 @@ def used(db, d):
     return any(kind == 'decision_used' or (owner and str(actor).lower() == owner) for actor, kind in rows)
 
 
-def unapplied(db, wid):
+def current(db, wid):
     d = db.execute(
-        "SELECT d.id,d.ws_id,d.status,d.question,d.decided_on,w.owner FROM decisions d "
+        "SELECT d.id,d.ws_id,d.status,d.question,d.decided_on,d.decided_by,d.quote,w.owner FROM decisions d "
         "JOIN workstreams w ON w.id=d.ws_id WHERE d.ws_id=? AND " + C.SHARE_SQL +
         " AND NOT " + C.HIDDEN_SQL + " AND NOT EXISTS "
         "(SELECT 1 FROM decisions WHERE ws_id=w.id AND status='open') ORDER BY d.id DESC LIMIT 1",
         (wid,)).fetchone()
-    if d and d['status'] == 'decided' and not used(db, d):
+    if d and d['status'] == 'decided':
+        return d
+
+
+def unapplied(db, wid):
+    d = current(db, wid)
+    if d and not used(db, d):
         return d['id']
 
 
