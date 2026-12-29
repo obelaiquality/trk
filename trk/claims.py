@@ -102,15 +102,18 @@ def claim_one(db, n, who, lease, take, brief=None):
         checked = tuple(old)
 
 
+# Both the read-only preview and the transaction below start from this order. Even the caller's live leases are busy.
+FREE_SQL = ('SELECT id, title, priority, queue_rank, target_date FROM (%s) WHERE hold IS NULL '
+            'AND id IN (SELECT w.id FROM workstreams w WHERE %s) AND id NOT IN '
+            '(SELECT ws_id FROM claims WHERE %s) ORDER BY %s' % (C.BACKLOG_SQL, C.SHARE_SQL, LIVE, C.QUEUE_ORDER_SQL))
+
+
 def claim_next(db, who, lease, brief=None):
     """The first ready ticket that nobody holds. -> (ticket id or None, the ended claim that was taken over, [what was passed over])."""
     checked, passed = {}, {}
-    sql = ('SELECT id FROM (%s) WHERE hold IS NULL AND id IN (SELECT w.id FROM workstreams w WHERE %s) '
-           'AND id NOT IN (SELECT ws_id FROM claims WHERE %s) ORDER BY %s' %
-           (C.BACKLOG_SQL, C.SHARE_SQL, LIVE, C.QUEUE_ORDER_SQL))
     while True:
         with C.Tx(db):
-            n = next((r[0] for r in db.execute(sql, (C.now_ts(),)) if r[0] not in passed), None)
+            n = next((r['id'] for r in db.execute(FREE_SQL, (C.now_ts(),)) if r['id'] not in passed), None)
             if n is None:
                 return None, None, list(passed.values())
             old = claim_of(db, n)

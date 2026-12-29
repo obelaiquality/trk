@@ -32,6 +32,38 @@ Items are ranked by score. Below the hurdle (default 1.0), or with no positive r
 
 `trk roa` prints the list and `13.8 of 20 h used`; `trk roa --json` gives the same as data. The Portfolio view in the sidebar shows it as a table with one bar and the dashed budget line.
 
+## Compare the next two choices
+
+Run `trk groom --suggest` before you change a queue. Add `--json` for an agent. This reads one board snapshot. It never moves a ticket, starts a worker or approves a cost.
+
+- **First** follows `trk claim --next`. It skips holds, restricted rows and all active claims. Your own active work can still appear in `trk q ready`. An expired claim with unfinished work stays with its holder.
+- **Alternative** compares only tickets in the same priority band. A P1, an explicit rank or a deadline takes precedence. At most one open to-do, review or follow-up counts per ticket. Only its highest current return counts. The alternative must clear the configured hurdle and beat the first estimate. Ties keep the queue order.
+- **Unknown** counts free tickets without a usable delivery estimate. Check items last edited more than seven days ago and estimates that have run out. An edit date alone cannot verify the estimate. Without comparable evidence, keep the order.
+
+Use the existing score fields on a few real contenders. Name the failure in the item and the user outcome on its parent. Keep evidence in `source_link`. The preview reports whether a link exists. It does not print the link or verify it. Include the review in your hours. The score uses the full estimate and accepted `trk learn` factors. Remaining hours appear only if you recorded `actual_hours`.
+
+Two items without session records can be compared on time alone. A missing cost stays unknown. An item with an unpriced session gets no score. Compare priced items only with other priced items. Recorded charges are historical. Check remaining costs, scarce equipment and review time separately. If they reverse the choice, keep the queue.
+
+## Reserve one research question
+
+Give an open item an explicit `effort="research: ..."` stopping rule. Use its title for the question, the parent's outcome for the decision and its next step for the cheapest test. Set `roa_hours` to the time limit. A score is optional. If you estimate the chance, estimate the chance of settling the decision. A result against the idea can save a full build.
+
+For example, on a sample board where ticket 12 owns the experiment, run
+
+```sh
+trk set 12 outcome="Decide whether to build a new rig" next_step="Compare two still poses at play size"
+trk add item 12 "Can the existing rig show a warning?" roa_hours=0.5 "effort=research: Keep the rig if both poses read. Stop after one pair."
+trk groom --suggest --spare-hours 0.5 --json
+```
+
+Only give spare hours when a worker **and** the required equipment are free for independent work. This time is separate from the weekly budget. Without it, the oldest bounded question stays visible as deferred. With it, the oldest fitting question on a separate ticket gets first consideration. Age counts days since item creation. The deferred count covers distinct tickets. No percentage or quota applies.
+
+The JSON keys are `first`, `alternative`, `research`, `reason`, `unknown` and `research_deferred`. A missing choice is `null`. Each choice has a ticket `id` and an `item_id` when available. The research state is `consider` or `deferred`.
+
+An experiment missing its decision, test, stopping rule or time limit stays in the deferred count. When no bounded question is available, the preview names the oldest incomplete one and what it lacks.
+
+Use `trk groom ID ...` only for a deliberate change. Recheck availability with `trk claim --next --brief --as worker` for the next free ticket. Read the returned ID. Another worker can have taken your first choice.
+
 ## Settings
 
 Three keys in `trk.config.json`, all positive numbers: `roa_hour_value` (default 100), `roa_budget_hours` (default 20), `roa_hurdle` (default 1.0).

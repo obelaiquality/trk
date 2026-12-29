@@ -4887,6 +4887,9 @@ def cmd_sweep(args):
 
 def cmd_groom(args):
     """Move the given live rows to the front of their priority bands in one transaction."""
+    if '--suggest' in args:
+        from trk import groom
+        return groom.preview(args)
     pos, opts = parse(args, vals=('actor', 'session'))
     if not pos or any(not (v.isascii() and v.isdigit() and 0 < len(v) <= 19) for v in pos):
         raise UsageError('usage: trk groom ID [ID ...]')
