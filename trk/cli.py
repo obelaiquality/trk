@@ -1839,7 +1839,21 @@ FROM workstreams w WHERE NOT %s""" % (OPEN_DEP_SQL, HIDDEN_SQL)
 BACKLOG_ORDER_SQL = "hold IS NOT NULL, " + QUEUE_ORDER_SQL
 
 
+def register_queue(db):
+    """Views and sweep reports also accept plain SQLite connections from embedders."""
+    # Replacing a function would invalidate other cursors on the same connection.
+    try:
+        db.execute('SELECT trk_review_area(NULL)').fetchone()
+    except sqlite3.OperationalError as exc:
+        if 'no such function: trk_review_area' not in str(exc):
+            raise
+        from trk import reviews
+        db.create_function('trk_review_area', 1, reviews.protected)
+
+
 def views(db=None):
+    if db:
+        register_queue(db)
     cut = add_workdays(2)
     stale_cut = add_days(-3)
     stale_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3 * 86400))
@@ -4825,6 +4839,7 @@ def cmd_spec(args):
 def sweep_report(db):
     """P648. Only ids in the report. No file reads or global backlog mutations."""
     from trk import wait_review
+    register_queue(db)
     live = SHARE_SQL + " AND w.status NOT IN ('done','closed')"
     rules = {
         'missing_next_step': ("status='in_progress' and trim(coalesce(next_step,''))=''", ()),

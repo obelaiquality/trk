@@ -98,6 +98,16 @@ class ReviewedStart(Board):
         self.assertIn('review', self.bad('set', str(ordinary), 'plan_area=trial'))
         self.ok('set', str(stale), 'status=waiting', 'waiting_on=review')
 
+    def test_raw_readers_can_reuse_the_queue_with_unfinished_queries(self):
+        self.policy()
+        unreviewed = self.ws('Unreviewed', plan_area='trial')
+        ordinary = self.ws('Normal')
+        self.assertEqual([r['id'] for r in C.run_view(self.d, 'ready')], [ordinary])
+        pending = self.d.execute('SELECT id FROM workstreams ORDER BY id')
+        self.assertEqual([r['id'] for r in C.run_view(self.d, 'ready')], [ordinary])
+        C.sweep_report(self.d)
+        self.assertEqual([r[0] for r in pending], [self.w, unreviewed, ordinary])
+
     def test_starts_respect_other_holds_and_never_consume_feedback(self):
         self.policy()
         self.ins('decisions', ws_id=self.w, question='Which scope?')
