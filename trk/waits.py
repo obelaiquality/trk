@@ -13,13 +13,16 @@ from trk.wait_review import decode, key
 
 WAIT = 'usage: trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]'
 REAFFIRM = 'usage: trk wait ID source=ID key=".." ref=REV --reaffirm eBINDING --if-event eID [--as NAME] [--json]'
+REPLACE = ('usage: trk wait ID source=ID key=".." ref=REV [next=".."] --replace eBINDING --if-event eTARGET '
+           '--if-source eOLD [--if-destination eNEW] [--as NAME] [--json]')
 DELIVER = 'usage: trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'
 REF = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,127}')
 EVENT = re.compile(r'e[0-9]{1,19}')
 
 
 def inputs(args, usage, names):
-    pos, opts = C.parse(args, vals=('as', 'if-event', 'bindings' if usage == DELIVER else 'reaffirm'),
+    extra = ('bindings',) if usage == DELIVER else ('reaffirm', 'replace', 'if-source', 'if-destination')
+    pos, opts = C.parse(args, vals=('as', 'if-event', *extra),
                         bools=('json', 'apply') if usage == DELIVER else ('json',))
     if not pos or not number(pos[0]):
         raise C.UsageError(usage)
@@ -119,16 +122,21 @@ def register(db, n, f, actor):
     check_undelivered(db, source, name, f['ref'])
     if w['status'] != 'in_progress' or w['waiting_on'] or w['waiting_reason']:
         raise C.TrkError('only active work without an existing hold can register a delivery wait')
+    return _set_wait(db, n, source, f, actor)
+
+
+def _set_wait(db, n, source, f, actor):
     C.update_row(db, 'workstreams', n, {
         'stage': 'integration', 'waiting_on': f['key'], 'waiting_reason': 'Awaiting receipt',
         'status_text': 'Awaiting delivery from #%d' % source, 'next_step': f['next'],
     }, actor)
-    plan = dict(source=source, key=name, ref=f['ref'], then=f['then'], on=f.get('on'), stamp=stamp(claims.ticket(db, n)))
+    plan = dict(source=source, key=key(f['key']), ref=f['ref'], then=f['then'], on=f.get('on'), stamp=stamp(claims.ticket(db, n)))
     return bind(db, n, plan, actor)
 
 
-def reaffirm(db, n, f, actor, binding, expect):
-    """Rebind only the reviewed plan. Never expose active work between two writes."""
+def revise(db, n, f, actor, opts):
+    """Keep the existing hold until every reviewed revision and both receipts agree."""
+    binding = opts.get('replace') or opts['reaffirm']
     source, name = int(f['source']), key(f['key'])
     w, plan = next(registrations(db, n), (None, None))
     if not w or n == source or source_row(db, source)['status'] == 'done':
@@ -136,10 +144,27 @@ def reaffirm(db, n, f, actor, binding, expect):
     claim = claims.claim_of(db, n)
     reviewer = claim['holder'] if claim and claim['live'] else w['registrant']
     if actor != reviewer:
-        raise C.TrkError('only the current holder or, without a live claim, the last registrant can reaffirm')
-    C.check_revision(db, n, expect, actor)
-    if (binding != C.event_ref(w['binding']) or plan['source'] != source or plan['key'] != name
-            or plan['ref'] != f['ref'] or key(w['waiting_on']) != name or hold(db, n, actor)):
+        raise C.TrkError('only the current holder or, without a live claim, the last registrant can revise this wait')
+    C.check_revision(db, n, opts['if-event'], actor)
+    if binding != C.event_ref(w['binding']) or key(w['waiting_on']) != plan['key'] or hold(db, n, actor):
+        raise C.TrkError('check the registration, source, reference and holds before revising the wait')
+    same = (source, name, f['ref']) == (plan['source'], plan['key'], plan['ref'])
+    if 'replace' in opts:
+        old = plan['source']
+        if (source != old) != ('if-destination' in opts):
+            raise C.UsageError(REPLACE)
+        if same or stamp(w) != plan.get('stamp'):
+            raise C.TrkError('replace only a different delivery with the original instructions intact')
+        source_row(db, old)
+        C.check_revision(db, old, opts['if-source'], actor)
+        if old != source:
+            C.check_revision(db, source, opts['if-destination'], actor)
+        check_undelivered(db, old, plan['key'], plan['ref'])
+        check_undelivered(db, source, name, f['ref'])
+        # The review destination and stage are independent of which build carries the work.
+        replacement = dict(f, then=plan['then'], on=plan.get('on'), next=f.get('next', w['next_step']))
+        return _set_wait(db, n, source, replacement, actor)
+    if not same:
         raise C.TrkError('check the registration, source, reference and holds before reaffirming')
     check_undelivered(db, source, name, f['ref'])
     if stamp(w) != plan.get('stamp') or not changed(db, w, plan):
@@ -157,19 +182,26 @@ def check_plan(f):
 
 def cmd_wait(args):
     n, f, opts = inputs(args, WAIT, 'source key ref then on next')
-    binding, expect = opts.get('reaffirm'), opts.get('if-event')
-    if binding is None:
+    replacing = 'replace' in opts
+    if (replacing and 'reaffirm' in opts) or (not replacing and ('if-source' in opts or 'if-destination' in opts)):
+        raise C.UsageError(REPLACE)
+    if replacing or 'reaffirm' in opts:
+        guards = ['replace', 'if-source'] if replacing else ['reaffirm']
+        if 'if-destination' in opts:
+            guards.append('if-destination')
+        if (set(f) - ({'next'} if replacing else set()) != {'source', 'key', 'ref'}
+                or not number(f['source']) or not REF.fullmatch(f['ref'])
+                or not all(EVENT.fullmatch(opts.get(k, '')) for k in ['if-event', *guards])):
+            raise C.UsageError(REPLACE if replacing else REAFFIRM)
+    else:
         check_plan(f)
-    elif (set(f) != {'source', 'key', 'ref'} or not number(f['source']) or not REF.fullmatch(f['ref'])
-          or not EVENT.fullmatch(binding) or not EVENT.fullmatch(expect or '')):
-        raise C.UsageError(REAFFIRM)
     actor = W.known(opts.get('as'), 'wait')
     with closing(C.connect()) as db, C.board_change(db):
-        if binding is None:
-            C.check_revision(db, n, expect, actor)
-            out = register(db, n, f, actor)
+        if replacing or 'reaffirm' in opts:
+            out = revise(db, n, f, actor, opts)
         else:
-            out = reaffirm(db, n, f, actor, binding, expect)
+            C.check_revision(db, n, opts.get('if-event'), actor)
+            out = register(db, n, f, actor)
     if opts.get('json'):
         return C.jprint(out)
     print('%s #%d waits for %s from #%d, then %s' % (out['event'], n, f['key'], out['source'], out['then']))

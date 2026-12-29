@@ -25,11 +25,16 @@ HELP = {
               ['Goal, next step, what holds it, a few facts of its part, the last notes, and the commands that write to this board.',
                '--context adds the current decision and up to three open commitments. Keep the worker brief out of blind tests.',
                'Paste it into the prompt of the worker. trk work item:N --brief is the same in one short line.']),
-    'wait': ('register a delivery wait and the step after it', [
+    'wait': ('register or revise a delivery wait', [
         'trk wait ID source=ID key=".." ref=REV then=ready|playtest|decision [on=NAME] next=".." [--if-event eID] [--as NAME] [--json]',
-        'trk wait ID source=ID key=".." ref=REV --reaffirm eBINDING --if-event eID [--as NAME] [--json]'],
+        'trk wait ID source=ID key=".." ref=REV --reaffirm eBINDING --if-event eID [--as NAME] [--json]',
+        'trk wait ID source=ID key=".." ref=REV [next=".."] --replace eBINDING --if-event eTARGET '
+        '--if-source eOLD [--if-destination eNEW] [--as NAME] [--json]'],
         ['Give the exact revision. Use on=NAME for a review or decision or on=@NAME for a local inbox notice.',
-         'Use --reaffirm only after review of a changed wait with the same plan and no receipt. See docs/BOARD-SWEEP.md.']),
+         'If either delivery has a matching receipt, inspect its proof before proceeding.',
+         'Use --reaffirm after a note if the plan still applies. Use --replace for a different delivery.',
+         'Give the original source revision with --if-source. Add --if-destination only when the source changes.',
+         'Both keep the hold, review stage and reviewer. See docs/BOARD-SWEEP.md.']),
     'deliver': ('preview delivery or record proof and advance matching waits', [
         'trk deliver SOURCE key=".." [proof=".."] [refs=REV,REV] [--if-event eID] [--bindings eID,eID|none] [--apply] [--as NAME] [--json]'],
         ['Only --apply with proof writes. Confirm exact references. A delivery never closes work or decides for someone.']),

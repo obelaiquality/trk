@@ -108,7 +108,7 @@ An integration with its own start checks can set `TRK_MANUAL_READY_AREAS` to a c
 
 Create a ticket in a reserved area with `status=waiting`. Start it with the integration's reviewed update. A bulk import can add evidence or edit a note. If it tries to start reserved work or remove a reserved area, TRK rolls back the batch. Use a separate reviewed update for an area change.
 
-Registration accepts active, unblocked work. To replace an existing hold, first review it with its owner. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends. Read the latest brief before correcting a changed ticket. A matching name alone never rewrites an old wait.
+Register a first wait on active, unblocked work. For an existing wait, [review the registration](#review-a-changed-wait) with its owner. Keep the hold in place. Applying a receipt checks for intervening edits, live claims, worktrees, dependencies, decisions and approvals inside the write transaction. Any new note or change to the target invalidates the instruction, even if the old values are restored. Claim and release events alone allow a retry once the claim ends.
 
 If every reviewed ticket acquires a claim while you check the release, you can still record its verified contents. Use `--bindings none` with the preview's `--if-event eID`, verified `refs=` and proof. This moves zero tickets even if the claims end during the check. Their briefs show the held receipt. Preview again after the holders finish.
 
@@ -116,20 +116,34 @@ A late handback stays in the timeline. It cannot replace a registered release wa
 
 ### Review a changed wait
 
-Keep the ticket in integration during review. Only the live claim holder can reaffirm the wait. If nobody holds the ticket, the worker who registered the current wait can reaffirm it. Use your own name in place of `iris`.
+Keep the ticket in integration. Never clear the hold with `set` before changing the registration. Only the current claim holder can revise it. If nobody holds the ticket, the last registrant can revise it. Use your own name in place of `iris`.
 
 1. Read `trk brief 42 --as iris --json` and `trk show 42 --json`. Check the edits, `waiting_on` and `waiting_reason`. If `claim.live` is true, check `claim.holder`. Stop if another worker holds the ticket or if a different wait, decision, approval, dependency or open worktree needs attention.
 2. Preview `trk deliver 81 key="Candidate 8" refs=asset-73 --json` without `--apply`. If `receipt` has an event ID, stop. Inspect its proof in `trk timeline 81 --json` and review the next action with the owner. Do not register a delivered revision again.
-3. If `receipt` is null, match the ticket, binding and reference in `pending` to the registration in `trk timeline 42 --json`. Check the source, key, next step, stage and reviewer. Confirm with the owner that the same plan still applies. Stop on a mismatch, an ended source or a text-only hold. Review those cases manually.
+3. Match the `binding` for #42 in the brief to the registration in `trk timeline 42 --json`. Review the source, key, reference, next step, stage and reviewer. If the instructions changed, the source ended or the hold has no registration, stop and consult the owner.
 
-For a `ticket changed` notice after a note, use the reviewed `binding` for `e91` and the target brief's current `revision` for `e92`.
+**Same delivery.** After a note triggers `ticket changed`, use `--reaffirm` if the original plan still applies. In each example, replace `e91` with the reviewed binding and `e92` with the current `revision` of #42.
 
 ```sh
 # Stop if the release already has a receipt for this reference.
 trk wait 42 source=81 key="Candidate 8" ref=asset-73 --reaffirm e91 --if-event e92 --as iris
 ```
 
-This records a fresh binding without clearing the hold or changing the plan. If it fails, stop and recheck the ticket and receipt. Leave the hold in place. After success, release your own claim when finished. Preview delivery again to get the new binding.
+**Different delivery.** Use `--replace` to change the source, key or exact reference in one transaction. Preview the replacement too, for example `trk deliver 81 key="Candidate 9" refs=asset-74 --json`. If either preview shows a receipt, stop and inspect the proof on that source. Leave another worker's claim alone.
+
+Choose one example. For `--if-source e93`, use the original source's `revision` from `trk brief 81 --json`. Add `--if-destination` only when the source changes. For #82, preview the delivery on #82 and use the `revision` from `trk brief 82 --json` for `e94`.
+
+```sh
+# Same source. Keep the original next step.
+trk wait 42 source=81 key="Candidate 9" ref=asset-74 --replace e91 --if-event e92 --if-source e93 --as iris --json
+```
+
+```sh
+# Different source. Update the playtest question.
+trk wait 42 source=82 key="Candidate 9" ref=asset-74 next="Check both edges after a jump" --replace e91 --if-event e92 --if-source e93 --if-destination e94 --as iris --json
+```
+
+Both forms keep the review stage and reviewer. The player still decides. If a check fails, reread the briefs and receipts before retrying. After success, release your own claim when finished. Preview delivery again to get the new binding.
 
 ## At handoff
 
