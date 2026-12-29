@@ -6470,7 +6470,7 @@ def fill_demo(db):
     facts.demo_facts(db, [w(i) for i in range(1, 4)])
     from trk import play
     play.demo_play(db)
-    return len(ws)
+    return db.execute('SELECT count(*) FROM workstreams').fetchone()[0]
 
 
 def cmd_demo(args):
@@ -6494,11 +6494,11 @@ def cmd_demo(args):
             if not config().get('me_set') and not notes_me(db):
                 # no TRK_ME and no config "me": name the demo's "me" Alex instead of showing the OS login name
                 db.execute("INSERT OR REPLACE INTO notes(key, body, ord) VALUES('me', ?, 94)", (DEMO_ME,))
-            added = fill_demo(db)
+            total = fill_demo(db)
         tick(db)  # autopilot suggestions for the new rows (no network, no transcripts: usage-sync is never run here)
     finally:
         db.close()
-    print('ok: demo board with %d workstreams at %s (run: trk ui)' % (added, db_path()))
+    print('ok: demo board with %d workstreams at %s (run: trk ui)' % (total, db_path()))
 
 
 # ---------------------------------------------------------------- dispatch

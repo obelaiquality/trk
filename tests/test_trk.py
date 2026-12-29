@@ -108,17 +108,23 @@ class TestDemo(Base):
         self.assertEqual(code, 1)
         self.assertIn('--force', err)
         self.assertEqual(self.q('SELECT count(*) n FROM workstreams')[0]['n'], before)
-        self.assertEqual(self.run_cli('demo', '--force')[0], 0)
-        self.assertEqual(self.q('SELECT count(*) n FROM workstreams')[0]['n'], before * 2)
+        code, out, err = self.run_cli('demo', '--force')
+        self.assertEqual(code, 0, err)
+        after = self.q('SELECT count(*) n FROM workstreams')[0]['n']
+        self.assertEqual(after, before * 2)
+        self.assertIn('with %d workstreams' % after, out)
 
     def test_demo_in_a_new_dir_via_subprocess(self):
         d = tempfile.mkdtemp(prefix='trk-demo-')
         try:
             env = dict(self.env, TRK_DB=os.path.join(d, 'x.db'))
-            r = subprocess.run([sys.executable, TRK, 'demo'], env=env, capture_output=True, text=True, cwd=d)
-            self.assertEqual(r.returncode, 0, r.stderr)
+            demo = subprocess.run([sys.executable, TRK, 'demo'], env=env, capture_output=True, text=True, cwd=d)
+            self.assertEqual(demo.returncode, 0, demo.stderr)
             r = subprocess.run([sys.executable, TRK, 'ls', '--all', '--json'], env=env, capture_output=True, text=True, cwd=d)
-            self.assertGreaterEqual(len(json.loads(r.stdout)), 12)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            count = len(json.loads(r.stdout))
+            self.assertGreaterEqual(count, 12)
+            self.assertIn('with %d workstreams' % count, demo.stdout)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
