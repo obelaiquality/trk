@@ -23,6 +23,29 @@ class Access(Claiming):
         line, = [s for s in self.read(target)['commands'] if ' done ' in s]
         return shlex.split(line)[1:]
 
+    def test_worker_holds_respect_the_blocking_ticket_boundary_P1696(self):
+        for restriction, fields in [('shared', {}), ('comms', dict(comms_rules='private')),
+                                    ('parked', dict(parked=1)), ('status', dict(status='parked')),
+                                    ('class', dict(data_class='finance')), ('boundary', dict(boundary_ok=0))]:
+            with self.subTest(restriction=restriction):
+                w = self.ws('Check sample')
+                item = 'item:%d' % self.item(w, status='open')
+                blocker = self.ws('Expected colour', **fields)
+                self.ins('dependencies', ws_id=w, blocked_by_ws=blocker, blocked_by_person='Jasper',
+                         blocked_by_text='Choose amber', since='2026-12-01')
+                self.ins('dependencies', ws_id=w, blocked_by_text='Review the build')
+                detail = 'ws #%d Expected colour [%s] / Jasper / Choose amber since 2026-12-01' % (blocker, self.status(blocker))
+                self.assertIn(detail, self.ok('show', str(w), '--brief'))
+                expected = (detail if not fields else 'Restricted dependency') + '; Review the build'
+                for brief in (self.read(w), self.read(item), self.claim(w, 'worker', '--brief')):
+                    self.assertEqual(brief['holds'], expected)
+                    self.assertEqual('trk show %d --full' % w in brief['more'], not fields)
+                for args in [('brief', str(w)), ('brief', item), ('claim', str(w), '--brief')]:
+                    text = self.ok(*args, '--as', 'worker')
+                    self.assertIn('holds: ' + expected, text)
+                    if fields:
+                        self.assertNotRegex(text, r'Expected colour|Jasper|Choose amber|ws #%d\b' % blocker)
+
     def test_copied_finish_is_safe_across_a_claim_P1604(self):
         for situation in ('already claimed', 'claimed later', 'child held', 'child claimed later', 'another terminal', 'restricted'):
             with self.subTest(situation=situation):

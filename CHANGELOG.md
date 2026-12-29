@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Worker briefs show a hold without copying details of a restricted dependency. Use `trk brief N --context` to recover the current decision and open promises. The holder’s brief links there when relevant. No migration is needed.
 - Facts, short reads: `trk facts` prints the parts with their counts and how to read on, no longer every text (12,900 to 200 tokens on a board with 340 facts). `trk facts <word>` searches the facts when no part has that name: 10 lines, best first, exit 0. `--limit`, `--fields` and `--width` work with it. `trk facts --all` and `trk facts --json` are as before. Tests: `tests/test_short_reads.py`.
 - `trk show`: several ids in one call, `--brief` (at most six short lines each), `--fields a,b` and `--full`. The next step is always whole. Any other cut text says how much is missing and names `--full`, where it only had `…`. A wrong id no longer hides the others. JSON of one id is as before; more ids give a list.
 - Lists: `ls`, `q`, `log`, `timeline`, `search` and `facts` take `--limit N` (0 = all), `--fields a,b` and `--width N` (0 = whole). In text a long list stops at 30 rows (`ls` 50, `search` 10) and says what is left. JSON is unchanged unless you give a limit or fields. On a board with 180 workstreams: `q backlog` 7,400 to 1,900 tokens, `log` 10,100 to 2,000, `q backlog --json --limit 10 --fields id,title,next_step` 1,600 in place of 27,000.

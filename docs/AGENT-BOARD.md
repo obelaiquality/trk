@@ -60,6 +60,24 @@ An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a 
 - When the lease has ended, another agent can take the ticket. If its open worktree has changed files or commits of its own, `claim` names the folder and stops. Look at the work, then add `--take`. `--next` passes such a ticket over.
 - `trk q ready` leaves out the tickets that another agent holds, and those with an open question. Ask with `trk add decision N question=".."` and leave the status alone: the answer sets the ticket free.
 
+### Recover an answer before acting
+
+Use the [context view](design/CONTEXT-CARD.md) when you take over a ticket. The view uses the same rows as the board.
+
+An earlier choice or a promise can scroll past the last few notes. An active holder’s brief links to a longer read when either is available. Use the same name as in the claim.
+
+```sh
+trk brief 42 --context --as iris
+```
+
+That one read includes the usual ticket revision and commands. With `--json`, `context.decision` carries the latest decided question, answer, attribution and date where recorded. A newer reversal or any open question prevents an older answer from appearing as current. `context.commitments` lists up to three open promises by due date. `more_commitments` flags additional ones. Follow-up tasks stay in the item list. A reference such as `decision:3` or `commitment:8` identifies a row on this board.
+
+If an entry lacks its core text or exceeds the display budget, the read identifies the row and asks you to check the source. It leaves the entire entry’s text out to avoid dropping a qualification. Read the decision before using `--decision`. Record the actual change and check, never the act of reading it.
+
+This view is for active shared tickets with no other worker’s live claim. It is unavailable on individual items. Worker briefs keep the existence of a restricted dependency visible but omit its details. A local reviewer can still inspect the original board. Keep both kinds of brief away from a blind player.
+
+If a decision or a commitment moves to your ticket, read the brief again. The move changes your ticket’s revision. Use the new command. A move alone cannot establish that you applied a decision. The timeline keeps receipts for earlier answers.
+
 ### Verification in a worker brief
 
 `trk brief N` and `trk claim N --brief` show the number of unsettled references and up to three IDs. In JSON, see `verification`. A finding number such as `P123` can appear directly. For a label such as `ref:7`, use `trk show N --full` to find the actual reference. Read its source before you use `trk check`. Record the state you saw. Read the brief again after a write.

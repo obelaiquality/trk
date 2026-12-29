@@ -130,12 +130,23 @@ def state_words(w):
     return ' '.join(C.safe(x) for x in ('parked' if w['parked'] else None, w['status'], stage and '(%s)' % stage, w['priority'], w['health']) if x)
 
 
-def hold_text(w):
+def private_blockers(db, w):
+    if not w['blocked_by']:
+        return set()
+    # A linked dependency's person and free text can reveal the same details as its title.
+    shared = db.execute('SELECT w.id FROM dependencies d JOIN workstreams w ON w.id=d.blocked_by_ws '
+                        'WHERE d.ws_id=? AND ' + C.SHARE_SQL, (w['id'],))
+    return {b['blocked_by_ws'] for b in w['blocked_by'] if b['blocked_by_ws'] is not None} - {r[0] for r in shared}
+
+
+def hold_text(w, *, withheld=()):
     """Who or what the row waits for, or '' when nothing holds it."""
     out = []
     if w['waiting_on']:
         out.append(C.safe(w['waiting_on']) + (' (%s)' % C.safe(w['waiting_reason']) if w['waiting_reason'] else ''))
-    return '; '.join(out + [C.blocker_text(b) for b in w['blocked_by']])
+    for b in w['blocked_by']:
+        out.append('Restricted dependency' if b['blocked_by_ws'] in withheld else C.blocker_text(b))
+    return '; '.join(out)
 
 
 def print_brief(w):
@@ -299,7 +310,31 @@ def host_view(wid):
     return None
 
 
-def brief_data(db, wid, item_id=None, reader=None):
+def context_entry(row, kind, keys, required, limit):
+    """Do not clip off a condition."""
+    src = '%s:%d' % (kind, row['id'])
+    values = {k: row[k] for k in keys if row[k]}
+    if not all(C.safe(row[k]).strip() for k in required) or sum(len(str(v)) for v in values.values()) > limit:
+        return dict(src=src, omitted='Missing or long text. Check the original with the owner before acting.')
+    return dict(src=src, **values)
+
+
+def worker_context(db, wid, answer):
+    """Only an explicit read gets the actual words."""
+    result = {}
+    if answer:
+        result['decision'] = answer
+    rows = list(db.execute("SELECT id,who,what,to_whom,by_date FROM commitments WHERE ws_id=? AND status='open' "
+                           "ORDER BY by_date IS NULL, by_date, id LIMIT 4", (wid,)))
+    if rows:
+        result['commitments'] = [
+            context_entry(r, 'commitment', ('who', 'what', 'to_whom', 'by_date'), ('what',), 480) for r in rows[:3]]
+    if len(rows) > 3:
+        result['more_commitments'] = True
+    return result
+
+
+def brief_data(db, wid, item_id=None, reader=None, *, context=False):
     """What a worker needs to start on a workstream or an item. The same rows as in trk work stay out: parked, ended, or with comms_rules."""
     w = short_row(db, wid) if wid is not None else None
     it = dict(db.execute('SELECT * FROM items WHERE id=?', (item_id,)).fetchone()) if item_id is not None else None
@@ -316,12 +351,19 @@ def brief_data(db, wid, item_id=None, reader=None):
         if it:
             d['item']['title'] = '[restricted]'
             d['item']['owner'] = None
+    answer, withheld, pending = None, set(), False
     if w and not ended and not private:
-        from trk import decisions, learning, wait_review
+        from trk import decisions, learning, wait_review, waits
         from itertools import islice
-        decision = decisions.unapplied(db, wid) if not it else None
+        decision = decisions.current(db, wid)
+        receipt = None
         if decision:
-            d['unapplied_decision'] = decision
+            answer = context_entry(decision, 'decision', ('question', 'quote', 'decided_by', 'decided_on'),
+                                   ('question', 'quote'), 1200)
+            if 'quote' in answer:
+                used, receipt = decisions.application(db, decision)
+                if not it and not used:
+                    d['unapplied_decision'] = decision['id']
         hint = verification(db, w) if not it else None
         if hint:
             d['verification'] = hint
@@ -335,13 +377,20 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['lessons'] = lessons
         items = [dict(r) for r in db.execute("SELECT id, title, priority, status FROM items WHERE ws_id=? AND status IN ('open','waiting') AND id<>? "
                                              "ORDER BY COALESCE(priority,'P3'), id", (wid, item_id or 0))]
-        # Checks, imports and automatic reopen events can quote raw refs. Keep those on the timeline.
+        # Generated decision history can contradict the current answer or drop a condition. Keep it on the timeline.
         notes = db.execute("SELECT id, ts, item_id, actor, kind, text FROM events WHERE ws_id=? AND kind NOT IN ('field','created','handback','tell','lesson','wait_for','delivery') "
+                           "AND (kind<>'decision_used' OR id=?) "
+                           "AND NOT (kind='decision' AND (text GLOB 'Decided: *' OR text GLOB 'Reversed: *' OR text GLOB 'Opened again: *' OR text GLOB 'created decisions *')) "
                            "AND NOT (text IS NOT NULL AND ((kind='note' AND (text GLOB 'check *: * -> * (first)' "
                            "OR text GLOB 'check *: * -> * (changed)' OR text GLOB 'check *: * -> * (reopened)' OR text GLOB 'evidence (*, *) *: *')) "
                            "OR (kind='status' AND text GLOB '*status_text: *Reopened for review of *'))) "
-                           "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, item_id or -1, MAX_NOTES))
-        d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=hold_text(w), open_items=len(items), items=items[:MAX_ITEMS],
+                           "ORDER BY COALESCE(item_id,0)=? DESC, id DESC LIMIT ?", (wid, receipt, item_id or -1, MAX_NOTES))
+        withheld = private_blockers(db, w)
+        holds = hold_text(w, withheld=withheld)
+        pending = not it and waits.approval(db, wid)
+        if pending:
+            holds = (holds + '; ' if holds else '') + 'Open decision or approval'
+        d.update(goal=w['outcome'], problem=w['problem'], next_step=w['next_step'], holds=holds, open_items=len(items), items=items[:MAX_ITEMS],
                  parts=[{'name': p, 'facts': n} for p, n in parts], facts=[{k: f[k] for k in ('id', 'part', 'kind', 'text', 'match')} for f in few],
                  notes=[dict(r, ref=C.event_ref(r['id'])) for r in notes], **crew(db, wid))
     if w and not private:
@@ -355,14 +404,22 @@ def brief_data(db, wid, item_id=None, reader=None):
         inbox = mail.preview(db, reader, wid, run)
         if inbox:
             d['inbox'] = inbox
-    d['more'] = [] if d['left_out'] else (['%s show %d --full' % (run, wid), '%s timeline %d' % (run, wid)] if w else []) + [
-        '%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2]]
+    d['more'] = []
+    if w and not d['left_out']:
+        if not withheld:
+            d['more'].append('%s show %d --full' % (run, wid))
+        d['more'].append('%s timeline %d' % (run, wid))
+        d['more'].extend('%s facts %s' % (run, shlex.quote(C.safe(p['name']))) for p in d.get('parts', [])[:2])
     # A clipped counterexample may omit the observation that changed the decision.
     for lesson in d.get('lessons', ()):
         if lesson.get('counterexample', {}).get('proof', '').endswith('…'):
             d['more'].append('%s lesson summary f%d' % (run, lesson['fact']))
     d['search_facts'] = '%s facts "<word>"' % run
     claim = d.get('claim')
+    if context:
+        if it or not w or d['left_out'] or (claim and claim['live'] and reader != claim['holder']):
+            raise C.TrkError('Context is only available on an active shared ticket without another worker’s claim.')
+        d['context'] = worker_context(db, wid, answer)
     if private:
         d['commands'] = []
     elif ended:
@@ -373,6 +430,9 @@ def brief_data(db, wid, item_id=None, reader=None):
     else:
         # A copied command must stop if a worker takes the ticket after this read.
         if claim and claim['live'] and reader == claim['holder'] and not it:
+            if not context and (answer or db.execute(
+                    "SELECT 1 FROM commitments WHERE ws_id=? AND status='open' LIMIT 1", (wid,)).fetchone()):
+                d['more'].append('%s brief %d --context --as %s' % (run, wid, reader))
             view = host_view(wid)
             if view:
                 d['more'].append(view)
@@ -383,14 +443,27 @@ def brief_data(db, wid, item_id=None, reader=None):
             d['lesson_command'] = '%s lesson %d %s "<outcome>" proof="<observation and evidence>" --if-event %s%s' % (
                 run, wid, fact, d['revision'], ' --as ' + reader if reader else '')
         d['commands'] = ['%s event %s "<what changed, and the proof>"' % (run, target) + guard]
-        if d.get('unapplied_decision'):
+        if reader and d.get('unapplied_decision'):
             d['commands'].append('%s event %s "<how the decision was used and the check>" --decision %d --if-event %s' %
                                  (run, target, d['unapplied_decision'], d['revision']) + actor)
         if not it:
             d['commands'].append('%s handback %d head=SHA proved="<tests, as numbers>" red="<what fails, or none>" lead="<what the lead must do>" --as %s' %
                                  (run, wid, reader or 'YOUR-NAME') + ' --if-event ' + d['revision'])
-        d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + guard)
+        if it or not (pending or w['blocked_by']):
+            d['commands'].append('%s done %s "<the check that passed>"' % (run, target) + guard)
     return d
+
+
+def print_context(context):
+    if not context:
+        print('No current answer or open commitment on this ticket.')
+    for row in ([context['decision']] if 'decision' in context else []) + context.get('commitments', []):
+        print('  ' + row['src'])
+        for name, value in row.items():
+            if name != 'src':
+                print('    %s  %s' % (name.replace('_', ' '), C.safe(value)))
+    if context.get('more_commitments'):
+        print('  More commitments are open. Review the remaining promises with the owner.')
 
 
 def print_worker_brief(d):
@@ -411,6 +484,8 @@ def print_worker_brief(d):
         if d.get('claim'):
             c = d['claim']
             print('claim: %s %s %s' % (C.safe(c['holder']), 'has it until' if c['live'] else 'had it; the lease ended', C.timeline_when(c['until'])))
+        if 'context' in d:
+            print_context(d['context'])
         if d.get('verification'):
             v = d['verification']
             count = '%d unlinked' % v['unlinked'] if v['unlinked'] else '%d unsettled' % v['unsettled']
@@ -477,10 +552,10 @@ def print_worker_brief(d):
 def cmd_brief(args):
     """`trk brief N` or `trk brief item:N`: everything a worker needs to start, and the commands that write to this board and no other."""
     from trk import who
-    pos, opts = C.parse(args, vals=('as',), bools=('json',))
+    pos, opts = C.parse(args, vals=('as',), bools=('json', 'context'))
     t, rid = C.target(pos[0].lstrip('#')) if len(pos) == 1 else (None, None)
-    if t not in ('workstreams', 'items'):
-        raise C.UsageError('usage: trk brief <id|item:id> [--as NAME] [--json]')
+    if t not in ('workstreams', 'items') or (t == 'items' and opts.get('context')):
+        raise C.UsageError('usage: trk brief <id [--context]|item:id> [--as NAME] [--json]')
     name, known = who.whoami(opts.get('as'))
     # An anonymous reader must not get the lead's inbox. Never put unchecked TRK_ACTOR text in a command.
     reader = name if known and who.NAME.fullmatch(name) else None
@@ -495,7 +570,7 @@ def cmd_brief(args):
             if it['status'] in ('done', 'dropped'):
                 raise C.TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (rid, it['status'], rid))
             wid, item_id = it['ws_id'], rid
-        d = brief_data(db, wid, item_id, reader)
+        d = brief_data(db, wid, item_id, reader, context=opts.get('context'))
     finally:
         db.close()
     return C.jprint(d) if opts.get('json') else print_worker_brief(d)
