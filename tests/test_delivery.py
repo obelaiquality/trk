@@ -34,6 +34,113 @@ class Release(Board):
     def count(self):
         return self.sql('SELECT COUNT(*) FROM events')[0][0]
 
+    def replacement(self, first, destination, actor='iris', key='rc 36', ref='abc2'):
+        n, old = first['ticket'], first['source']
+        args = ['wait', str(n), 'source=%d' % destination, 'key=' + key, 'ref=' + ref,
+                '--replace', first['event'], '--if-event', cli.row_revision(self.d, n),
+                '--if-source', cli.row_revision(self.d, old), '--as', actor, '--json']
+        if destination != old:
+            args += ['--if-destination', cli.row_revision(self.d, destination)]
+        return args
+
+    def test_keep_the_review_and_history_on_replace_wait_P1725(self):
+        for axis in ('same source', 'new source and holder'):
+            with self.subTest(axis=axis):
+                self.source = self.ws('First release')
+                destination = self.source if axis == 'same source' else self.ws('Second release')
+                n = self.ws('Review images', priority='P1', queue_rank=7, outcome='Inspect both edges')
+                self.ok('event', str(n), 'Evidence from the earlier check')
+                first = self.wait(n, after='decision', extra=('on=Reviewer', '--as', 'iris'))
+                actor, step = 'iris', self.row(n)['next_step']
+                if destination != self.source:
+                    actor, step = 'sam', 'Inspect both images again'
+                    self.ok('claim', str(n), '--as', actor)
+                args = self.replacement(first, destination, actor)
+                if actor == 'sam':
+                    args.append('next=' + step)
+                history = self.sql('SELECT * FROM events ORDER BY id')
+                second = json.loads(self.ok(*args))
+                self.assertNotEqual(first['event'], second['event'])
+                self.assertEqual((second['ticket'], second['source'], second['key'], second['ref']),
+                                 (n, destination, 'rc 36', 'abc2'))
+                self.assertEqual((second['then'], second['on']), ('decision', 'Reviewer'))
+                self.assertEqual(self.sql('SELECT * FROM events ORDER BY id')[:len(history)], history)
+                row = self.row(n)
+                self.assertEqual((row['status'], row['stage'], row['waiting_on'], row['next_step']),
+                                 ('waiting', 'integration', 'rc 36', step))
+                self.assertEqual((row['priority'], row['queue_rank'], row['outcome']), ('P1', 7, 'Inspect both edges'))
+                if actor == 'sam':
+                    self.assertEqual(self.deliver(source=destination, key='rc 36', refs='abc2', apply=False)['pending'][0]['reason'], 'claimed')
+                    self.ok('release', str(n), '--as', actor)
+                self.assertEqual(self.deliver()['advanced'], [])
+                self.assertEqual(self.deliver(source=destination, key='rc 36', refs='abc1')['advanced'], [])
+                self.assertEqual(self.row(n), row)
+                self.assertEqual(self.deliver(source=destination, key='rc 36', refs='abc2')['advanced'], [n])
+                final = self.row(n)
+                self.assertEqual((final['status'], final['stage'], final['waiting_on'], final['next_step']),
+                                 ('waiting', 'decision', 'Reviewer', step))
+
+    def test_wait_replacement_rechecks_each_ticket_and_both_receipts(self):
+        for axis in ('target', 'source', 'destination', 'target holder', 'source holder', 'destination holder',
+                     'wrong registrant', 'binding', 'same plan', 'edited step', 'changed hold', 'old receipt', 'new receipt'):
+            with self.subTest(axis=axis):
+                self.source, destination, n = self.ws('Old'), self.ws('New'), self.ws('Check')
+                first = self.wait(n, extra=('--as', 'iris'))
+                ids = {'target': n, 'source': self.source, 'destination': destination}
+                args = self.replacement(first, destination)
+                if axis in ids:
+                    self.ok('event', str(ids[axis]), 'New evidence since review')
+                elif axis.endswith(' holder'):
+                    self.ok('claim', str(ids[axis.split()[0]]), '--as', 'sam')
+                    args = self.replacement(first, destination)
+                elif axis == 'wrong registrant':
+                    args = self.replacement(first, destination, actor='sam')
+                elif axis == 'binding':
+                    self.ok('event', str(n), 'Reviewed without changing the instructions')
+                    self.ok('wait', str(n), 'source=%d' % self.source, 'key=rc 35', 'ref=abc1',
+                            '--reaffirm', first['event'], '--if-event', cli.row_revision(self.d, n), '--as', 'iris')
+                    args = self.replacement(first, destination)  # Fresh revisions, superseded binding on this ticket.
+                elif axis == 'same plan':
+                    args = self.replacement(first, self.source, key='RC  35', ref='abc1')
+                elif axis in ('edited step', 'changed hold'):
+                    self.ok('set', str(n), 'next_step=Check the caption' if axis == 'edited step' else 'waiting_on=Reviewer')
+                    args = self.replacement(first, destination)
+                else:
+                    # A receipt on a source does not change the target's revision.
+                    self.ok('claim', str(n), '--as', 'iris')
+                    revision = cli.row_revision(self.d, n)
+                    receipt = self.deliver() if axis == 'old receipt' else self.deliver(source=destination, key='rc 36', refs='abc2')
+                    self.assertTrue(receipt['receipt'])
+                    self.assertEqual(cli.row_revision(self.d, n), revision)
+                    args = self.replacement(first, destination)
+                before = list(self.d.iterdump())
+                self.bad(*args)
+                self.assertEqual(list(self.d.iterdump()), before)
+
+    def test_wait_replacement_requires_unique_guards_and_keeps_the_reviewer(self):
+        first = self.wait(after='decision', extra=('on=Reviewer', '--as', 'iris'))
+        args = self.replacement(first, self.ws('New release'))
+        before = list(self.d.iterdump())
+        for flag in ('--replace', '--if-event', '--if-source', '--if-destination', '--as'):
+            with self.subTest(flag=flag):
+                i = args.index(flag)
+                self.usage(*args, flag + '=' + args[i + 1])
+                if flag != '--as':
+                    self.usage(*args[:i], *args[i + 2:])
+        for extra in ('then=ready', 'on=Other', 'key=other', '--reaffirm=' + first['event']):
+            with self.subTest(extra=extra):
+                self.usage(*args, extra)
+        self.assertEqual(list(self.d.iterdump()), before)
+
+    def test_wait_replacement_rolls_back_if_the_new_binding_fails(self):
+        from trk import waits
+        first = self.wait(extra=('--as', 'iris'))
+        args = self.replacement(first, self.ws('New release'))
+        before = list(self.d.iterdump())
+        with mock.patch.object(waits, 'bind', side_effect=cli.TrkError('interrupted')):
+            self.assertIn('interrupted', self.bad(*args))
+        self.assertEqual(list(self.d.iterdump()), before)
+
     def test_only_the_current_reviewer_can_reaffirm_the_same_wait(self):
         n = str(self.n)
         first = self.wait(after='decision', extra=('on=@artist', '--as', 'iris'))

@@ -3634,7 +3634,8 @@ def parse(args, vals=(), bools=()):
         if a.startswith('--') and len(a) > 2:
             k = a[2:]
             name = k.partition('=')[0]
-            if name in opts and name in ('if-event', 'if-changed', 'parent', 'if-destination', 'ended-parent', 'bindings', 'reaffirm', 'as', 'actor'):
+            if name in opts and name in ('if-event', 'if-changed', 'parent', 'if-source', 'if-destination', 'ended-parent',
+                                         'bindings', 'reaffirm', 'replace', 'as', 'actor'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)
