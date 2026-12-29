@@ -62,6 +62,8 @@ An unnamed guarded report is recorded as `(unnamed)`. It cannot hold or renew a 
 
 ### Recover an answer before acting
 
+Use the [context view](design/CONTEXT-CARD.md) when you take over a ticket. The view uses the same rows as the board.
+
 An earlier choice or a promise can scroll past the last few notes. An active holder’s brief links to a longer read when either is available. Use the same name as in the claim.
 
 ```sh
@@ -73,6 +75,8 @@ That one read includes the usual ticket revision and commands. With `--json`, `c
 If an entry lacks its core text or exceeds the display budget, the read identifies the row and asks you to check the source. It leaves the entire entry’s text out to avoid dropping a qualification. Read the decision before using `--decision`. Record the actual change and check, never the act of reading it.
 
 This view is for active shared tickets with no other worker’s live claim. It is unavailable on individual items. Worker briefs keep the existence of a restricted dependency visible but omit its details. A local reviewer can still inspect the original board. Keep both kinds of brief away from a blind player.
+
+If a decision or a commitment moves to your ticket, read the brief again. The move changes your ticket’s revision. Use the new command. A move alone cannot establish that you applied a decision. The timeline keeps receipts for earlier answers.
 
 ### Verification in a worker brief
 
