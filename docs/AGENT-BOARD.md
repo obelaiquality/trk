@@ -78,6 +78,8 @@ This view is for active shared tickets with no other worker’s live claim. It i
 
 If a decision or a commitment moves to your ticket, read the brief again. The move changes your ticket’s revision. Use the new command. A move alone cannot establish that you applied a decision. The timeline keeps receipts for earlier answers.
 
+Two decisions can have the same question. On tickets with several decisions, new web answers show the decision number. Check that number before you apply an answer. Editing an older decision or its suggested options leaves the current receipt in place. Repeating the same values also keeps the receipt. Changing the current answer, its attribution or its status requires fresh evidence. Older entries without a number still use the question text.
+
 ### Verification in a worker brief
 
 `trk brief N` and `trk claim N --brief` show the number of unsettled references and up to three IDs. In JSON, see `verification`. A finding number such as `P123` can appear directly. For a label such as `ref:7`, use `trk show N --full` to find the actual reference. Read its source before you use `trk check`. Record the state you saw. Read the brief again after a write.

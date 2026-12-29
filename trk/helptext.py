@@ -61,7 +61,7 @@ HELP = {
              'item:12 status=open|waiting|done|dropped due= priority= owner=. Also msg: approval: decision: dep: ref: risk:',
              'field= with no value clears the field. field+= adds a line at the end. Workers that append at the same time all keep their text.',
              'Use the revision from trk brief ID --json to skip a changed ticket or another worker’s live claim.',
-             'To move one item from an ended ticket, use the old ticket revision for --if-event and the new one for --if-destination.',
+             'To move an item from an ended ticket, use the revision from trk brief item:ID for --if-event and the receiving ticket revision for --if-destination.',
              'A change of status or stage does not release a claim.']),
     'done': ('end an item or a workstream that is delivered', ['trk done <id|item:id> ["<reason>"]', 'trk done <id> --items close|move=<id>',
              'trk done ID "verification evidence" --if-event eID [--actor NAME]',

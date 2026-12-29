@@ -1703,6 +1703,10 @@ def update_row(db, table, rid, fields, actor=None, session=None, kind=None, even
         ws_id = rid if table == 'workstreams' else (old['ws_id'] if 'ws_id' in old.keys() else None)
         item_id = rid if table == 'items' else None
         who = ('%s %s: ' % (table, rid)) if table != 'workstreams' else ''
+        if table == 'decisions':
+            from trk import decisions
+            if not decisions.revises_answer(old, fields):
+                who = 'Decision details %s: ' % rid
         text = who + '; '.join(parts)
         if table == 'messages' and fields.get('status') == 'approved' and old['status'] != 'approved':
             text += ' (%s%s)' % (APPROVAL_MARK, body_digest(fields.get('body_path', old['body_path'])))
@@ -3730,15 +3734,28 @@ def short_names(t, f):
     return f
 
 
+_LAST_TICKET_EVENT = 'SELECT coalesce(max(id),0) FROM events WHERE ws_id=?'
+
+
 def row_revision(db, wid):
     """Latest ticket event including fields. The display note can be older."""
-    return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE ws_id=?', (wid,)).fetchone()[0])
+    return event_ref(db.execute(_LAST_TICKET_EVENT, (wid,)).fetchone()[0])
+
+
+def item_revisions(db, wid, item_id):
+    """Read the ticket and item revisions in one snapshot, with one index lookup each."""
+    if wid is None:
+        return None, event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE item_id=?', (item_id,)).fetchone()[0])
+    # Ingest and the API can record an item event without a ticket. Ignore other tickets' history.
+    ticket, newer = db.execute(
+        'WITH parent(last_id) AS (' + _LAST_TICKET_EVENT + ') '
+        'SELECT last_id, (SELECT max(id) FROM events WHERE item_id=? AND ws_id IS NULL AND id>last_id) FROM parent',
+        (wid, item_id)).fetchone()
+    return event_ref(ticket), event_ref(newer or ticket)
 
 
 def item_revision(db, wid, item_id):
-    if wid is None:
-        return event_ref(db.execute('SELECT coalesce(max(id),0) FROM events WHERE item_id=?', (item_id,)).fetchone()[0])
-    return row_revision(db, wid)
+    return item_revisions(db, wid, item_id)[1]
 
 
 def report_guard(wid, item_id, revision, reader):
@@ -3765,7 +3782,11 @@ def check_item_revision(db, item_id, parent, expect, actor):
     item = db.execute('SELECT ws_id, status FROM items WHERE id=?', (item_id,)).fetchone()
     if not item or item['ws_id'] != parent or item['status'] not in ('open', 'waiting') or not reads.reportable(db, item['ws_id'], actor):
         raise TrkError('item %d is not available to this worker. Read trk brief item:%d' % (item_id, item_id))
-    if item_revision(db, item['ws_id'], item_id) != expect:
+    _check_item_event(db, item_id, parent, expect)
+
+
+def _check_item_event(db, item_id, parent, expect):
+    if item_revision(db, parent, item_id) != expect:
         raise TrkError('item %d or its ticket changed since %s. Read trk brief item:%d again' % (item_id, expect, item_id))
 
 
@@ -3775,10 +3796,14 @@ def check_revision(db, rid, expect, actor):
         return
     if not re.fullmatch('e[0-9]{1,19}', expect):
         raise UsageError('use --if-event eID with the revision from trk brief ID --json')
-    from trk import claims
     actual = row_revision(db, rid)
     if expect != actual:
         raise TrkError('#%d changed since %s (now %s), read trk brief %d again' % (rid, expect, actual, rid))
+    _check_holder(db, rid, actor)
+
+
+def _check_holder(db, rid, actor):
+    from trk import claims
     lease = claims.claim_of(db, rid)
     if lease and lease['live'] and lease['holder'] != actor:
         raise TrkError('%s holds #%d, leave a message with trk tell %d' % (safe(lease['holder']), rid, rid))
@@ -3790,7 +3815,8 @@ def check_ended_item(db, item_id, parent, expect, actor):
                       SHARE_SQL + " AND EXISTS (SELECT 1" + OPEN_ITEMS_SQL + " AND i.ws_id=w.id AND i.id=?)",
                       (parent, item_id)).fetchone():
         raise TrkError('use an open or waiting item on an ended shared ticket. Read trk brief item:%d' % item_id)
-    check_revision(db, parent, expect, actor)
+    _check_item_event(db, item_id, parent, expect)
+    _check_holder(db, parent, actor)
 
 
 def cmd_set(args, receipt=None):
@@ -5600,14 +5626,15 @@ def patch_decision(db, rid, data, actor):
     extra = set(data) - set(DECISION_FIELDS)
     if extra or not data:
         raise TrkError('PATCH takes %s, got: %s' % (', '.join(DECISION_FIELDS), ', '.join(sorted(extra)) or 'nothing'))
-    old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
-    if not old:
-        return None
     with Tx(db):
+        # Another reviewer may have corrected the answer while this request waited.
+        old = db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone()
+        if not old:
+            return None
         update_row(db, 'decisions', rid, data, actor, event=False)
         new = dict(db.execute('SELECT * FROM decisions WHERE id=?', (rid,)).fetchone())
-        what = {'decided': 'Decided', 'open': 'Opened again'}.get(new['status'], new['status'].capitalize())
-        add_event(db, new['ws_id'], None, actor, None, 'decision', '%s: %s%s' % (what, new['question'], ' Answer: ' + new['quote'] if new['quote'] else ''))
+        from trk import decisions
+        decisions.record_answer(db, old, new, actor)
         if new['ws_id']:
             db.execute('UPDATE workstreams SET last_activity=?, updated_at=? WHERE id=?', (today(), now_ts(), new['ws_id']))
     return new

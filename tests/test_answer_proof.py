@@ -66,6 +66,39 @@ class AnswerProof(Claiming):
         self.ok(*self.submit(w, n, d['revision']))
         self.assertEqual(len(self.sql("SELECT id FROM events WHERE kind='decision_used'")), 2)
 
+    def test_only_a_new_answer_reopens_proof_P1710(self):
+        for case in ('same question', 'partial match', 'advice', 'same value', 'ui repeat', 'ui correction',
+                     'cli correction', 'withdrawn and restored'):
+            with self.subTest(case=case):
+                w = self.ws('Route', owner='iris')
+                prior = self.ins('decisions', ws_id=w, question='Gate? West' if case == 'partial match' else 'Gate?',
+                                 status='decided', quote='West')
+                current = self.ins('decisions', ws_id=w, question='Gate?', status='decided', quote='East')
+                self.ok(*self.submit(w, current))
+                self.assertNotIn('--decision', str(self.brief(w, '--context')['commands']))
+                if case in ('same question', 'partial match'):
+                    cli.patch_decision(self.d, prior, {'quote': 'North'}, 'lead')
+                elif case == 'advice':
+                    self.ok('set', 'decision:%d' % current, 'recommendation=Revisit after trial', 'options=West; East')
+                elif case == 'same value':
+                    self.ok('set', 'decision:%d' % current, 'quote=East')
+                elif case in ('ui correction', 'ui repeat'):
+                    cli.patch_decision(self.d, current, {'quote': 'East' if case == 'ui repeat' else 'North'}, 'lead')
+                elif case == 'cli correction':
+                    self.ok('set', 'decision:%d' % current, 'recommendation=Next', 'quote=North')
+                else:
+                    cli.patch_decision(self.d, current, {'status': 'open'}, 'lead')
+                    cli.patch_decision(self.d, current, {'status': 'decided'}, 'lead')
+                self.ok('event', str(w), 'I am looking at it', '--actor', 'iris')
+                detail = self.brief(w, '--context')
+                changed = case in ('ui correction', 'cli correction', 'withdrawn and restored')
+                self.assertEqual('--decision' in str(detail['commands']), changed)
+                self.assertEqual('Two route checks passed' in str(detail['notes']), not changed)
+                self.assertNotIn('North', str(detail['notes']))
+                (self.ok if changed else self.bad)(*self.submit(w, current))
+                self.assertEqual(len(self.sql("SELECT id FROM events WHERE ws_id=? AND kind='decision_used'", w)),
+                                 2 if changed else 1)
+
     def test_first_receipt_still_needs_current_access(self):
         for restriction in ('claim', 'private', 'question', 'stale'):
             with self.subTest(restriction=restriction):
@@ -81,6 +114,25 @@ class AnswerProof(Claiming):
                     self.ok('event', str(w), 'Another note')
                 self.bad(*(before if restriction == 'stale' else self.submit(w, n)))
                 self.assertFalse(self.sql("SELECT id FROM events WHERE kind='decision_used'"))
+
+    def test_apply_web_edit_to_the_answer_at_lock_time(self):
+        w, n = self.ticket()
+        enter = cli.Tx.__enter__
+
+        def writer_first(tx):
+            with patch.object(cli.Tx, '__enter__', enter):
+                cli.patch_decision(self.d, n, {'quote': 'North'}, 'lead')
+                self.ok(*self.submit(w, n))
+            return enter(tx)
+
+        # A queued request repeats East. While it waits for the write lock,
+        # another worker changes the answer and proves North.
+        with patch.object(cli.Tx, '__enter__', writer_first):
+            cli.patch_decision(self.d, n, {'quote': 'East'}, 'lead')
+        current = self.brief(w, '--context')
+        self.assertEqual(current['context']['decision']['quote'], 'East')
+        self.assertNotIn('Two route checks passed', str(current['notes']))
+        self.ok(*self.submit(w, n))
 
     def test_direct_write_uses_the_same_budget_as_the_context_card(self):
         for extra in (0, 1):

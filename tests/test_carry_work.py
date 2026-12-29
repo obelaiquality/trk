@@ -1,5 +1,6 @@
 """Recover one open item on an ended workstream."""
 import json
+import shlex
 from unittest.mock import patch
 
 from tests.test_claims import Claiming
@@ -13,11 +14,62 @@ class Carry(Claiming):
     def review(self, *options):
         return json.loads(self.ok('sweep', *options, '--json'))['review'].get('open_on_done_row', [])
 
-    def command(self, item, source, dest=None):
-        guard = ['--parent', str(source), '--if-event', cli.row_revision(self.d, source), '--actor', 'iris']
+    def command(self, item, source, dest=None, revision=None):
+        guard = ['--parent', str(source), '--if-event', revision or cli.row_revision(self.d, source), '--actor', 'iris']
         if dest is None:
             return ['done', item, 'Checked the release', '--ended-parent', *guard]
         return ['set', item, 'ws_id=%s' % dest, *guard, '--if-destination', cli.row_revision(self.d, dest)]
+
+    def test_item_only_note_invalidates_copied_commands_P1715(self):
+        for action in ('move', 'finish', 'event', 'done'):
+            with self.subTest(axis=action):
+                ended = action in ('move', 'finish')
+                source = self.ws(status='closed' if ended else 'in_progress')
+                dest = self.ws() if action == 'move' else None
+                iid = self.item(source, kind='review', status='waiting')
+                item = 'item:%d' % iid
+                self.ok('event', str(source), 'First review')
+
+                def command():
+                    brief = self.brief(item)
+                    if ended:
+                        return self.command(item, source, dest, brief['revision'])
+                    line, = [s for s in brief['commands'] if ' %s %s ' % (action, item) in s]
+                    words = shlex.split(line)
+                    return [action, item, 'Second review passed', *words[words.index(action) + 3:]]
+
+                old = command()
+                cli.do_ingest(self.d, {'events': [{'item_id': iid, 'text': 'Review failed. Recheck.'}]})
+                self.assertIn('changed since', self.bad(*old))
+                self.assertEqual(tuple(self.sql('SELECT ws_id,status FROM items WHERE id=?', iid)[0]), (source, 'waiting'))
+                self.assertEqual(len(self.sql('SELECT id FROM events WHERE item_id=?', iid)), 1)
+                self.ok(*command())
+                expected = 'done' if action in ('finish', 'done') else 'waiting'
+                self.assertEqual(tuple(self.sql('SELECT ws_id,status FROM items WHERE id=?', iid)[0]), (dest or source, expected))
+                if not ended:
+                    self.assertIn('Second review passed', self.ok('timeline', str(source)))
+
+    def test_item_only_note_scope_and_ticket_lesson(self):
+        w, private = self.ws(), self.ws(data_class='hr')
+        item, sibling, restricted, free = [self.item(parent) for parent in (w, w, private, None)]
+        self.ins('facts', ws_id=w, text='Check both routes', part='Routes', kind='learned', proof='Trial 1')
+        self.ok('event', str(w), 'First review')
+        ticket = self.brief(w)['revision']
+        before = self.brief('item:%d' % free)['revision']
+        cli.do_ingest(self.d, {'events': [{'item_id': i, 'text': 'Unscoped note'} for i in (item, free, restricted)]})
+        latest = cli.event_ref(self.sql('SELECT max(id) FROM events WHERE item_id=?', item)[0][0])
+        self.ins('events', ws_id=private, item_id=item, kind='note', text='Restricted note')
+        brief = self.brief('item:%d' % item)
+        self.assertEqual(brief['revision'], latest)
+        self.assertNotIn('Restricted note', str(brief))
+        self.assertNotIn('Unscoped note', str(brief))
+        self.assertEqual(self.brief(w)['revision'], ticket)
+        self.assertEqual(self.brief('item:%d' % sibling)['revision'], ticket)
+        self.assertNotIn('revision', self.brief('item:%d' % restricted))
+        self.assertNotEqual(self.brief('item:%d' % free)['revision'], before)
+        line = brief['lesson_command'].replace('<outcome>', 'applied').replace('<observation and evidence>', 'Trial 2')
+        words = shlex.split(line)
+        self.ok(*words[words.index('lesson'):])
 
     def test_open_children_on_ended_tickets_P1707(self):
         for action in ('sweep', 'finish', 'move'):

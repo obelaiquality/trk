@@ -10,15 +10,37 @@ def has_answer(d):
     return all(C.safe(d[k]).strip() for k in ('question', 'quote'))
 
 
+def revises_answer(old, edits):
+    """Advice, options and repeated assignments do not change the worker's instruction."""
+    return any(k in edits and old[k] != edits[k]
+               for k in ('ws_id', 'status', 'question', 'quote', 'decided_by', 'decided_on'))
+
+
+def record_answer(db, old, new, actor):
+    did, wid = new['id'], new['ws_id']
+    if not revises_answer(old, new):
+        return C.add_event(db, wid, None, actor, None, 'field', 'Decision %d unchanged.' % did)
+    what = {'decided': 'Decided', 'open': 'Opened again'}.get(new['status'], new['status'].capitalize())
+    # A ticket with several questions needs an explicit target even when the words coincide.
+    many = db.execute('SELECT 1 FROM decisions WHERE ws_id=? AND id<>? LIMIT 1', (wid, did)).fetchone()
+    tag = '(decision %d) ' % did if many or new['question'].startswith('(decision ') else ''
+    answer = ' Answer: ' + new['quote'] if new['quote'] else ''
+    return C.add_event(db, wid, None, actor, None, 'decision', '%s: %s%s%s' % (what, tag, new['question'], answer))
+
+
 def application(db, d):
     """Return whether the answer was used and the ID of its explicit receipt, if any."""
     if not has_answer(d):
         return False, None
-    # Prefer the exact answer event. Old imports may have only a decision day.
+    # Prefer the exact ID. Earlier web entries have only the question, and some
+    # imports have just a date. Never match another tagged entry by its prose.
     answered = db.execute(
         "SELECT max(id) FROM events WHERE ws_id=? AND (instr(text,?)=1 OR "
-        "(kind='decision' AND instr(text,?)>0))",
-        (d['ws_id'], 'decisions %d:' % d['id'], d['question'])).fetchone()[0]
+        "instr(text,?)=1 OR (kind='decision' AND text NOT GLOB 'created decisions *' AND "
+        "CASE WHEN substr(text,instr(text,': ')+2) GLOB '(decision [0-9]*) *' "
+        "THEN instr(substr(text,instr(text,': ')+2),?)=1 ELSE instr(text,?)>0 END))",
+        (d['ws_id'], 'decisions %d:' % d['id'], 'created decisions %d:' % d['id'],
+         '(decision %d) ' % d['id'], d['question'])).fetchone()[0]
     # Lease, mail and a move alone do not prove work on either ticket's answer.
     # A real field edit has an arrow, even if its value ends in "moved here.".
     newer = "id>?" if answered else "substr(ts,1,10)>?"

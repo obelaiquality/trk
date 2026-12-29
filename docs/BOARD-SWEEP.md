@@ -21,7 +21,7 @@ The sweep expires up to 50 open, unsnoozed tick suggestions for completed or clo
 
 `open_on_done_row` lists shared done or closed tickets with an open or waiting item. Drafts alone appear only in `trk lint`. The saved report omits a ticket when its last open item leaves or finishes.
 
-Check the board with `trk doctor`. Read the evidence on the old ticket. Use the item brief to confirm its parent and revision.
+Check the board with `trk doctor`. Read the evidence on the old ticket. Use the item brief to confirm its parent and revision. A note on the item alone can make its revision newer than the ticket's.
 
 ```sh
 trk show 8
