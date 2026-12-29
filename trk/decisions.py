@@ -55,15 +55,11 @@ def current(db, wid):
         return d
 
 
-def unapplied(db, wid):
-    d = current(db, wid)
-    if d and has_answer(d) and not used(db, d):
-        return d['id']
-
-
 def receipt(db, wid, did, proof):
+    from trk import reads
     if not who.harmless(proof):
         raise C.UsageError('give the change and the check that used the decision')
-    if unapplied(db, wid) != did:
+    d = current(db, wid)
+    if not d or d['id'] != did or 'quote' not in reads.decision_entry(d) or application(db, d)[1] is not None:
         raise C.TrkError('no matching current decision to apply, read the ticket brief again')
     return prefix(did) + who.harmless(proof)
