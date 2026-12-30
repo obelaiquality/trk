@@ -1,6 +1,14 @@
 # Use TRK with coding agents
 
-Install the [TRK CLI](../README.md) first. Start in the project folder and run `trk doctor --json`. Check the database path and schema. An optional session hook can be absent. If the path is wrong, stop. For a new board, confirm the location before you run `trk init`. Give the agent access only to the project and the intended board.
+Install the [TRK CLI](../README.md) first. To verify an existing board on a clean machine, start in the project folder and give the expected absolute path.
+
+```sh
+trk doctor --board "$(pwd -P)/tracker.db" --json
+```
+
+`--board` checks the path that TRK selected. It never switches boards. A different path, missing file or failed database check exits with code 1. Stop on failure. Use `trk doctor --json` for the full setup check, which also requires a Claude Code hook or plugin. For a new board, confirm the location before you run `trk init`. Give the agent access only to the project and the intended board.
+
+On a live board in write-ahead log (WAL) mode, SQLite can take read locks and update the shared memory file (`-shm`). For a restore check that must leave the files untouched, use a checkpointed, standalone SQLite backup. Keep it offline during the check. Copying just the database file from a live board can omit committed changes.
 
 ## Shared workflows
 

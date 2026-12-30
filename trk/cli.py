@@ -1121,8 +1121,8 @@ def command_handles():
             _handles.reset(token)
 
 
-def _reader(path, timeout):
-    """Return a read-only connection and the schema version from its first page read."""
+def _reader(path, timeout, *, snapshot=None):
+    """Return a read-only connection and its schema version. Only ordinary reads may initialise WAL state."""
     import urllib.parse
     uri = 'file:%s?mode=' % urllib.parse.quote(os.fspath(path))
 
@@ -1131,11 +1131,18 @@ def _reader(path, timeout):
 
     def read(db):
         try:
+            if snapshot is not None:
+                db.execute('BEGIN')  # Keep the diagnostic on one committed version through all checks.
             return db, db.execute('PRAGMA user_version').fetchone()[0]
         except BaseException:
             db.close()
             raise
 
+    if snapshot is not None:
+        # The diagnostic neither creates missing side files nor ignores a live WAL.
+        if snapshot:
+            return read(sqlite3.connect(uri + 'ro&immutable=1', uri=True, timeout=timeout))
+        return read(open_ro())
     db = open_ro()
     try:
         return read(db)
@@ -2974,17 +2981,77 @@ def _hook_in_settings(path):
     return found, plug
 
 
-def doctor_report(today_s=None):
-    """Read-only health checks. Returns a dict with ok, version, path, tracker, warnings and checks[{name, ok, warn, detail}].
-    A warning (warn true) never makes ok false."""
-    import shutil
+@contextlib.contextmanager
+def _board_reader(path):
+    """Check a detached copy without creating SQLite side files. Use normal reads for a live WAL."""
+    path = os.path.realpath(path)
+
+    def state():
+        st = os.stat(path)
+        sides = {s for s in ('-wal', '-shm', '-journal') if os.path.lexists(path + s)}
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns), sides
+
+    before, sides = state()
+    if sides and sides != {'-wal', '-shm'}:
+        raise TrkError('incomplete WAL files or an active rollback journal. Retry with a consistent copy')
+    snapshot = not sides
+    db, ver = _reader(path, 1, snapshot=snapshot)
+    with contextlib.closing(db):
+        yield db, ver
+    if snapshot and state() != (before, sides):
+        raise TrkError('the snapshot changed during the check. Retry with a stable copy')
+
+
+def _board_schema(path):
+    """A version number alone cannot identify a restored TRK database."""
+    try:
+        with _board_reader(path) as (db, ver):
+            if ver != SCHEMA_VERSION:
+                return False, 'v%d, trk expects v%d' % (ver, SCHEMA_VERSION)
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            missing = set(ALL_TABLES).union(LOG_PK, ('cursors', 'play_question_rows', 'search')) - tables
+            if missing:
+                return False, 'missing TRK tables: ' + ', '.join(sorted(missing))
+            # Prepare the core ticket, history and doctor queries without fetching private rows.
+            db.execute('SELECT w.id, w.title, w.status, w.stage, w.queue_rank, e.id, e.kind, e.text '
+                       'FROM workstreams w JOIN events e ON e.ws_id=w.id LIMIT 0')
+            db.execute('SELECT session_id, last_active, link_source, item_id FROM sessions LIMIT 0')
+            db.execute('SELECT key, body FROM notes LIMIT 0')
+            if db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+                return False, 'SQLite quick check failed'
+            if db.execute('PRAGMA foreign_key_check').fetchone() is not None:
+                return False, 'SQLite foreign key check failed'
+            return True, 'v%d (current)' % ver
+    except TrkError as e:
+        return False, str(e)
+    except (OSError, sqlite3.Error) as e:
+        return False, 'cannot read the TRK database (%s)' % e.__class__.__name__
+
+
+def doctor_report(today_s=None, *, board=None):
+    """Check the selected board against an expected path or check the whole setup, including the hook."""
     from trk import __version__
     checks = []
-    today_s = today_s or today()
 
     def add(name, ok, detail, warn=False):
         checks.append({'name': name, 'ok': bool(ok), 'warn': bool(warn), 'detail': detail})
 
+    if board is not None:
+        if not os.path.isabs(board):
+            raise UsageError('--board needs the expected absolute database path')
+        path, why = db_resolve()
+        if path != os.path.normpath(board):
+            add('tracker', False, '%s (expected %s)' % (path, board))
+        elif not os.path.isfile(path):
+            add('tracker', False, '%s: file does not exist' % path)
+        else:
+            add('tracker', True, path)
+            add('schema', *_board_schema(path))
+        return {'scope': 'board', 'ok': all(c['ok'] for c in checks), 'version': __version__,
+                'tracker': {'path': path, 'why': why}, 'checks': checks}
+
+    import shutil
+    today_s = today_s or today()
     me = os.path.abspath(__file__)
     on_path = shutil.which('trk')
     add('trk', True, 'version %s, code at %s, %s' % (__version__, os.path.dirname(me), 'on the PATH at %s' % on_path if on_path else 'not on the PATH'))
@@ -3058,10 +3125,10 @@ def doctor_report(today_s=None):
 
 
 def cmd_doctor(args):
-    pos, opts = parse(args, bools=('json',))
+    pos, opts = parse(args, vals=('board',), bools=('json',))
     if pos:
-        raise UsageError('usage: trk doctor [--json]')
-    rep = doctor_report()
+        raise UsageError('usage: trk doctor [--board PATH] [--json]')
+    rep = doctor_report(board=opts.get('board'))
     if opts.get('json'):
         print(json.dumps(rep, indent=2))
     else:
@@ -3743,7 +3810,7 @@ def parse(args, vals=(), bools=()):
             k = a[2:]
             name = k.partition('=')[0]
             if name in opts and name in ('if-event', 'if-changed', 'parent', 'if-source', 'if-destination', 'ended-parent',
-                                         'bindings', 'reaffirm', 'replace', 'as', 'actor'):
+                                         'bindings', 'reaffirm', 'replace', 'as', 'actor', 'board'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)
