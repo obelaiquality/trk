@@ -6076,10 +6076,34 @@ def serve(port, open_browser=False):
     streams = {'n': 0}
     streams_lock = threading.Lock()
 
+    class BoardThreadingHTTPServer(ThreadingHTTPServer):
+        def server_bind(self):
+            if os.name != 'nt':
+                return super().server_bind()
+            import socket
+            # Winsock's SO_REUSEADDR lets two boards listen on the same port.
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                super().server_bind()
+            except OSError as ex:
+                # An exclusive bind can report WSAEACCES as well as WSAEADDRINUSE.
+                if getattr(ex, 'winerror', ex.errno) not in (10013, 10048):
+                    raise
+                raise OSError(errno.EADDRINUSE, 'port unavailable') from ex
+
     class H(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         server_version = 'trk'
         timeout = 30  # an idle or slow client cannot hold a thread for ever
+
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionResetError:
+                # A port probe can disconnect before it sends any request.
+                if hasattr(self, 'raw_requestline'):
+                    raise
 
         def log_message(self, *a):
             pass
@@ -6453,7 +6477,7 @@ def serve(port, open_browser=False):
     named = port
     for port in [named] if named else range(UI_PORT, UI_PORT + UI_PORTS):
         try:
-            srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+            srv = BoardThreadingHTTPServer(('127.0.0.1', port), H)
             break
         except OSError as ex:
             if ex.errno != errno.EADDRINUSE:
