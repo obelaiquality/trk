@@ -93,6 +93,7 @@ HELP = {
     'check': ('save one direct read of a ref', ['trk check <ws> <ref> state=".." via=".." [source=..] [kind=..] [url=..] [title=..]',
               'trk check ID REF state=".." via=".." source=.. --if-changed --if-event eID [--actor NAME]'],
               ['Use the source state. Give the read method in via.',
+               'If you omit source=, TRK refuses a source name alone in via.',
                'For an existing ref and source, use the revision from trk brief ID --json. An unchanged state and matching latest check, including via, skip the write.',
                'Use trk q checks_due to find stale checks.']),
     'miss': ('record a wrong claim that the user corrected', ['trk miss <ws> "<wrong claim>" truth=".." type=<t> source=<s> [item=<id>] [since=YYYY-MM-DD] [caught_by=user|check]'],

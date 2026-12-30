@@ -4464,6 +4464,13 @@ def record_check(db, ws, ref, raw, via, source=None, kind=None, url=None, title=
     if if_changed and (not old or not source or old['source'] != source):
         raise TrkError('--if-changed needs an existing ref with that source on workstream %d' % ws)
     if old:
+        # Older clients could drop a filter and send only a source label for every ref.
+        # Check configured names too, since a ref can change source after an export.
+        if not source:
+            method = via.casefold().split()
+            if any(method == name.casefold().split() for name in (old['source'], *config()['sources']) if name):
+                raise TrkError('a source name alone is ambiguous. Give the read method in via. '
+                               'For a scoped refresh use trk check with source=, --if-changed and --if-event from trk brief')
         for name, given in (('source', source), ('kind', kind)):
             if given and old[name] and given != old[name] and not (adopt_source and name == 'source'):
                 raise TrkError('ref %s is stored with %s %s, not %s (change it first: trk set ref:%d %s=%s)'
