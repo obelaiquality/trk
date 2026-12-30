@@ -481,6 +481,14 @@ def brief_data(db, wid, item_id=None, reader=None, *, context=False):
     else:
         # A copied command must stop if a worker takes the ticket after this read.
         if claim and claim['live'] and reader == claim['holder'] and not it:
+            from trk import claims
+            grant = claims.claim_event(db, wid, reader)
+            if grant:
+                d['claim_event'] = grant
+                d['refresh_command'] = '%s brief %d --as %s --if-claim %s --json' % (run, wid, reader, grant)
+                d['release_command'] = claims.release_command(wid, reader, d['revision'], run)
+                if not stopped:
+                    d['renew_command'] = '%s claim %d --as %s --if-event %s' % (run, wid, reader, d['revision'])
             if not context and (answer or db.execute(
                     "SELECT 1 FROM commitments WHERE ws_id=? AND status='open' LIMIT 1", (wid,)).fetchone()):
                 d['more'].append('%s brief %d --context --as %s' % (run, wid, reader))
@@ -617,10 +625,10 @@ def print_worker_brief(d):
 def cmd_brief(args):
     """`trk brief N` or `trk brief item:N`: everything a worker needs to start, and the commands that write to this board and no other."""
     from trk import who
-    pos, opts = C.parse(args, vals=('as',), bools=('json', 'context'))
+    pos, opts = C.parse(args, vals=('as', 'if-claim'), bools=('json', 'context'))
     t, rid = C.target(pos[0].lstrip('#')) if len(pos) == 1 else (None, None)
-    if t not in ('workstreams', 'items') or (t == 'items' and opts.get('context')):
-        raise C.UsageError('usage: trk brief <id [--context]|item:id> [--as NAME] [--json]')
+    if t not in ('workstreams', 'items') or (t == 'items' and (opts.get('context') or 'if-claim' in opts)):
+        raise C.UsageError('usage: trk brief <id [--context] [--if-claim eID]|item:id> [--as NAME] [--json]')
     name, known = who.whoami(opts.get('as'))
     # An anonymous reader must not get the lead's inbox. Never put unchecked TRK_ACTOR text in a command.
     reader = name if known and who.NAME.fullmatch(name) else None
@@ -636,6 +644,8 @@ def cmd_brief(args):
                 raise C.TrkError('item %d is %s: reopen it first (trk set item:%d status=open)' % (rid, it['status'], rid))
             wid, item_id = it['ws_id'], rid
         d = brief_data(db, wid, item_id, reader, context=opts.get('context'))
+        if 'if-claim' in opts and d.get('claim_event') != opts['if-claim']:
+            raise C.TrkError('the original claim on #%d is no longer available to this worker' % wid)
     finally:
         db.close()
     return C.jprint(d) if opts.get('json') else print_worker_brief(d)

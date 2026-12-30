@@ -107,10 +107,12 @@ class PortableExample(Base):
 
     def test_wait_guide_keeps_a_failed_registration_owned_and_separates_preview_P1608(self):
         doc = (ROOT / 'docs/BOARD-SWEEP.md').read_text(encoding='utf-8')
-        groups = re.findall(r'```sh\n(trk (?:wait|deliver) .*?)\n```', doc, re.S)
+        groups = re.findall(r'```sh\n((?:registration=\$\()?trk (?:wait|deliver) .*?)\n```', doc, re.S)
         self.assertEqual(len(groups), 3, 'the worker, preview and apply are separate steps')
         wait, release = groups[0].splitlines()
-        self.assertTrue(wait.endswith(' &&'))
+        self.assertTrue(wait.startswith('registration=$(trk wait ') and wait.endswith(') &&'))
+        wait = wait[len('registration=$('):-len(') &&')]
+        self.assertTrue(release.endswith(' --if-event "${registration%% *}"'))
         self.assertNotIn('--apply', groups[1])
         self.assertIn('--apply', groups[2])
 
@@ -126,8 +128,10 @@ class PortableExample(Base):
         self.assertNotEqual(self.cli(*command(wait, {'e89': 'e0'}))[0], 0)
         row = json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))
         self.assertTrue(row['claim']['live'])
-        self.ok(*command(wait, {'e89': row['revision']}))
-        self.ok(*command(release, {}))
+        registered = self.ok(*command(wait, {'e89': row['revision']}))
+        binding = registered.split(' ', 1)[0]
+        self.assertEqual(binding, json.loads(self.ok('brief', '1', '--as', 'iris', '--json'))['revision'])
+        self.ok(*command(release, {'${registration%% *}': binding}))
         plan = json.loads(self.ok(*command(groups[1], {})))
         self.assertEqual(len(plan['bindings']), 1)
         self.ok(*command(groups[2], {'e90': plan['revision'], 'e91': plan['bindings'][0]}))

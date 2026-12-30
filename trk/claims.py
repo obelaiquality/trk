@@ -14,7 +14,8 @@ UNIT = {'m': 1, 'h': 60, 'd': 1440}
 MIN_LEASE, MAX_LEASE = 5, 7 * 1440  # minutes
 LIVE = 'ended_at IS NULL AND until>?'
 USAGE = ('usage: trk claim N|--next [--for %s] [--take] [--as NAME] [--brief] [--json]\n'
-         '       trk release N [--as NAME] | trk claims [--json]' % LEASE)
+         '       trk claim N --as NAME --if-event eID [--for TIME] [--brief] [--json]\n'
+         '       trk release N [--as NAME] [--if-event eID] [--because REASON] | trk claims [--json]' % LEASE)
 
 
 def lease_minutes(text):
@@ -28,6 +29,55 @@ def lease_minutes(text):
 def claim_of(db, n):
     """The claim that is not ended on ticket n, with live: its lease still runs."""
     return db.execute('SELECT *, until>? AS live FROM claims WHERE ws_id=? AND ended_at IS NULL', (C.now_ts(), n)).fetchone()
+
+
+def assignments(db, n, who):
+    """Include the old writer's two grant formats. Text can stop a worker, never identify one."""
+    return db.execute(
+        "SELECT id, text FROM events WHERE ws_id=? AND actor=? AND kind='field' AND item_id IS NULL "
+        "AND (text=? OR text GLOB ?) ORDER BY id DESC LIMIT 2",
+        (n, who, 'claim: none -> ' + who, 'claim: * (lease ended) -> ' + who)).fetchall()
+
+
+def has_values(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='event_values'").fetchone() is not None
+
+
+def reused_name(db, n, who):
+    grants = assignments(db, n, who)
+    same = 'claim: %s (lease ended) -> %s' % (who, who)
+    if len(grants) > 1 or (grants and grants[0]['text'] == same):
+        return True
+    # A board can start with just a claims row. Remember its holder even if an
+    # operator ended that lease and another worker took the ticket in between.
+    return has_values(db) and db.execute(
+        "SELECT 1 FROM events e JOIN event_values v ON v.event_id=e.id "
+        "WHERE e.ws_id=? AND v.field='claims.holder' AND v.old=? LIMIT 1", (n, who)).fetchone() is not None
+
+
+def claim_event(db, n, who):
+    """The current live assignment in this snapshot, or None for an older or ambiguous grant."""
+    if not who or not W.NAME.fullmatch(who):
+        return None
+    grants = assignments(db, n, who)
+    if not grants or not has_values(db):
+        return None
+    # A name, event text and even a timestamp can repeat. Only the grant writer saves this field.
+    eid = grants[0]['id']
+    if db.execute("SELECT 1 FROM claims c JOIN event_values v ON v.event_id=? AND v.field='claims.claimed_at' "
+                  "WHERE c.ws_id=? AND c.holder=? AND c.claimed_at=v.new AND c.ended_at IS NULL AND c.until>?",
+                  (eid, n, who, C.now_ts())).fetchone():
+        return C.event_ref(eid)
+    return None
+
+
+def check_lease(db, n, who, old, expect, *, recovery=False):
+    """A guarded worker can neither take over nor revive a lease. Caller owns the write lock."""
+    C.check_revision(db, n, expect, who)
+    if not old or not old['live'] or old['holder'] != who:
+        raise C.TrkError('no live claim for %s on #%d' % (who, n))
+    if not recovery and not claim_event(db, n, who):
+        raise C.TrkError('no verified assignment on #%d. The lead must review this claim before release' % n)
 
 
 def open_trees(db, n):
@@ -72,15 +122,20 @@ def write(db, n, who, lease, old):
          'until': C.time.strftime('%Y-%m-%dT%H:%M:%SZ', C.time.gmtime(C.time.time() + lease * 60))}
     # An expired ticket claimed under the same name starts a new assignment.
     # Its event invalidates reports based on the previous worker's brief.
-    renewal = mine and (old['live'] or not ticket_mode)
+    renewal = mine and old['live']
     if not renewal:
         f['claimed_at'] = C.now_ts()
-    if db.execute('SELECT 1 FROM claims WHERE ws_id=?', (n,)).fetchone():
+    previous = db.execute('SELECT holder, claimed_at FROM claims WHERE ws_id=?', (n,)).fetchone()
+    if previous:
         C.update_row(db, 'claims', n, f, who, event=False)
     else:
         C.create_row(db, 'claims', dict(f, ws_id=n), who, event=False)
     if not renewal:
-        C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> %s' % (old['holder'] + ' (lease ended)' if old else 'none', who))
+        eid = C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> %s' % (old['holder'] + ' (lease ended)' if old else 'none', who))
+        values = [('claims.claimed_at', previous['claimed_at'] if previous else None, f['claimed_at'])]
+        if previous:
+            values.append(('claims.holder', previous['holder'], who))
+        C.save_event_values(db, eid, values)
 
 
 def grant(db, n, who, lease, old, brief):
@@ -96,7 +151,7 @@ def grant(db, n, who, lease, old, brief):
             raise C.TrkError('this ticket is not available for a worker brief')
 
 
-def claim_one(db, n, who, lease, take, brief=None):
+def claim_one(db, n, who, lease, take, brief=None, expect=None):
     """-> the claim that ended and was taken over, or None."""
     checked = None
     while True:
@@ -106,6 +161,10 @@ def claim_one(db, n, who, lease, take, brief=None):
                 raise C.TrkError('this ticket is not available for a worker brief')
             ticket(db, n)
             old = claim_of(db, n)
+            if expect is not None:
+                check_lease(db, n, who, old, expect)
+                if lease is None:
+                    lease = old['lease_min']
             if old and old['holder'] != who and old['live']:
                 raise C.TrkError('%s holds #%d until %s: take another one (trk claim --next), or write to it (trk tell %d "..")'
                                  % (old['holder'], n, C.timeline_when(old['until']), n))
@@ -150,8 +209,9 @@ def claim_next(db, who, lease, brief=None):
 # ---------------------------------------------------------------- commands
 
 def cmd_claim(args):
-    pos, opts = C.parse(args, vals=('for', 'as'), bools=('next', 'take', 'brief', 'json'))
-    if len(pos) != (0 if opts.get('next') else 1) or (pos and not C.is_id(pos[0])) or (opts.get('next') and opts.get('take')):
+    pos, opts = C.parse(args, vals=('for', 'as', 'if-event'), bools=('next', 'take', 'brief', 'json'))
+    if (len(pos) != (0 if opts.get('next') else 1) or (pos and not C.is_id(pos[0])) or (opts.get('next') and opts.get('take'))
+            or ('if-event' in opts and (opts.get('next') or opts.get('take')))):
         raise C.UsageError(USAGE)
     lease = lease_minutes(opts['for']) if 'for' in opts else None
     who = W.known(opts.get('as'), 'a claim')
@@ -160,7 +220,7 @@ def cmd_claim(args):
     brief = {} if opts.get('brief') else None
     if pos:
         n = int(pos[0])
-        old = claim_one(db, n, who, lease, opts.get('take'), brief)
+        old = claim_one(db, n, who, lease, opts.get('take'), brief, opts.get('if-event'))
     else:
         n, old, passed = claim_next(db, who, lease, brief)
     for x in passed:
@@ -198,21 +258,33 @@ def card(db, n):
             'worktrees': [{k: t[k] for k in ('path', 'branch', 'holder')} for t in open_trees(db, n)]}
 
 
+def release_command(n, who, revision, run='trk'):
+    """Copy only the release reviewed by this worker."""
+    return '%s release %d --as %s --if-event %s' % (run, n, who, revision)
+
+
 def cmd_release(args):
-    pos, opts = C.parse(args, vals=('as',))
-    if len(pos) != 1 or not C.is_id(pos[0]):
+    pos, opts = C.parse(args, vals=('as', 'if-event', 'because'))
+    expect, reason = opts.get('if-event'), opts.get('because', '').strip()
+    if len(pos) != 1 or not C.is_id(pos[0]) or ('because' in opts and not reason):
         raise C.UsageError(USAGE)
-    n, who = int(pos[0]), W.whoami(opts.get('as'))[0]
+    who = W.known(opts.get('as'), 'a guarded release') if expect is not None else W.whoami(opts.get('as'))[0]
+    n = int(pos[0])
     db = C.connect()
     with C.Tx(db):
         old = claim_of(db, n)
         if old is None:
             raise C.TrkError('nobody holds #%d' % n)
+        if expect is not None:
+            check_lease(db, n, who, old, expect, recovery=bool(reason))
         if old['live'] and old['holder'] != who:
-            raise C.TrkError('%s holds #%d until %s. The lead ends it for that agent with: trk release %d --as %s'
-                             % (old['holder'], n, C.timeline_when(old['until']), n, old['holder']))
+            raise C.TrkError('%s holds #%d until %s. The lead can review and run %s --because "reason"'
+                             % (old['holder'], n, C.timeline_when(old['until']), release_command(n, old['holder'], C.row_revision(db, n))))
+        if expect is None and (old['live'] or not reason) and reused_name(db, n, old['holder']):
+            raise C.TrkError('reused name on #%d. Check the original assignment and use --if-event for a live claim or --because for an expired one' % n)
         C.update_row(db, 'claims', n, {'ended_at': C.now_ts()}, who, event=False)
-        C.add_event(db, n, None, who, C.default_session(), 'field', 'claim: %s -> none' % old['holder'])
+        note = 'claim: %s -> none' % old['holder']
+        C.add_event(db, n, None, who, C.default_session(), 'field', note + (' (' + C.safe(reason) + ')' if reason else ''))
         trees = open_trees(db, n)
     db.close()
     print('ok #%d is free' % n)
