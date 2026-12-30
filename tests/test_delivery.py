@@ -717,11 +717,13 @@ class Release(Board):
                 args = ['deliver', source, 'key=rc 35', 'refs=abc1', 'proof=ok', '--apply', '--as', 'lead']
                 self.assertIn('unread', self.bad(*args, '--if-event', preview['revision'], '--bindings', binding))
                 self.assertEqual((self.count(), self.row(target)['stage']), (count, 'integration'))
-                self.ok('claim', source, '--as', 'lead')
+                assignment = json.loads(self.ok('claim', source, '--as', 'lead', '--brief', '--json'))
                 self.assertIn('Stop release', self.ok('inbox', '--as', 'lead', '--peek'))
                 self.assertIn('unread', self.bad(*args))
                 self.ok('inbox', '--as', 'lead', '--full')
-                self.ok('release', source, '--as', 'lead')
+                if state == 'released':
+                    self.assertIn('reused name', self.bad('release', source, '--as', 'lead'))
+                self.ok('release', source, '--as', 'lead', '--if-event', assignment['revision'])
                 self.ok('tell', source, 'My own note', '--as', 'lead')
                 retry = self.deliver('--as', 'lead', proof='ok')
                 self.assertEqual(retry['advanced'], [target])
