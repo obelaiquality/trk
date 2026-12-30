@@ -20,6 +20,43 @@ class Review(Board):
         self.assertEqual([r['path'] for r in rows], sorted({r['path'] for r in rows}))
         return {r['path']: r for r in rows}
 
+    def test_lead_can_find_copies_outside_git_P1585(self):
+        repo = self.repo()
+        root = self.folder('copies')
+        linked = self.tree(repo, 'feature', 'copies/linked')
+        known = self.marked('copies/known')
+        extra = self.marked('copies/extra')
+        returned = self.marked('copies/returned')
+        gone = os.path.join(root, 'gone')
+        active, expired = self.ws(), self.ws()
+        self.ok('claim', str(active), '--as', 'builder')
+        self.ins('claims', ws_id=expired, holder='earlier', lease_min=5, claimed_at='2001-01-01', until='2001-01-02')
+        for ticket, path, state in [(active, known, 'open'), (expired, returned, 'removed'), (self.ws(), gone, 'removed')]:
+            self.ins('worktrees', ws_id=ticket, path=path, state=state)
+
+        # Use the inventory reads a lead can discover on this installation.
+        # A command error cannot count as evidence of a missing copy.
+        before = list(self.d.iterdump())
+        help_text = self.ok('help', 'wt')
+        claims = json.loads(self.ok('claims', '--json'))
+        self.assertEqual({r['holder'] for r in claims if r['live']}, {'builder'})
+        seen = {r['path']: r['state'] for r in self.trees()}
+        self.assertEqual(seen, {known: 'open', returned: 'removed', gone: 'removed'})
+        scanned = self.trees('scan', repo)
+        self.assertIn(linked, [r['path'] for r in scanned if not r['missing']])
+        seen.update((r['path'], 'unregistered') for r in scanned if not r['missing'])
+        if 'wt review' in help_text:
+            rows = self.review(root, '--marker', 'project.json')
+            self.assertEqual(rows[known]['tickets'][0]['claim'], 'builder')
+            if returned in rows:
+                self.assertIsNone(rows[returned]['tickets'][0]['claim'])
+            seen.update((path, row['finding']) for path, row in rows.items())
+        self.assertEqual(before, list(self.d.iterdump()))
+        self.assertEqual(seen[gone], 'removed')
+        for path, expected in [(extra, 'unregistered'), (returned, 'returned')]:
+            with self.subTest(copy=os.path.basename(path)):
+                self.assertEqual(seen.get(path), expected)
+
     def test_shared_folder_and_latest_evidence_in_one_read_P1585(self):
         a, b = self.ws(), self.ws()
         path = self.marked('shared')
