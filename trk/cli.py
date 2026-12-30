@@ -1424,7 +1424,8 @@ def renew(db, actor, ws_id, kind):
 
 def save_event_values(db, event_id, full):
     """Keep the whole old and new value of a field whose event text was cut, so an overwrite can be undone (trk history).
-    Only cut values are stored, so the cost is the long text itself, once. The table is made on first use: no schema bump."""
+    Also store claims.claimed_at and claims.holder for each new assignment so a worker can verify its grant.
+    Create the table on first use without changing the schema version."""
     if not full:
         return
     db.execute('CREATE TABLE IF NOT EXISTS event_values(event_id INTEGER NOT NULL, field TEXT NOT NULL, old TEXT, new TEXT, '
@@ -3809,8 +3810,8 @@ def parse(args, vals=(), bools=()):
         if a.startswith('--') and len(a) > 2:
             k = a[2:]
             name = k.partition('=')[0]
-            if name in opts and name in ('if-event', 'if-changed', 'parent', 'if-source', 'if-destination', 'ended-parent',
-                                         'bindings', 'reaffirm', 'replace', 'as', 'actor', 'board'):
+            if name in opts and name in ('if-event', 'if-claim', 'if-changed', 'parent', 'if-source', 'if-destination', 'ended-parent',
+                                         'bindings', 'reaffirm', 'replace', 'as', 'actor', 'board', 'ack'):
                 raise UsageError('give --%s only once' % name)
             if '=' in k and k.split('=', 1)[0] in vals:
                 k, v = k.split('=', 1)

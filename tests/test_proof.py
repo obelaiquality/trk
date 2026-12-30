@@ -259,10 +259,6 @@ class Api(Proof):
         self.assertEqual((self.status(n), self.status(self.w)), ('waiting', 'in_progress'))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class ReviewLinks(Proof):
     def test_unlinked_finding_needs_review(self):
         self.config(sources=['improve record', 'tracker'], done_needs_proof=True)
@@ -293,3 +289,7 @@ class ReviewLinks(Proof):
         self.assertEqual(out['needs_me'], json.loads(self.ok('q', 'needs_me', '--json')))
         self.assertEqual([d['quote'] for d in out['decisions']], ['Blue'])
         self.assertEqual(out['unclear'][0]['text'], 'why wait?')
+
+
+if __name__ == '__main__':
+    unittest.main()

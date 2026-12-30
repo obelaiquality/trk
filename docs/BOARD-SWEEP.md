@@ -63,11 +63,11 @@ The sweep compares the entire wait with the delivery key, ignoring case and extr
 Use a dependency for ordinary work that another ticket blocks. For a specific release, register the revision and the step after delivery. A worker with a clean Git change can [register it in the hand-back](AGENT-BOARD.md#hand-back-a-change-that-needs-a-release). Otherwise, use the separate wait below. For example, a worker changes a platform on #42 and the release is tracked on #81.
 
 ```sh
-trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --if-event e89 --as iris &&
-trk release 42 --as iris
+registration=$(trk wait 42 source=81 key="Candidate 8" ref=asset-73 then=playtest on=@reviewer next="Check the landing at both edges" --if-event e89 --as iris) &&
+trk release 42 --as iris --if-event "${registration%% *}"
 ```
 
-Use the `revision` in `trk brief 42 --as iris --json` for `e89`. The second command runs only if registration succeeds. Only release a claim that you hold and have handed off.
+Use the `revision` in your brief for `e89`. Wait registration changes that revision. The shell uses the first word of the successful reply as the new event ID. In a JSON client use the `event` field of `wait --json`. If another change intervenes, check the [original assignment](AGENT-BOARD.md#resume-the-same-assignment) before retrying the release. Keep the guard.
 
 The release lead previews the delivery separately. The preview shows which tickets would advance and what still blocks the others. Run it without `refs` to see the requested references. Confirm inclusion against the actual artifact. TRK records evidence supplied by the lead or a build adapter.
 

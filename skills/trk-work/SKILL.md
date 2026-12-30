@@ -23,6 +23,10 @@ Replace example IDs, paths and facts with verified values. Read `trk show ID`. `
 
 At session start or after a handoff, run `trk resume --as iris` with your own stable worker name. Check claims, holds and worktrees. Preview recent unread mail with `trk inbox --as iris --recent --peek`. Claim only new or expired work. For queue work, claim `--next` and use the returned ID.
 
+For a restartable assignment use ticket-level renewal. Save the original `claim_event` and `refresh_command` from `claim --brief --json`. Use that command on a restart. Stop if the assignment changed. Use only the current brief's guarded renewal or release. Save the oldest `inbox --as iris --peek --json` page with your checkpoint before `inbox --as iris --ack RECEIPT`. Reconcile retries by event ID. Keep any pause in effect until resolved.
+
+For an interactive session, read the inbox directly.
+
 ```sh
 trk claim 12 --brief --as iris &&
 trk inbox --full --as iris &&

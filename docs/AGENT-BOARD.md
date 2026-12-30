@@ -58,7 +58,7 @@ If `brief --json` shows `review_required`, use the trusted project adapter for a
 | `trk claim --next` | Take the first visible ready ticket that nobody holds. Automatic assignment skips restricted rows. |
 | `trk groom --suggest --json` | Preview the first free ticket and any [comparable choice](ROA.md#compare-the-next-two-choices). Use `--spare-hours HOURS` to consider independent research. This read never grants a claim. |
 | `trk claim --next --brief --as iris` | Take one ticket and receive its current brief, relevant facts and pending mail. Use a ticket number instead of `--next` for an assignment. |
-| `trk release N` | Give it back with no report. |
+| `trk release N --as iris --if-event e89` | Give it back with no report. Use the revision from your brief. |
 | `trk claims` | Who holds what, and which leases have ended. |
 
 - A claim needs a name. It is a lease of 4 hours, or of `--for` (5m to 7d). By default, each write under your name renews all your claims.
@@ -78,7 +78,17 @@ Add `"claim_renewal": "ticket"` to the board's `trk.config.json` when one worker
 
 In ticket mode, a holder's update on a ticket or its items renews that live lease for its full duration. Reads, agent mail, imports, automatic session links and queue ordering leave leases alone. Use `trk claims --json` to check the holder, `live` and `until` before and after an update.
 
-After expiry, use `trk claim 12 --as iris --brief` to take the ticket again. The same holder keeps the previous duration unless you specify `--for`. A new claim after expiry gives a fresh revision even under the same name. Use that revision with `--if-event` so delayed reports from the old assignment cannot change the new one.
+After expiry, use `trk claim 12 --as iris --brief` to take the ticket again. In ticket mode, the same holder keeps the previous duration unless you specify `--for`. In both modes, an explicit new claim after expiry gives a fresh revision even under the same name.
+
+### Resume the same assignment
+
+Use ticket mode for workers that restart independently. In worker mode, activity on another ticket can extend this worker's leases.
+
+1. Start with `trk claim 12 --as iris --brief --json`. Save the board, ticket, `claim_event` and `refresh_command` with your work. The claim event identifies this assignment. The `revision` changes as work proceeds.
+2. After an interruption or ticket edit, use the saved command, for example `trk brief 12 --as iris --if-claim e81 --json`. Stop if the assignment expired, changed hands or lacks a claim event. Do not take a new claim as part of a retry.
+3. Read the changes. Use `renew_command` to extend the current lease or `release_command` to return it. Both check the reviewed revision. Never remove the guard after a refusal.
+
+If a name has held this ticket more than once, TRK refuses a release by name alone. Older clients can leave a claim without a verified assignment event. In that case, stop automated work. For deliberate recovery, inspect the current claim and worktree. Use the current holder's guarded release with `--because "reason"` to record why you ended a live assignment. For an expired assignment, supply the reason without a live guard. A reason cannot override a failed revision check.
 
 ### Recover an answer before acting
 
@@ -169,7 +179,7 @@ The brief shows up to three pending messages and hand-backs for the named reader
 
 The preview is read-only. It skips parked, done and closed tickets, communication restrictions, failed data boundaries and data outside the public and internal classes. A brief for one of those tickets omits the entire preview. Use `trk timeline N` for the ticket's history. Messages stay separate from notes in a brief.
 
-The board is shared local storage. Names route messages. They do not authenticate users. `trk handbacks` is a shared activity list, and `--new` uses the same hand-back cursor as the inbox. Use `--peek` for a non-consuming scan. Anyone with database access can inspect history. Keep blind tests and restricted material on a separate board.
+The board is shared local storage. Names route messages. They do not authenticate users. `trk handbacks` is a shared activity list. Reading an addressed report in the inbox also marks it read in `handbacks --new`. Reports to other leads stay in that list until you read them. Use `--peek` for a non-consuming scan. Anyone with database access can inspect history. Keep blind tests and restricted material on a separate board.
 
 | Command | Effect |
 |---|---|
@@ -178,7 +188,18 @@ The board is shared local storage. Names route messages. They do not authenticat
 | `trk inbox --as NAME --recent --peek --full` | Preview the newest visible unread messages first. All cursors stay in place. |
 | `trk inbox --as NAME --full` | Read the next page in full and advance the cursors for that page. |
 
-The ordinary inbox starts with the oldest pending message. Its page can include tickets omitted from the brief. A cursor records how far the list advanced. It gives no proof that a reader acted on a message.
+The ordinary inbox starts with the oldest pending message. Its page can include tickets omitted from the brief. TRK advances the cursor after it writes and flushes the page. If the output fails or a ticket changes during delivery, a message can appear again. Use the event ID to recognise repeats. A successful write gives no proof that a reader acted on the message.
+
+#### Save a page before acknowledging it
+
+For work that can outlive a session, separate reading from acknowledgement.
+
+1. Run `trk inbox --as iris --peek --json`. Use the oldest page. Only a named reader can get a `receipt`. The page must contain mail. Any ticket mail needs a verified live claim.
+2. Save the page and its receipt with your private checkpoint. Store event IDs with the steps still to take. Keep the original board and worker name. If a nonempty page lacks a receipt, check the assignment before continuing.
+3. After the save succeeds, run `trk inbox --as iris --ack RECEIPT --json` with the exact receipt. Check the returned `acknowledged` event IDs against the saved page. A new message after that page stays unread.
+4. On interruption or refusal, preview again. Compare the new page with your saved event IDs. Resume outstanding steps once. Never substitute an ordinary consuming read for a failed acknowledgement.
+
+TRK checks the board, reader, message contents and ticket assignments in one transaction. A repeated receipt cannot advance a second page. Receipts do not authenticate the reader, remove a pause or confirm that the work succeeded.
 
 If a first page of 50 messages hides newer mail, the ordinary `--peek` can list newer references in `recent_refs` with `--json`. Use `--recent` only with `--peek`. Omit message IDs and `--finished`. Repeat the ordinary inbox read without `--peek` to advance through older pages.
 
@@ -211,7 +232,7 @@ By default, the ticket waits for the lead and your claim ends. One call writes t
 - `head`, `proved`, `red` and `lead` (what the lead must do) are required. Write `none` where there is nothing.
 - Give each field once. A handback with `--if-event` or a release registration rejects repeated fields and leaves the claim intact. If a check fails, describe it in `red`. Use `&&` between dependent shell commands so a later read cannot hide a failed write.
 - Use `status=in_progress` for a progress report while you continue the work. It renews your live claim. `to=NAME` names the lead who gets the report. It does not transfer the claim.
-- A later `trk set` keeps the claim even when you change the status or stage. To give up the claim without another report, run `trk release 12 --as NAME` with the name you used to claim the ticket.
+- A later `trk set` keeps the claim even when you change the status or stage. To return the ticket without another report, use the [release command for this assignment](#resume-the-same-assignment).
 - When you finish your own active ticket with `trk done`, your claim ends. This includes `--items`. Finishing an item alone or finishing someone else's ticket does not release their claim.
 - For example, `trk done 42 "Both edge checks passed" --actor iris --if-event e87` finishes active work at revision `e87` and clears the completed next step. It refuses a new event, a pending review, an open dependency or worktree, or items left unresolved. Use `--items` only for an intentional move or closure. Existing proof and approval requirements still apply.
 - A handback arriving during a registered release wait, playtest or decision adds a report and leaves the hold in place. Read the latest brief before changing who reviews the work.

@@ -4,7 +4,9 @@ One call writes one event of kind `handback`, the commit as a ref to check, the 
 transaction. The kind is not in ENUMS, so `trk event`, ingest and the page cannot write one. The text of the event is the record:
 a label starts each part, and the further lines of a part are indented, so that no value can pose as another part.
 """
+from contextlib import closing
 import re
+import sys
 
 from trk import cli as C
 from trk import who as W
@@ -58,7 +60,21 @@ def seen(db, name, box):
 
 
 def move_to(db, name, box, event_id):
-    db.execute('INSERT OR REPLACE INTO cursors(name, box, seen, at) VALUES(?,?,?,?)', (name, box, event_id, C.now_ts()))
+    # Another reader may have finished a later page while this one was printing.
+    if event_id > seen(db, name, box):
+        db.execute('INSERT OR REPLACE INTO cursors(name, box, seen, at) VALUES(?,?,?,?)', (name, box, event_id, C.now_ts()))
+
+
+def deliver(render, *args, **kwargs):
+    """Finish one CLI page before taking its receipt. print() alone ignores short writes."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    with redirect_stdout(StringIO()) as page:
+        render(*args, **kwargs)
+    text = page.getvalue()
+    if sys.stdout.write(text) != len(text):
+        raise BrokenPipeError('incomplete page')
+    sys.stdout.flush()
 
 
 # ---------------------------------------------------------------- write
@@ -183,6 +199,12 @@ def do_handback(db, n, f, who, session, *, guarded=False):
 # ---------------------------------------------------------------- commands
 
 SELECT = "SELECT e.*, w.title FROM events e JOIN workstreams w ON w.id=e.ws_id WHERE e.kind='handback'"
+# An inbox sees only its own addressed reports. The full list also includes those for other leads.
+ADDRESSED = "(instr('\n'||e.text||'\n', ?) OR (?=? AND NOT instr('\n'||e.text, '\nto: ')))"
+
+
+def address(who):
+    return ('\nto: ' + who + '\n', who, W.LEAD)
 
 
 def cmd_handback(args):
@@ -199,6 +221,11 @@ def cmd_handback(args):
         eid, why, ref_state = do_handback(db, n, f, who, opts.get('session') or C.default_session(), guarded='if-event' in opts)
         # The report renews the writer's claims. Read the resulting lease before another worker can take the ticket.
         kept = claim_of(db, n) if why or f['status'] == 'in_progress' else None
+        release = None
+        if kept and kept['live'] and kept['holder'] == who:
+            from trk.claims import claim_event, release_command
+            verified = claim_event(db, n, who)
+            release = release_command(n, who, C.row_revision(db, n))
     if why:
         print('ok %s is on record; %s, so its state stays' % (C.event_ref(eid), why))
     else:
@@ -210,8 +237,9 @@ def cmd_handback(args):
         if ref_state is not None:
             line += '; commit %s %s' % (f['head'][:7], 'is marked done' if ref_state == 'done' else 'waits for a check')
         print(line)
-    if kept and kept['live'] and kept['holder'] == who:
-        print(C.as_run('  %s still holds #%d until %s. To hand it over, run trk release %d --as %s' % (who, n, C.timeline_when(kept['until']), n, who)))
+    if release:
+        hint = 'To hand it over, run' if verified else 'Unverified assignment. Ask the lead to review it and add --because with the reason to'
+        print(C.as_run('  %s still holds #%d until %s. %s %s' % (who, n, C.timeline_when(kept['until']), hint, release)))
 
 
 def show(ref, opts):
@@ -238,16 +266,23 @@ def cmd_handbacks(args):
     limit = opts.get('limit', '20')
     if pos or not (C.is_id(limit) and 0 < int(limit) <= 1000):
         raise C.UsageError(USAGE)
-    db = C.connect()
-    if opts.get('new'):
+    with closing(C.connect(readonly=bool(opts.get('peek')))) as db:
+        if not opts.get('new'):
+            rows = db.execute(SELECT + ' ORDER BY e.id DESC LIMIT ?', (int(limit),)).fetchall()
+            return show_list(rows, opts)
         who, counts = W.whoami(opts.get('as')) if opts.get('peek') else W.reader(opts.get('as'))
+        db.execute('BEGIN')
+        rows = db.execute(SELECT + ' AND e.id>? AND (e.id>? OR NOT ' + ADDRESSED + ') ORDER BY e.id DESC',
+                          (seen(db, who, 'handbacks'), seen(db, who, 'addressed')) + address(who)).fetchall()
+        db.rollback()
+        if not rows or not counts or opts.get('peek'):
+            return show_list(rows, opts)
+        deliver(show_list, rows, opts)
         with C.Tx(db):
-            rows = db.execute(SELECT + ' AND e.id>? ORDER BY e.id DESC', (seen(db, who, 'handbacks'),)).fetchall()
-            if rows and counts and not opts.get('peek'):
-                move_to(db, who, 'handbacks', rows[0]['id'])
-    else:
-        rows = db.execute(SELECT + ' ORDER BY e.id DESC LIMIT ?', (int(limit),)).fetchall()
-    db.close()
+            move_to(db, who, 'handbacks', rows[0]['id'])
+
+
+def show_list(rows, opts):
     if opts.get('json'):
         return C.jprint([as_json(e) for e in rows])
     if not rows:

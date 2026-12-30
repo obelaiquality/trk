@@ -158,11 +158,15 @@ class Access(Claiming):
                 self.lapse(w)
                 parent = self.read(w, name=None)
                 child = self.read('item:%d' % i, name=None)
+                revision = parent['revision']
                 if renewal == 'same ticket':
                     self.claim(w, 'orchestrator')
+                    # A new explicit grant invalidates the sleeping worker's revision, even under the same name.
+                    self.bad('set', str(w), 'next_step=x', '--if-event', revision)
+                    revision = cli.row_revision(self.d, w)
+                    self.assertNotEqual(revision, parent['revision'])
                 else:
                     self.ok('event', str(other), 'Still here', '--actor', 'orchestrator')
-                revision = parent['revision']
                 self.assertEqual(cli.row_revision(self.d, w), revision)
                 self.assertFalse(self.read(w, name=None)['commands'])
                 self.bad('set', str(w), 'next_step=x', '--if-event', revision)

@@ -1,6 +1,6 @@
 """Tests for messages between agents (docs/AGENT-BOARD.md): only what is new, for the right reader, nothing lost, and safe to read.
 Temp folders and invented data only. Run: python3 -m unittest tests.test_mail"""
-import json, os, sys, unittest
+import io, json, os, sys, unittest
 from unittest import mock
 
 REAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +28,118 @@ class Mail(Board):
 
 
 class Reader(Mail):
+    def test_an_interrupted_inbox_leaves_the_page_unread_P1766(self):
+        n = self.ws('Gate')
+        self.claim(n, 'iris')
+        self.tell(n, 'Check the hinge')
+        self.tell('@iris', 'Review this first')
+        self.back(self.ws('Frame'), 'fern', 'to=iris')
+        expected = self.new('iris', '--peek')
+        self.assertEqual(len(expected), 3)
+        with mock.patch.object(cli, 'jprint', side_effect=BrokenPipeError):
+            self.cli('inbox', '--as', 'iris', '--json')
+        self.assertEqual(self.new('iris', '--peek'), expected)
+        for fail in ('short', 'flush'):
+            with self.subTest(fail=fail), mock.patch.object(sys, 'stdout', wraps=io.StringIO()) as out:
+                if fail == 'short':
+                    out.write.return_value = 1
+                else:
+                    out.flush.side_effect = BrokenPipeError
+                with self.assertRaises(BrokenPipeError):
+                    mail.cmd_inbox(['--as', 'iris', '--full'])
+                self.assertEqual(self.new('iris', '--peek'), expected)
+        self.assertEqual(self.new('iris'), expected)
+        self.assertEqual(self.new('iris'), [])
+
+    def test_a_stop_after_flush_rolls_back_the_whole_receipt(self):
+        n = self.ws('Gate')
+        self.claim(n, 'iris')
+        self.tell(n, 'Check the hinge')
+        self.tell('@iris', 'Review this first')
+        expected = self.new('iris', '--peek')
+        mark = mail.mark
+
+        def interrupted(*args):
+            out.flush.assert_called_once()
+            mark(*args)
+            raise SystemExit(73)
+
+        with mock.patch.object(sys, 'stdout', wraps=io.StringIO()) as out, mock.patch.object(mail, 'mark', interrupted):
+            with self.assertRaises(SystemExit):
+                mail.cmd_inbox(['--as', 'iris'])
+        self.assertEqual(self.new('iris'), expected)
+        self.assertEqual(self.new('iris'), [])
+
+    @mock.patch.object(cli, 'now_ts', lambda: '2001-01-01T00:00:00Z')
+    def test_slow_output_cannot_take_the_next_assignment_mail(self):
+        cli.config()['claim_renewal'] = 'ticket'
+        for replacement in ('iris', 'fern'):
+            n = self.ws('Gate')
+            self.claim(n, 'iris')
+            self.tell(n, 'Move the latch')
+            self.tell('@iris', 'Your own note')
+
+            def take_over():
+                # Expire and reassign in the same second. Timestamps alone cannot identify the claim.
+                self.d.execute("UPDATE claims SET until='2000-01-01T00:00:00Z' WHERE ws_id=?", (n,))
+                self.d.commit()
+                self.claim(n, replacement)
+
+            with mock.patch.object(sys, 'stdout', wraps=io.StringIO()) as out:
+                out.flush.side_effect = take_over
+                mail.cmd_inbox(['--as', 'iris', '--json'])
+                out.flush.assert_called_once()
+            self.assertEqual(self.new(replacement), [('lead', n, 'Move the latch')])
+            self.assertEqual(self.new('iris'), [])
+
+    def test_expiry_and_a_late_pause_during_output_keep_ticket_mail_unread(self):
+        cli.config()['claim_renewal'] = 'ticket'
+        a, b = self.ws('East'), self.ws('West')
+        for n in (a, b):
+            self.claim(n, 'iris')
+            self.tell(n, 'Check the hinge')
+
+        def while_printing():
+            self.d.execute("UPDATE claims SET until='2000-01-01T00:00:00Z' WHERE ws_id=?", (a,))
+            self.d.commit()
+            self.ok('pause', str(b), 'Wait for review', '--as', 'fern', '--if-event', cli.row_revision(self.d, b))
+
+        with mock.patch.object(sys, 'stdout', wraps=io.StringIO()) as out:
+            out.flush.side_effect = while_printing
+            mail.cmd_inbox(['--as', 'iris'])
+        self.assertEqual([r[0] for r in self.sql('SELECT mail_seen FROM claims')], [0, 0])
+        self.assertEqual(len(self.new('iris')), 2)
+        brief = json.loads(self.ok('brief', str(b), '--as', 'iris', '--json'))
+        self.assertTrue(brief['attention']['refs'])
+        self.claim(a, 'fern')
+        self.assertEqual(self.new('fern'), [('lead', a, 'Check the hinge')])
+
+    def test_a_second_reader_can_finish_the_next_page_during_output(self):
+        n = self.ws('House')
+        self.claim(n, 'iris')
+        for msg in ('one', 'two'):
+            self.tell('@iris', msg)
+            self.tell(n, msg)
+            self.back(self.ws('Hinge'), 'fern', 'to=iris')
+
+        def other_reader():
+            for msg in ('one', 'two'):
+                page = self.new('iris')
+                self.assertEqual([row[2] for row in page[:2]], [msg, msg])
+                self.assertEqual(len(page), 3)
+            self.tell('@iris', 'three')
+
+        with mock.patch.object(mail, 'PAGE', 3), mock.patch.object(sys, 'stdout', wraps=io.StringIO()) as out:
+            out.flush.side_effect = other_reader
+            mail.cmd_inbox(['--as', 'iris'])
+            out.flush.assert_called_once()
+        self.assertEqual(self.new('iris'), [('lead', None, 'three')])
+
+    def test_an_empty_page_needs_no_write_transaction(self):
+        with mock.patch.object(cli, 'Tx', side_effect=AssertionError('empty write')):
+            self.assertEqual(self.new('iris'), [])
+            self.assertEqual(json.loads(self.ok('handbacks', '--new', '--as', 'iris', '--json')), [])
+
     def test_a_name_gets_its_mail_once(self):
         self.tell('@w1', 'one')
         self.tell('@w11', 'not for w1')
@@ -127,6 +239,127 @@ class Reader(Mail):
             for _ in range(4):
                 got += [m[2] for m in self.new('w1')]
         self.assertEqual(got, ['m%d' % i for i in range(7)])
+
+
+class Checkpoint(Mail):
+    def peek(self, *args):
+        return json.loads(self.ok('inbox', '--as', 'iris', '--peek', '--json', *args))
+
+    def ack(self, receipt):
+        return json.loads(self.ok('inbox', '--as', 'iris', '--ack', receipt, '--json'))
+
+    def refused(self, receipt, reader='iris'):
+        before = list(self.d.iterdump())
+        self.bad('inbox', '--as', reader, '--ack', receipt)
+        self.assertEqual(list(self.d.iterdump()), before)
+
+    def test_checkpoint_before_acknowledging_the_oldest_page(self):
+        self.tell('@iris', 'Original')
+        with mock.patch.object(cli, 'jprint', side_effect=BrokenPipeError):
+            self.cli('inbox', '--as', 'iris', '--peek', '--json')
+        page = self.peek()
+        self.assertEqual([r['text'] for r in page['mail']], ['Original'])
+        self.assertIn('receipt', page)
+        self.assertLess(len(page['receipt']), 80)
+        self.assertEqual(self.peek(), page)
+        self.tell('@iris', 'Later')
+        self.assertEqual(self.ack(page['receipt']), {'for': 'iris', 'acknowledged': [page['mail'][0]['ref']]})
+        self.refused(page['receipt'])
+        self.assertEqual(self.new('iris'), [('lead', None, 'Later')])
+        self.assertNotIn('receipt', self.peek())
+
+    def test_receipt_is_local_to_the_reader_board_and_exact_event_content(self):
+        import sqlite3
+        from contextlib import closing
+        self.tell('@iris', 'Original')
+        token = self.peek()['receipt']
+        self.refused(token, 'fern')
+        clone = os.path.join(self.tmp, 'twin.db')
+        with closing(sqlite3.connect(clone)) as other:
+            self.d.backup(other)
+            with mock.patch.object(cli, 'DB', clone), mock.patch.object(self, 'd', other):
+                self.assertNotEqual(token, self.peek()['receipt'])
+                self.refused(token)
+        self.d.execute("UPDATE events SET text='@iris: Revised' WHERE kind='tell'")
+        self.d.commit()
+        self.refused(token)
+        self.assertEqual(self.new('iris'), [('lead', None, 'Revised')])
+
+    def test_ack_lost_reply_leaves_the_following_page_untouched(self):
+        self.tell('@iris', 'Original')
+        self.tell('@iris', 'Following')
+        with mock.patch.object(mail, 'PAGE', 1):
+            first = self.peek()
+            self.assertTrue(first['more'])
+            self.assertTrue(first['recent_refs'])
+            with mock.patch.object(cli, 'jprint', side_effect=BrokenPipeError):
+                self.cli('inbox', '--as', 'iris', '--ack', first['receipt'], '--json')
+            self.refused(first['receipt'])
+            second = self.peek()
+            self.assertEqual([r['text'] for r in second['mail']], ['Following'])
+            self.assertEqual(self.ack(second['receipt'])['acknowledged'], first['recent_refs'])
+            self.assertFalse(self.peek()['mail'])
+
+    def test_ambiguous_legacy_assignment_gets_no_receipt(self):
+        n = self.ws('Hinge')
+        self.ins('claims', ws_id=n, holder='iris', claimed_at='2001-01-01T00:00:00Z',
+                 until='2099-01-01T00:00:00Z', lease_min=5)
+        self.tell(n, 'Review')
+        page = self.peek()
+        self.assertEqual(len(page['mail']), 1)
+        self.assertNotIn('receipt', page)
+        self.assertEqual(self.new('iris'), [('lead', n, 'Review')])
+
+    def test_failure_at_the_last_ticket_rolls_back_every_cursor(self):
+        n = self.ws('Gate')
+        self.claim(n, 'iris')
+        self.tell('@iris', 'Direct')
+        self.back(self.ws('Hinge'), 'fern', 'to=iris')
+        self.tell(n, 'Review')
+        page = self.peek()
+        # The grant was valid at the comparison, but the last live check now fails.
+        with mock.patch.object(mail, 'claim_of', return_value=None):
+            self.refused(page['receipt'])
+        self.assertEqual(self.peek(), page)
+        self.assertEqual(len(self.ack(page['receipt'])['acknowledged']), 3)
+
+    @mock.patch.object(cli, 'now_ts', lambda: '2001-01-01T00:00:00Z')
+    def test_a_new_lease_or_pause_invalidates_the_whole_receipt(self):
+        cli.config()['claim_renewal'] = 'ticket'
+        n = self.ws('Hinge')
+        self.claim(n, 'iris')
+        self.tell('@iris', 'Original')
+        self.tell(n, 'Check this')
+        old = self.peek()
+        self.d.execute("UPDATE claims SET until='2000-01-01T00:00:00Z' WHERE ws_id=?", (n,))
+        self.d.commit()
+        self.claim(n, 'iris')
+        self.assertEqual(self.peek()['mail'], old['mail'])
+        self.refused(old['receipt'])
+        new = self.peek()['receipt']
+        self.ok('pause', str(n), 'Look first', '--as', 'reviewer', '--if-event', cli.row_revision(self.d, n))
+        self.refused(new)
+        self.assertEqual(len(self.ack(self.peek()['receipt'])['acknowledged']), 3)
+        self.assertTrue(json.loads(self.ok('brief', str(n), '--json', '--as', 'iris'))['attention']['refs'])
+
+    def test_only_a_named_oldest_page_gets_a_receipt_and_ack_takes_no_filters(self):
+        self.back(self.ws('Gate'), 'fern', 'to=iris')
+        first = self.peek()
+        ref = first['mail'][0]['ref']
+        for args in (('--recent',), (ref,)):
+            self.assertNotIn('receipt', self.peek(*args))
+        for args in (('--peek',), ('--recent',), ('--finished', '1'), ('--full',), (ref,), ('--ack', 'again')):
+            self.usage('inbox', '--as', 'iris', '--ack', first['receipt'], *args)
+        for token in ('', '0', 'x' * 5000):
+            self.usage('inbox', '--as', 'iris', '--ack', token)
+        with mock.patch.dict(os.environ, TRK_PROG='', TRK_ACTOR='iris'):
+            self.usage('inbox', '--ack', first['receipt'])
+            self.assertNotIn('receipt', json.loads(self.ok('inbox', '--peek', '--json')))
+        with mock.patch.dict(os.environ, TRK_PROG='python3 tools/board.py task', TRK_ACTOR='iris'):
+            projected = json.loads(self.ok('inbox', '--peek', '--json'))
+            self.assertEqual(projected, first)
+            self.assertIn(ref, self.ok('inbox', '--ack', projected['receipt']))
+        self.assertEqual(json.loads(self.ok('handbacks', '--new', '--as', 'iris', '--json')), [])
 
 
 class Text(Mail):
