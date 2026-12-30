@@ -459,6 +459,8 @@ trk check 4 ABC-12 state="Closed" via="tracker_a get ABC-12"
 
 The state goes through the same path as ingest (the source's `state_map`), `checked_at` is set, and one row is appended to the `checks` table: ref, previous state, new state, a verdict, `via`, actor, session and time. The verdict is `first` (no check saved before), `confirmed` (same state), `changed`, or `reopened` (a `done` or `cancelled` ref moved back to an open state, including to `unknown`). `trk check` needs no network and refuses without `via`. It refuses an unknown workstream, an unknown source, a `source` or `kind` that differs from the stored ref, and an unknown ref given without `source=` and `kind=`. A subagent's summary or a keyword search is not a check. The `checks` table cannot be updated or deleted.
 
+If you omit `source=`, TRK refuses a `via` that gives only the stored source name or a configured source name. Include the command or read method, such as `via="tracker_a get ABC-12"`. If a client drops a filter and sends only source names, stop the refresh. Use a client that sends the selected ref and revision.
+
 To update one existing ref, read the revision from `trk brief 4 --json`. Replace `e17` with that revision. Use the exact source and ref on the ticket.
 
 ```

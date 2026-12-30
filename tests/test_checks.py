@@ -291,6 +291,36 @@ class GuardedCheck(Base):
         return ['check', '1', 'ABC-1', 'state=' + state, 'via=tracker_a get ABC-1', 'source=tracker_a',
                 '--if-changed', '--if-event', self.revision()]
 
+    def test_an_implicit_source_label_cannot_refresh_a_board(self):
+        self.config(done_needs_proof=True)
+        self.add_ref()
+        self.check(state='Closed')
+        self.ok('done', '1', 'Checked')
+        self.add_ref(ws=2)
+        self.ok('set', 'ref:2', 'state=cancelled')
+        before = self.snapshot()
+        # A legacy wrapper discarded its selection and sent one bare source name per row.
+        # The source on a row can also change between the export and this request.
+        for ws, state, via in [('1', 'open', 'tracker_a'), ('1', 'done', '  TRACKER_A '),
+                               ('2', 'open', 'tracker_a'), ('2', 'done', 'code_host')]:
+            self.refuse('read method', 'check', ws, 'ABC-1', 'state=' + state, 'via=' + via)
+        self.refuse('is not on workstream', 'check', '1', 'MISSING', 'state=open', 'via=tracker_a')
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn('(reopened)', self.ok(*self.command()))
+        self.assertEqual(self.ok(*self.command()), 'no change')
+        self.assertIn('(confirmed)', self.check())
+        self.assertEqual(self.q('SELECT state FROM refs WHERE ws_id=2'), [{'state': 'cancelled'}])
+
+    def test_a_connector_can_name_its_source_or_describe_the_read(self):
+        with open(self.cfg_file, 'w') as f:
+            json.dump({'sources': ['change log', 'code_host']}, f)
+        cli._config_cache.clear()
+        self.check('C-7', 'open', 1, 'change log', 'source=change log', 'kind=change')
+        self.refuse('read method', 'check', '1', 'C-7', 'state=done', 'via=CHANGE   Log', 'source= ')
+        self.assertIn('(confirmed)', self.check('C-7', 'open', 1, 'change log', 'source=change log'))
+        self.assertIn('(changed)', self.check('C-7', 'done', 1, 'change log get C-7'))
+        self.assertIn('(confirmed)', self.check('C-7', 'done', 1, 'git'))
+
     def test_distinct_proof_of_the_same_state_is_saved_once(self):
         self.add_ref()
         for n in (42, 45):
