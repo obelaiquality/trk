@@ -5989,13 +5989,41 @@ def ui_version(ui_dir=None):
 UI_ADDR_FILE = '.trk-ui-addr'
 
 
+def _windows_started(pid):
+    """Return a live process's creation time. On Windows even os.kill(pid, 0) can end it."""
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32')
+    api.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    api.OpenProcess.restype = wintypes.HANDLE
+    api.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    api.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = api.OpenProcess(0x1000 | 0x100000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if not handle:
+        return None
+    try:
+        start, end, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not api.GetProcessTimes(handle, start, end, kernel, user):
+            return None
+        if api.WaitForSingleObject(handle, 0) != 258:  # only WAIT_TIMEOUT means still running
+            return None
+        return (start.dwHighDateTime << 32) | start.dwLowDateTime
+    finally:
+        api.CloseHandle(handle)
+
+
 def ui_addr_write(port):
     """Note which port this tracker's page listens on, beside its database (owner-only), for `trk ui --url`."""
     p = os.path.join(root_dir(), UI_ADDR_FILE)
     tmp = '%s.%d.tmp' % (p, os.getpid())
+    note = {'port': port, 'pid': os.getpid()}
+    if os.name == 'nt':
+        note['started'] = _windows_started(note['pid'])
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as f:
-        json.dump({'port': port, 'pid': os.getpid()}, f)
+        json.dump(note, f)
     os.replace(tmp, p)
 
 
@@ -6022,14 +6050,19 @@ def ui_addr_read():
         with open(p, encoding='ascii') as f:
             d = json.load(f)
         port, pid = d['port'], d['pid']
-        if not (isinstance(port, int) and isinstance(pid, int) and 0 < port < 65536 and pid > 0):
+        if not (type(port) is int and type(pid) is int and 0 < port < 65536 and 0 < pid < 2**32):
             return None
-        os.kill(pid, 0)
+        if os.name == 'nt':
+            started = d.get('started')
+            if type(started) is not int or started <= 0 or _windows_started(pid) != started:
+                return None
+        else:
+            os.kill(pid, 0)
         socket.create_connection(('127.0.0.1', port), timeout=0.5).close()
         return port
     except PermissionError:
         return None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return None
 
 

@@ -614,4 +614,4 @@ None is required. With none connected, the `sweep` skill says so and stops; ever
 
 **Can several people use one board?** It is built for one person. Two people editing one file over a shared drive is not supported.
 
-**Can I use it on Windows?** The code is plain Python with no platform-specific parts, but it is only tested on macOS so far. Try it as `python bin\trk` or `python -m trk` from the repo folder.
+**Can I use it on Windows?** Run `python -m trk` from the repo folder. Windows support is still under test. On Windows, `trk ui --url` checks the process ID and start time. If you started the page with an older version, restart it once so TRK can save the start time. You can also use `trk ui --url --port N` if you know the port for this board.
