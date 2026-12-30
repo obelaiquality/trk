@@ -90,13 +90,17 @@ def _print(d):
 
 
 def cmd_resume(args):
-    pos, opts = C.parse(args, vals=('as',), bools=('json',))
+    pos, opts = C.parse(args, vals=('as', 'since', 'until'), bools=('json',))
     # Project wrappers may translate --as to TRK_ACTOR for all subcommands.
     name = opts.get('as') or (C.prog() and os.environ.get('TRK_ACTOR'))
-    if pos or not name:
-        raise C.UsageError('usage: trk resume --as NAME [--json]')
+    if pos or not name or ('until' in opts and 'since' not in opts):
+        raise C.UsageError('usage: trk resume --as NAME [--since UTC [--until UTC]] [--json]')
     worker = W.checked(name, '--as')
     with closing(C.connect(readonly=True)) as db:
         db.execute('BEGIN')
+        if 'since' in opts:
+            from trk import shift
+            result = shift.review(db, worker, opts['since'], opts.get('until'))
+            return C.jprint(result) if opts.get('json') else shift.show(result)
         result = snapshot(db, worker)
     return C.jprint(result) if opts.get('json') else _print(result)

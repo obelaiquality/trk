@@ -17,6 +17,21 @@ To start a worker on ticket N, run `trk brief N --as NAME` with the worker's nam
 
 `resume` is a read-only preview. It cannot renew a lease, acquire the next ticket, mark mail read or release a hold. Use `--json` for the references and `more_*` flags. Check `trk claims` and `trk wt` for entries beyond the preview.
 
+## Review a shift
+
+Run `trk resume --as iris --since 2026-06-01T18:00:00Z --until 2026-06-02T07:00:00Z` to see which visible tickets Iris touched. A date alone means midnight UTC. The start counts and the end does not. Omit `--until` for everything since the start.
+
+Each ticket appears once. Open decisions and pending approvals come first, followed by review stops and results to check again. Holds, active claims and ticket stages reflect the board when you run the command. A later status change or withdrawn check can move a result to `recheck`. Inspect a ticket with `trk show 12 --full` and review an outstanding message with the printed inbox command. Keep both out of blind tests.
+
+| Result | Meaning |
+| --- | --- |
+| `verified` | The board shows a verified completion with a documented matching check by this worker during the shift. Older work can qualify. |
+| `merge observed` in JSON | A checked change went from an unfinished state to merged. The count covers verified tickets with this evidence. TRK cannot tell who merged it or when it shipped. |
+| `unconfirmed` or `recheck` | The completion lacks evidence for this window, the evidence changed or an outstanding hold needs review. |
+| `retired` | The ticket was closed. |
+
+`--json` gives event, check, handback and delivery references, current revisions and inspection commands. It omits private text and does not advance the inbox. The local board fingerprint helps separate copies with the same ticket numbers. A missing fingerprint prevents matching outside records. TRK leaves the remaining budget unknown because a board activity log cannot establish a spending limit. Request a fresh brief before acting on a ticket.
+
 ## Worktrees
 
 | Command | Effect |
