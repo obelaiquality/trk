@@ -213,3 +213,29 @@ class Shift(Base):
         result = self.read()
         self.assertEqual(result['counts'], {'recheck': 1})
         self.assertEqual(result['merge_transitions'], 0)
+
+    def test_a_decision_stage_routes_review_once_without_an_extra_question_P1775(self):
+        for kind in ('stage alone', 'stage and decision', 'stage and approval'):
+            with self.subTest(kind=kind):
+                self.d.execute('UPDATE workstreams SET parked=1')
+                n = self.ws('private choice', status='waiting', stage='decision', waiting_on='private reviewer')
+                self.event(n)
+                if kind == 'stage and decision':
+                    self.ins('decisions', ws_id=n, question='private answer')
+                elif kind == 'stage and approval':
+                    self.ins('approvals', ws_id=n, status='pending')
+                self.event(self.ws('Later ordinary activity', status='waiting', stage='playtest'))
+                self.event(self.ws('private hold', status='waiting', stage='decision', boundary_ok=0))
+                self.event(self.ws('Retired', status='closed'))
+                report = self.read()
+                self.assertEqual(report['tickets'][0]['ws_id'], n)
+                self.assertEqual(report.get('review_needed'), 1)
+                self.assertEqual([t['ws_id'] for t in report['tickets'] if t['review_needed']], [n])
+                self.assertEqual(report['decisions'], int(kind == 'stage and decision'))
+                self.assertEqual(report['approvals'], int(kind == 'stage and approval'))
+                text = self.ok('resume', '--as', 'sky', '--since', OPEN, '--until', END)
+                self.assertIn('#%d' % n, text.splitlines()[1])
+                self.assertIn('trk show %d --full' % n, text)
+                self.assertNotIn('private', text + json.dumps(report))
+                if kind == 'stage alone':
+                    self.assertIn('awaiting decision', text.splitlines()[1])

@@ -81,9 +81,12 @@ def _row(db, worker, start, end, event):
     approvals = [r[0] for r in db.execute(
         "SELECT id FROM approvals WHERE ws_id=? AND status='pending' ORDER BY id", (n,))]
     critical = attention.pending(db, n)
-    if state == 'verified' and (decisions or approvals or event['dependencies']):
+    # A project may route a human decision by stage alone, without adding a question row.
+    review_needed = stage == 'decision' or bool(decisions or approvals)
+    if state == 'verified' and (review_needed or event['dependencies']):
         state = 'recheck'
     return dict(ws_id=n, state=state, current_status=status, stage=stage, open_decisions=decisions,
+                review_needed=review_needed,
                 pending_approvals=approvals, dependencies=event['dependencies'],
                 critical=list(map(C.event_ref, critical)), fetch=attention.fetch(critical),
                 inspect=C.as_run('trk show %d --full' % n),
@@ -117,10 +120,11 @@ def review(db, worker, since, until=None):
         LEFT JOIN claims c ON c.ws_id=w.id AND c.ended_at IS NULL AND c.until>?
         WHERE {C.SHARE_SQL}""", (worker, start, end, end, end, end, C.now_ts()))
     tickets = [_row(db, worker, start, end, r) for r in events]
-    tickets.sort(key=lambda r: (not (r['open_decisions'] or r['pending_approvals']), not r['critical'],
+    tickets.sort(key=lambda r: (not r['review_needed'], not r['critical'],
                                 r['state'] != 'recheck', not r['dependencies'], -r['ws_id']))
     return dict(read_only=True, board=_board(db), worker=worker, since=start, until=end,
                 total=len(tickets), tickets=tickets,
+                review_needed=sum(t['review_needed'] for t in tickets),
                 counts=dict(Counter(t['state'] for t in tickets)),
                 decisions=sum(len(t['open_decisions']) for t in tickets),
                 approvals=sum(len(t['pending_approvals']) for t in tickets),
@@ -130,10 +134,11 @@ def review(db, worker, since, until=None):
 
 def show(result):
     width = max(40, shutil.get_terminal_size().columns)
-    print('%d tickets · %d decisions · %d approvals' %
-          (result['total'], result['decisions'], result['approvals']))
+    print('%d tickets · %d for review' % (result['total'], result['review_needed']))
     for t in result['tickets']:
         bits = ['#%s' % t['ws_id'], t['state']]
+        if t['stage'] == 'decision' and not (t['open_decisions'] or t['pending_approvals']):
+            bits.append('awaiting decision')
         bits.extend('decision %d' % n for n in t['open_decisions'])
         bits.extend('approval %d' % n for n in t['pending_approvals'])
         if t['dependencies']:
@@ -147,7 +152,7 @@ def show(result):
         if t['holder']:
             bits.append('@' + t['holder'])
         print(textwrap.fill(' · '.join(bits), width, subsequent_indent='  ', break_long_words=False))
-        if t['open_decisions'] or t['pending_approvals'] or t['state'] == 'recheck':
+        if t['review_needed'] or t['state'] == 'recheck':
             print('  ' + t['inspect'])
         if t['fetch']:
             print('  ' + t['fetch'])
