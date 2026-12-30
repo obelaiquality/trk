@@ -323,10 +323,6 @@ class TestPluginFiles(unittest.TestCase):
             self.assertNotIn('@', text)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestHookIgnoresNearest(Base):
     S = '11111111-2222-3333-4444-555555555555'
 
@@ -424,3 +420,7 @@ class TestNearestSafety(Base):
         del os.environ['TRK_DB']
         os.chdir(self.mkdir(self.tmp, 'other'))
         self.assertIn('rule 3: the default recorded by trk init', self.cli('doctor')[1])
+
+
+if __name__ == '__main__':
+    unittest.main()
