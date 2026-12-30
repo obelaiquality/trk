@@ -21,7 +21,9 @@ To start a worker on ticket N, run `trk brief N --as NAME` with the worker's nam
 
 Run `trk resume --as iris --since 2026-06-01T18:00:00Z --until 2026-06-02T07:00:00Z` to see which visible tickets Iris touched. A date alone means midnight UTC. The start counts and the end does not. Omit `--until` for everything since the start.
 
-Each ticket appears once. Open decisions and pending approvals come first, followed by review stops and results to check again. Holds, active claims and ticket stages reflect the board when you run the command. A later status change or withdrawn check can move a result to `recheck`. Inspect a ticket with `trk show 12 --full` and review an outstanding message with the printed inbox command. Keep both out of blind tests.
+Each ticket appears once. Tickets awaiting a decision or approval come first, followed by review stops and results to check again. The review count includes tickets at the decision stage even when they have no separate question. In JSON, `review_needed` counts distinct tickets at the top and marks each ticket with a boolean. The `decisions` and `approvals` counts cover the underlying records only.
+
+Holds, active claims and ticket stages reflect the board when you run the command. A later status change or withdrawn check can move a result to `recheck`. Inspect a ticket with `trk show 12 --full` and review an outstanding message with the printed inbox command. Keep both out of blind tests.
 
 | Result | Meaning |
 | --- | --- |
