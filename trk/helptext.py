@@ -178,7 +178,8 @@ HELP = {
     'ui': ('the web page on 127.0.0.1', ['trk ui [--port N] [--open] [--url]'], ['--url prints the sign-in link and stops.']),
     'init': ('make or upgrade the database', ['trk init [--default]'], ['Safe to repeat. --default records this board as the default.']),
     'demo': ('fill a board with invented work', ['trk demo [--force]'], []),
-    'doctor': ('check the setup: which board, schema, hook', ['trk doctor [--json]'], []),
+    'doctor': ('check the setup: which board, schema, hook', ['trk doctor [--json]', 'trk doctor --board PATH [--json]'],
+               ['--board checks only the selected database. PATH must match its absolute path.']),
     'hook': ('the Claude Code hook (reads stdin)', ['trk hook', 'trk hook --install'], ['--install prints the settings snippet. See docs/SESSIONS.md']),
 }
 
